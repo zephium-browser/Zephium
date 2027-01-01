@@ -12,6 +12,7 @@ fn page(text: &str) -> Source {
         read_ms: None,
         dated: None,
         picture: None,
+        shown: vec![],
         entered: false,
         extraction: WorkArtifactId::generate(),
     }
@@ -166,6 +167,8 @@ fn only_the_name_of_a_thing_is_asked_for() {
         matches!(&wants[0], Want::Weather { from, to, .. } if from == "2027-03-12" && to == "2027-03-14")
     );
     assert_eq!(wants[1].told(), "Livraria Lello Porto");
+    // The rates of a day come whole, so nobody is told of any money.
+    assert!(wants[1].leaves() && !Want::Money { of: "$".into() }.leaves());
 }
 
 #[test]
@@ -324,7 +327,10 @@ fn one_or_the_other_is_held_side_by_side() {
     assert_eq!(
         told,
         [
-            ("Usual then", vec![("10–18 °C", true), ("10–16 °C", false)]),
+            (
+                "Usually in March",
+                vec![("10–18 °C", true), ("10–16 °C", false)]
+            ),
             (
                 "Rain",
                 vec![("3 days in 10", true), ("5 days in 10", false)]
@@ -338,17 +344,63 @@ fn one_or_the_other_is_held_side_by_side() {
 }
 
 #[test]
-fn what_they_need_it_for_is_answered() {
-    let phones = |facts: serde_json::Value| {
-        let one = |name: &str| json!({"name":name,"kind":"ware","price":"599 zł","facts":facts});
-        let made = json!({"id":"phone","items":[one("One"),one("Two"),one("Three")]});
+fn a_sentence_speaks_of_one_of_several() {
+    let all = |names: [&str; 3]| {
+        let one = |name: &str| json!({"name":name,"price":"599 zł","why":name});
+        let made = json!({"id":"one","items":names.map(one)});
         asked("choose", made).unwrap().made
     };
-    let needs = ["Photos".to_owned(), "Large keys".to_owned()];
-    let made = phones(json!({"Screen":"6.7 inches","Storage":"128 GB"}));
-    assert_eq!(made.silent_on(&needs), ["Photos", "Large keys"]);
-    let made = phones(json!({"Photos":"weak at night","Storage":"128 GB"}));
-    assert_eq!(made.silent_on(&needs), ["Large keys"]);
+    let towns = all([
+        "Stary Żoliborz, Warsaw",
+        "Młynów, Warsaw",
+        "Stary Mokotów, Warsaw",
+    ]);
+    let named = |says: &str| towns.named_in(says);
+    assert_eq!(named("Start with Młynów: a direct way to Warsaw"), Some(1));
+    assert_eq!(named("W Żoliborzu, a nie na Mokotowie"), Some(0));
+    assert_eq!(named("Warsaw is the place to live"), None);
+    let phones = all(["iPhone 17", "iPhone 17 Pro", "Pixel 10a"]);
+    assert_eq!(phones.named_in("Take the iPhone 17 Pro"), Some(1));
+    assert_eq!(phones.named_in("Take the iPhone 17 for her"), Some(0));
+    assert_eq!(phones.named_in("The 10a rings louder"), Some(2));
+}
+
+#[test]
+fn what_is_read_aloud_is_what_they_see() {
+    let pages = [page("Ibis 153 zł. Central 148 zł. Breakfast 45 zł")];
+    let stay = put(
+        "choose",
+        json!({"id":"stay","title":"Where to stay","per":"a night","items":[
+            {"name":"Ibis","page":1,"price":"153 zł","why":"By the station","facts":{"Breakfast":"45 zł"}},
+            {"name":"Central","page":1,"price":"148 zł","why":"With a kitchen","facts":{"Breakfast":"none"}},
+            {"name":"Wawel","page":1,"why":"In the old town"}]}),
+        &pages,
+    );
+    let all = put(
+        "costs",
+        json!({"id":"sum","items":[{"name":"Two nights","price":"= stay.price * 2"},{"name":"Breakfast","page":1,"price":"45 zł"}]}),
+        &pages,
+    );
+    let made = [stay.made, all.made];
+    let told = board(&made, &[]).aloud();
+    let want = "[stay] Where to stay\n- Large, as the one to take: Ibis. By the station. Breakfast: 45 zł. 153 zł a night\n- Small: Central. With a kitchen. 148 zł a night\n- Small: Wawel. In the old town. no price\n\n[sum] costs\n- Two nights. 306 zł\n- Breakfast. 45 zł\n- Together: 351 zł";
+    assert_eq!(told, want);
+}
+
+#[test]
+fn a_choice_says_how_good_each_is_at_what_they_need() {
+    let phone = json!({"id":"phone","items":[
+        {"name":"Harbour A16","price":"599 zł","facts":{"Easy to use":"large keys on the first screen"}},
+        {"name":"Tide 8200","role":"Senior-focused alternative","why":"Alternative to investigate for simpler use",
+         "facts":{"Easy to use":"Senior-focused"}},
+        {"name":"Smart 6","price":"499 zł","why":"Costs less and rings louder","facts":{"Photos":"weak at night"}}]});
+    let pages = [page("Harbour A16 599 zł. Smart 6 499 zł.")];
+    let told = put("choose", phone, &pages);
+    let What::Choose(choose) = &told.made.what else {
+        panic!()
+    };
+    let names: Vec<_> = choose.items.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(names, ["Harbour A16", "Smart 6"], "{:?}", told.notes);
 }
 
 #[test]
@@ -417,4 +469,287 @@ fn the_sky_over_one_of_several_stands_with_all_of_them() {
     assert_eq!(days(&again), 2);
     assert!(made.holds_place("Lisbon") && !made.holds_place("Faro"));
     assert!(!made.days_at("2027-03-12", "2027-03-15") && made.days_at("2027-04-01", "2027-04-02"));
+}
+
+#[test]
+fn a_reason_holds_against_what_stands_beside_it() {
+    let pages = [page(
+        "Ibis, 153 zł a night. Central, 148 zł a night. Wawel, 227 zł a night.",
+    )];
+    let choice = |why: &str, others: [&str; 2]| {
+        let told = put(
+            "choose",
+            json!({"id":"stay","title":"Where to stay","items":[
+                {"name":"Ibis","page":1,"price":"153 zł","why":why},
+                {"name":"Central","page":1,"price":"148 zł","why":others[0]},
+                {"name":"Wawel","page":1,"price":"227 zł","why":others[1]}]}),
+            &pages,
+        );
+        let made = [told.made];
+        let loose = board(&made, &[]).loose_reasons(&made[0]);
+        loose
+            .into_iter()
+            .map(|(a, b)| format!("{} {}", a.name, b.name))
+            .collect::<Vec<_>>()
+    };
+    let near = "Two minutes from the station";
+    assert_eq!(
+        choice(
+            "Keeps arrival easy and leaves money for meals",
+            ["With a kitchen", "In the old town"]
+        ),
+        ["Ibis Central"]
+    );
+    assert_eq!(
+        choice(
+            near,
+            ["Cheaper, with a kitchen", "Cheaper, in the old town"]
+        ),
+        ["Wawel Ibis"]
+    );
+    assert!(choice(near, ["A little cheaper", "In the old town"]).is_empty());
+}
+
+#[test]
+fn what_it_costs_is_open_until_somebody_says_it() {
+    let pages = [page(
+        "Alpha, tested. Beta for 400 zł, tested. Gamma is light.",
+    )];
+    let choice = |price: &str| {
+        let told = put(
+            "choose",
+            json!({"id":"phone","items":[
+                {"name":"Alpha","kind":"ware","page":1,"price":price,"why":"Choose for an enlarged home screen"},
+                {"name":"Beta","page":1,"price":"400 zł","why":"Choose it if you type a lot"},
+                {"name":"Gamma","page":1,"why":"Choose the light one instead"}]}),
+            &pages,
+        );
+        [told.made]
+    };
+    let made = choice("");
+    let open = board(&made, &[]).unpriced(&made[0], None);
+    assert_eq!(open.map(|item| item.name.as_str()), Some("Alpha"));
+    let whys = made[0].items().iter().map(|item| item.why.as_str());
+    let want = [
+        "An enlarged home screen",
+        "Choose it if you type a lot",
+        "The light one",
+    ];
+    assert_eq!(whys.collect::<Vec<_>>(), want);
+    let made = choice("400 zł");
+    assert!(board(&made, &[]).unpriced(&made[0], None).is_none());
+}
+
+#[test]
+fn its_own_site_is_asked_before_one_that_tells_of_it() {
+    let text = "Oceanário de Lisboa is open daily, 10 to 20. Entry 25 €.";
+    let mut pages = [
+        page(text),
+        page(text),
+        page("Lisbon hotels, 10 to 20. 25 €"),
+    ];
+    let hosts = ["lisbonbyboat.com", "www.oceanario.pt", "lisbon.com"];
+    for (page, host) in pages.iter_mut().zip(hosts) {
+        page.page = Some((format!("https://{host}/hours"), host.into()));
+    }
+    let seen = Evidence::new(&pages, "");
+    assert_eq!(seen.own("Oceanário de Lisboa"), Some(2));
+    assert_eq!(seen.own("Hotel Lisbon"), None);
+    assert_eq!(seen.own("Boat Lisbon By Boat"), Some(1));
+    let told = put(
+        "days",
+        json!({"id":"sunday","place":"Lisbon","days":[{"name":"Sunday","stops":[
+            {"at":"10:00","name":"Oceanário de Lisboa","page":1,"price":"25 €","open":"10 to 20"}]}]}),
+        &pages,
+    );
+    let What::Days(days) = &told.made.what else {
+        panic!("no days");
+    };
+    let stop = &days.days[0].stops[0];
+    let on = |value: &Value| match value {
+        Value::Said { page, .. } => *page,
+        Value::Sum { .. } => None,
+    };
+    assert_eq!([on(&stop.open), on(&stop.price)], [Some(2), Some(2)]);
+}
+
+/// What is paid in another money is told in theirs, and what is in two kinds
+/// of money is added up in theirs.
+#[test]
+fn another_money_is_told_in_theirs() {
+    let costs = json!({"block":"costs","id":"sum","title":"In all","items":[
+        {"name":"Plan","price":{"text":"$7.99/month"}},{"name":"Key","price":{"text":"100 zł"}}]});
+    let costs: Made = serde_json::from_value(costs).unwrap();
+    let wants: Vec<_> = costs.wants();
+    let dollars = Want::Money { of: "$".into() };
+    assert!(wants.contains(&dollars));
+    let got = [(
+        dollars,
+        Got::Worth {
+            one: 4.,
+            unit: "zł".into(),
+        },
+    )];
+    let all = [costs];
+    let board = Board {
+        made: &all,
+        got: &got,
+        language: "en",
+        works: false,
+    };
+    let told = |text: &str| board.in_theirs(text);
+    assert_eq!(told("$7.99/month").unwrap(), "about 32 zł/month");
+    assert_eq!(told("from $699 USD").unwrap(), "from about 2,800 zł");
+    assert_eq!(
+        told("$10 to $20 a seat").unwrap(),
+        "about 40 zł to 80 zł a seat"
+    );
+    assert_eq!(told("100 zł"), None);
+    assert_eq!(told("$10, or 20 €"), None);
+    assert_eq!(told("10 GB"), None);
+    let kit = board.kit(&all[0]);
+    assert_eq!(kit.total.text(), Some("132 zł"));
+    assert!((kit.shares[1] - 0.757).abs() < 0.01);
+}
+
+#[test]
+fn a_place_is_called_as_on_a_map_and_stands_there_once() {
+    let called = |names: [&str; 3]| {
+        let items = names.map(|name| json!({"name":name,"kind":"place","why":"By the sea"}));
+        let told = put("choose", json!({"id":"where","items":items}), &[]);
+        let names = told.made.items().iter().map(|item| item.name.clone());
+        names.collect::<Vec<_>>()
+    };
+    let two = "Gràcia, Barcelona — Fontana by the market";
+    let names = called([
+        "Poblenou, Barcelona — near the beach",
+        "Gràcia, Barcelona — Lesseps near the park",
+        two,
+    ]);
+    let want = [
+        "Poblenou, Barcelona",
+        "Lesseps, Barcelona",
+        "Fontana by the market, Barcelona",
+    ];
+    assert_eq!(names, want);
+    let twice = called([
+        "Sants, Barcelona",
+        "Sants (Barcelona)",
+        "Poblenou, Barcelona",
+    ]);
+    assert_eq!(twice, ["Sants, Barcelona", "Poblenou, Barcelona"]);
+}
+
+#[test]
+fn a_curve_is_worked_out_step_by_step_and_tells_where_two_meet() {
+    let rides = json!({"id":"rides","says":"Rides","min":1,"max":9,"value":2});
+    let rides = put("control", rides, &[]).made;
+    let cost = json!({"id":"cost","step":"Month","upto":12,"lines":[
+        {"name":"Own","start":"100 €","each":"= was + 5"},
+        {"name":"Hired","start":"0 €","each":"= was + 10 * rides"}]});
+    let mut made = [rides, put("curve", cost, &[]).made];
+    let course = board(&made, &[]).course(&made[1]).unwrap();
+    let ends = |course: &Courses| -> Vec<f64> {
+        let last = course.lines.iter().map(|line| line.last().unwrap().0);
+        last.collect()
+    };
+    assert_eq!(ends(&course), [160., 240.]);
+    // 100 + 5 n is less than 20 n from the seventh on.
+    let meets = course.meets.map(|at| course.names[at].as_str());
+    assert_eq!(meets, Some("Month 7"));
+    let told = board(&made, &[]).sum_of(&made[1]).unwrap();
+    assert!(
+        told.starts_with("Own: €100 to €160; Hired: €0 to €240; from Month 7"),
+        "{told}"
+    );
+    made[0].turn(&Turn::Set(1_000_000)).unwrap();
+    assert_eq!(board(&made, &[]).course(&made[1]).unwrap().meets, None);
+    // What nothing answers is told to whoever put it up, and not drawn.
+    let open = board(&made[1..], &[]).unanswered(&made[1]);
+    assert!(open.iter().any(|why| why.contains("rides")), "{open:?}");
+    assert_eq!(board(&made[1..], &[]).course(&made[1]), None);
+    // What a page gives is taken as it stands.
+    let years = json!({"id":"years","step":"Year","names":["2020","2021"],"lines":[
+        {"name":"Visitors","points":["1200","900"]}]});
+    let years = [put("curve", years, &[]).made];
+    let course = board(&years, &[]).course(&years[0]).unwrap();
+    assert_eq!((ends(&course), &*course.names[1]), (vec![900.], "2021"));
+}
+
+#[test]
+fn what_stands_under_each_other_is_ordered_by_how_much_it_is() {
+    for all in [
+        ["45 min", "1 h 10 min", "2 h 5 min", "2 h 30 min"],
+        ["89 zł", "149 zł", "1 200 zł", "on request"],
+        ["3:07", "3:28", "10:05", "both"],
+        ["Line 2", "Line 10", "line 11", "Square"],
+    ] {
+        let mut mixed = [all[2], all[0], all[3], all[1]];
+        mixed.sort_by(|a, b| in_order(a, b));
+        assert_eq!(mixed, all);
+    }
+}
+
+#[test]
+fn a_page_that_ranks_shows_no_thing() {
+    for title in [
+        "Ranking pralek ładowanych od góry: Electrolux EW7T4272P wygrywa",
+        "TOP 10 pralek 2026",
+        "Best top-loading washing machines",
+        "Electrolux EW7T vs AEG LTR7",
+        "Najlepsze pralki do 2000 zł",
+    ] {
+        assert!(ranks(title), "{title}");
+    }
+    for title in [
+        "Electrolux EW7T4272P - najlepsza cena, opinie",
+        "AEG LTR7E373AP, top-loader washing machine | Best Buy",
+        "Test: Beko TB622EBCWPL",
+    ] {
+        assert!(!ranks(title), "{title}");
+    }
+}
+
+#[test]
+fn what_is_due_counts_from_a_day_they_can_set() {
+    let put = |args| {
+        call(
+            "due",
+            &args,
+            Evidence::new(&[], "my landlord keeps my deposit"),
+        )
+    };
+    let then = json!([
+        {"months":1,"days":15,"name":"Hand it to the court"},
+        {"months":1,"name":"Your money is due","page":1}]);
+    let mut made = put(json!({"id":"days","says":"You moved out","then":then}))
+        .unwrap()
+        .made;
+    made.turn(&Turn::Set(Due::number(jiff::civil::date(2027, 1, 31))))
+        .unwrap();
+    let What::Due(due) = &made.what else { panic!() };
+    let days: Vec<_> = due
+        .then
+        .iter()
+        .map(|falls| due.day(falls).unwrap().to_string())
+        .collect();
+    // A month after the last of January is the last of February.
+    assert_eq!(days, ["2027-02-28", "2027-03-15"]);
+    // The day they said is theirs, and stays.
+    let said = json!({"id":"days","says":"You moved out","on":"2026-12-01","then":then});
+    let mut said = put(said).unwrap().made;
+    assert!(said.turn(&Turn::Set(20_000)).is_none());
+    // How long something may take is a rule, and has its page.
+    let then = json!([{"months":1,"name":"Your money is due"}]);
+    assert!(put(json!({"id":"days","says":"You moved out","then":then})).is_err());
+}
+
+#[test]
+fn a_letter_nobody_asked_for_is_one_to_send() {
+    let words = "my landlord keeps my deposit";
+    let put = |args| call("letter", &args, Evidence::new(&[], words)).map(|_| ());
+    put(json!({"id":"letter","to":"[name]","body":"Please send back my deposit by [day]."}))
+        .unwrap();
+    assert!(put(json!({"id":"letter","body":"What one should know about deposits."})).is_err());
+    assert!(put(json!({"id":"letter","to":"You","body":"Deposits are ".repeat(100)})).is_err());
 }

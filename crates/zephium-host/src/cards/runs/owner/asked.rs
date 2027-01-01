@@ -83,6 +83,7 @@ fn found(page: &Value) -> Result<Found> {
         title: text(&page["title"]).unwrap_or_default(),
         dated: text(&page["dated"]),
         picture: text(&page["picture"]),
+        shown: serde_json::from_value(page["shown"].clone()).unwrap_or_default(),
         passages: (passages.iter())
             .map(|p| Passage {
                 heading: p[0].as_bool().unwrap_or_default(),
@@ -372,6 +373,8 @@ impl WorkModelClient for Meter {
                 return Err(WorkModelError::OverBudget);
             }
             let at = self.began.elapsed().as_millis() as u64;
+            // Only how it would begin is asked for, and nothing of it is done.
+            let plans = std::env::var_os("ASKED_PLAN").is_some();
             let heard = Mutex::new(vec![]);
             let hear = |event: WorkModelEvent| {
                 let at = self.began.elapsed().as_millis() as u64;
@@ -384,7 +387,9 @@ impl WorkModelClient for Meter {
                     heard.push(json!([is, at]));
                 }
                 drop(heard);
-                events(event)
+                if !plans {
+                    events(event);
+                }
             };
             let reply = of.client.call(request, &hear).await;
             let price = of.entry.price.as_ref().unwrap();
@@ -418,7 +423,14 @@ impl WorkModelClient for Meter {
                 "stronger": page.is_some(), "cost": cost, "is": said,
                 "heard": heard.into_inner().unwrap(), "wire": format!("{:?}", of.entry.model.wire),
             }));
-            reply
+            reply.map(|reply| match plans {
+                true => WorkModelOutcome {
+                    stop: WorkModelStop::EndTurn,
+                    assistant: vec![WorkModelPart::Text("Seen.".into())],
+                    ..reply
+                },
+                false => reply,
+            })
         })
     }
 }
@@ -443,6 +455,7 @@ async fn live() -> LeadModel {
             entry: row.entry.clone(),
             client: Arc::new(client),
             page: None,
+            same_house: false,
         }
     };
     let mut lead = resolve(WorkModelRole::Lead, defaults.lead);
@@ -451,6 +464,12 @@ async fn live() -> LeadModel {
     let quick = std::env::var_os("ASKED_QUICK").is_some();
     if page.entry.id != lead.entry.id && !quick {
         lead.page = Some(Arc::new(page));
+    }
+    // What stands on a canvas is planned by the stronger one.
+    if std::env::var_os("ASKED_PLAN").is_some()
+        && let Some(page) = lead.page.take()
+    {
+        return Arc::unwrap_or_clone(page);
     }
     lead
 }
@@ -731,6 +750,7 @@ impl Person {
             entry: m.entry.clone(),
             client: meter.clone(),
             page: None,
+            same_house: m.same_house,
         };
         let lead = LeadModel {
             page: self.lead.page.as_deref().map(|p| Arc::new(through(p))),
@@ -875,7 +895,7 @@ impl Person {
                         stages.push(json!({"ms": ms as u64, "made": doc.answer.made(),
                             "got": doc.answer.got(), "planned": doc.answer.planned()}));
                     }
-                    row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
+                    row.document = doc.answer.is_seen().then(|| Arc::new(doc));
                 }
                 look(&row, &mut story, &mut before);
             }
@@ -891,7 +911,7 @@ impl Person {
             keep(&out, words, says, row.asks.as_ref(), &doc);
             let stages = serde_json::to_vec(&stages).unwrap();
             std::fs::write(out.join("stages.json"), stages).unwrap();
-            row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
+            row.document = doc.answer.is_seen().then(|| Arc::new(doc));
         }
         look(&row, &mut story, &mut before);
         let searches = |a: &&Activity| matches!(a, Activity::Search(_));

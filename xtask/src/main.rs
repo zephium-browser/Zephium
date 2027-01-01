@@ -17,6 +17,7 @@ mod map_bench;
 #[path = "map_bench/section_flags.rs"]
 mod map_bench_section_flags;
 mod map_try;
+mod model_house_boundary;
 mod page_assist_boundary;
 mod page_reader_boundary;
 mod password_manager_qa;
@@ -686,6 +687,7 @@ fn check_agentic_probe_boundary() {
         .and_then(|()| work_persistence_boundary::check(&repository))
         .and_then(|()| work_resource_boundary::check(&repository))
         .and_then(|()| blocker_bench_boundary::check(&repository))
+        .and_then(|()| model_house_boundary::check(&repository))
     {
         eprintln!("agentic diagnostic release boundary failed: {error}");
         exit(1);

@@ -324,6 +324,7 @@ impl SearchLayer {
             | Spot::Own
             | Spot::By(_)
             | Spot::Brief
+            | Spot::All
             | Spot::Grow(_)
             | Spot::Piece(_)
             | Spot::Cast(_)

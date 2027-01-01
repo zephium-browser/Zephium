@@ -30,7 +30,7 @@ use zephium_public_fetch::RouteSource;
 
 pub use about::{about, About};
 pub use places::{place, Place};
-pub use sides::Sides;
+pub use sides::{Side, Sides};
 
 use kept::{Flight, Flights, Join, Kept, Once};
 use net::Net;
@@ -119,7 +119,7 @@ impl Known {
             .iter()
             .map(|(name, near, kind)| {
                 let (name, near) = (words::fold(name), words::fold(near));
-                kept::key(&("thing/4", name, kind, near, language))
+                kept::key(&("thing/7", name, kind, near, language))
             })
             .collect();
         let mut things = vec![None; asks.len()];
@@ -211,15 +211,25 @@ impl Known {
 }
 
 fn wanted((name, near, kind): &(String, String, Kind)) -> Wanted {
+    // "Market Hall, Porto" is called Market Hall, and is in Porto.
+    let parts = name
+        .rsplit_once(',')
+        .filter(|_| near.is_empty() && *kind == Kind::Place);
+    let parts = parts.map(|(name, town)| (name.trim(), town.trim()));
+    let parts = parts.filter(|(name, town)| !name.is_empty() && places::place(town).is_some());
+    let (name, near) = parts.unwrap_or((name, near));
     let town = *kind == Kind::Place && !near.is_empty() && !places::is_country(near);
+    let town = town.then(|| places::place(near)).flatten();
+    // "MAAT — Museum of Art, Architecture and Technology" is called both, and
+    // the longer one is told apart better.
+    let called = name.split(['—', '–']).map(str::trim);
+    let called = called.max_by_key(|part| part.chars().count());
     Wanted {
-        name: name.clone(),
+        name: called.unwrap_or(name).to_owned(),
         kind: *kind,
-        near: near.clone(),
-        around: town
-            .then(|| places::place(near))
-            .flatten()
-            .map(|town| (town.lat, town.lon)),
+        near: near.to_owned(),
+        around: town.as_ref().map(|town| (town.lat, town.lon)),
+        there: town.and_then(|town| places::spoken(&town.country)),
     }
 }
 

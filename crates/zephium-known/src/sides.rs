@@ -28,7 +28,7 @@ const MAX_HTML: usize = 512 * 1024;
 const MAX_READ: usize = 120;
 /// Fewer rows than this compare nothing, and more are not read by anyone.
 const LEAST: usize = 3;
-const MOST: usize = 8;
+const MOST: usize = 12;
 const LINE: usize = 60;
 /// Items of a list that are told.
 const ITEMS: usize = 3;
@@ -134,11 +134,21 @@ fn order(kind: Kind) -> &'static [&'static str] {
     }
 }
 
+/// What is asked of both, and what each of them answers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Side {
+    pub name: String,
+    pub of: [String; 2],
+    /// The one of them that is better in it, where nobody would say otherwise.
+    pub better: Option<usize>,
+    /// For whoever wants to know all of it.
+    pub rest: bool,
+}
+
 /// What tells two things apart, as an open encyclopedia has it of both.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sides {
-    /// What is asked of both, and what each of them answers.
-    pub rows: Vec<(String, [String; 2])>,
+    pub rows: Vec<Side>,
     /// The articles that say so.
     pub from: Vec<Credit>,
 }
@@ -152,7 +162,7 @@ impl Known {
         if names.iter().any(String::is_empty) {
             return None;
         }
-        let key = kept::key(&("sides/2", fold(&names[0]), fold(&names[1]), kind));
+        let key = kept::key(&("sides/3", fold(&names[0]), fold(&names[1]), kind));
         let now = self.now();
         if let Some((held, true)) = self.kept.get::<Option<Sides>>(&key, now) {
             return held;
@@ -195,6 +205,7 @@ async fn ask(known: &Known, names: [String; 2], kind: Kind) -> Result<Option<Sid
     if rows.len() < LEAST {
         return Ok(None);
     }
+    let rows = in_plain_words(rows, &one, &other);
     let credit = |url: String| Credit::new("Wikipedia, CC BY-SA 4.0", url);
     let mut from = vec![credit(first.url), credit(second.url)];
     from.dedup();
@@ -213,6 +224,7 @@ async fn articles(
         kind,
         near: String::new(),
         around: None,
+        there: None,
     });
     let looks = wiki::titles(&known.net, "en", &[&wanted[0], &wanted[1]]).await?;
     let mut found = [None, None];
@@ -313,11 +325,20 @@ fn after<'a>(row: &'a str, class: &str) -> Option<&'a str> {
     row[at..].split_once('>').map(|(_, rest)| rest)
 }
 
+/// One row of a box: what it is called, what is told of it in a line, and all
+/// that it says.
+#[derive(Clone, Debug, Default)]
+struct Row {
+    name: String,
+    told: String,
+    whole: String,
+}
+
 /// The rows of the box as they are to be told, in the order they stand.
-fn read(html: &str, thing: &str, kind: Kind, broader: bool) -> Option<Vec<(String, String)>> {
+fn read(html: &str, thing: &str, kind: Kind, broader: bool) -> Option<Vec<Row>> {
     let name = words_of(thing);
     let several = fold(thing).contains(" and ");
-    let mut rows: Vec<(String, String)> = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
     let mut header = String::new();
     let mut measured = HashSet::new();
     let mut named = false;
@@ -366,8 +387,16 @@ fn read(html: &str, thing: &str, kind: Kind, broader: bool) -> Option<Vec<(Strin
         let Some(value) = cell.told(&label, &name, several) else {
             continue;
         };
-        if !rows.iter().any(|(known, _)| *known == label) {
-            rows.push((label, value));
+        if !rows.iter().any(|row| row.name == label) {
+            rows.push(Row {
+                name: label,
+                told: value,
+                // Of several at once no one figure is the one.
+                whole: match several {
+                    true => String::new(),
+                    false => cell.chosen(&name, several).join(", "),
+                },
+            });
         }
     }
     // A wider page stands for one of its own only where its box tells them
@@ -870,23 +899,195 @@ fn said(value: &str) -> Vec<String> {
         .collect()
 }
 
+/// The numbers in `text` that are followed by one of these units, if only
+/// after another number: both of "128 or 256 GB" are of the unit.
+fn figures(text: &str, units: &[&str]) -> Vec<f64> {
+    let mut out = vec![];
+    let mut open = vec![];
+    for word in text.split([' ', '\u{a0}', '(', ')', '/', '+', '×']) {
+        let word = word
+            .trim_start_matches('~')
+            .trim_end_matches([',', ';', '.', ':']);
+        let end = word.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
+        let (digits, unit) = word.split_at(end.unwrap_or(word.len()));
+        match digits.replace(',', "").parse::<f64>() {
+            Ok(number) => open.push(number),
+            Err(_) if !digits.is_empty() => open.clear(),
+            Err(_) => {}
+        }
+        let unit = unit.trim_start_matches('-');
+        if units.contains(&unit) {
+            out.append(&mut open);
+        } else if !matches!(unit, "" | "or" | "and" | "to" | "–") {
+            open.clear();
+        }
+    }
+    out
+}
+
+fn plainly(number: f64) -> String {
+    match number.fract() == 0. {
+        true => format!("{number}"),
+        false => format!("{number:.2}").trim_end_matches('0').to_owned(),
+    }
+}
+
+/// What a person asks of such a thing, out of what its box says of it, and how
+/// much that is where more or less of it is better.
+fn plain_row(asked: &str, said: &str) -> Option<(String, Vec<f64>)> {
+    let first = |units: &[&str]| figures(said, units).first().copied();
+    Some(match asked {
+        "Screen" => {
+            let wide = first(&["in", "inch", "inches", "″"])?;
+            let fast = figures(said, &["Hz"]).into_iter().reduce(f64::max);
+            match fast {
+                Some(fast) => (
+                    format!("{} in, {} Hz", plainly(wide), plainly(fast)),
+                    vec![fast],
+                ),
+                None => (format!("{} in", plainly(wide)), vec![]),
+            }
+        }
+        "Camera" => {
+            let all = figures(said, &["MP"]);
+            let all = &all[..all.len().min(3)];
+            let told: Vec<_> = all.iter().map(|n| plainly(*n)).collect();
+            (!all.is_empty()).then(|| (format!("{} MP", told.join(" + ")), all.to_vec()))?
+        }
+        "Battery" => {
+            let much = first(&["mAh"])?;
+            (format!("{} mAh", grouped(much)), vec![much])
+        }
+        "Storage" => {
+            let small = figures(said, &["GB"]).into_iter();
+            let large = figures(said, &["TB"]).into_iter().map(|n| n * 1024.);
+            let all: Vec<f64> = small.chain(large).collect();
+            let least = all.iter().copied().reduce(f64::min)?;
+            let told = match least >= 1024. {
+                true => format!("{} TB", plainly(least / 1024.)),
+                false => format!("{} GB", plainly(least)),
+            };
+            match all.len() {
+                1 => (told, vec![least]),
+                _ => (format!("from {told}"), vec![least]),
+            }
+        }
+        "Weight" => {
+            let kilos = first(&["kg"]);
+            let much = kilos.map(|n| n * 1000.).or_else(|| first(&["g"]))?;
+            let told = match kilos {
+                Some(kilos) => format!("{} kg", plainly(kilos)),
+                None => format!("{} g", plainly(much)),
+            };
+            // The lighter one is the better one.
+            (told, vec![-much])
+        }
+        _ => return None,
+    })
+}
+
+/// "3692" as "3,692".
+fn grouped(number: f64) -> String {
+    let digits = format!("{number:.0}");
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What one asks of a thing one carries around, in the words one asks it
+/// with, and everything else behind it. Of any other two the first few rows
+/// stand there and the rest behind them.
+fn in_plain_words(rows: Vec<(String, [String; 2])>, one: &[Row], other: &[Row]) -> Vec<Side> {
+    const ASKED: [(&str, &str); 5] = [
+        ("Screen", "display|screen"),
+        ("Camera", "rear camera|camera"),
+        ("Battery", "battery"),
+        ("Storage", "storage"),
+        ("Weight", "weight"),
+    ];
+    const SHOWN: usize = 6;
+    let whole = |rows: &[Row], names: &str| {
+        let is = |row: &&Row| names.split('|').any(|name| name == row.name.to_lowercase());
+        rows.iter().find(is).map(|row| row.whole.clone())
+    };
+    let mut plain = vec![];
+    let mut taken = vec![];
+    for (name, names) in ASKED {
+        let told = |rows: &[Row]| plain_row(name, &whole(rows, names)?);
+        let (Some(a), Some(b)) = (told(one), told(other)) else {
+            continue;
+        };
+        taken.push(names);
+        if a.0 == b.0 {
+            continue;
+        }
+        // Better in one and worse in another is neither.
+        let pairs = || a.1.iter().zip(&b.1);
+        let same = a.1.len() == b.1.len() && !a.1.is_empty();
+        let better = match same {
+            true if pairs().all(|(a, b)| a >= b) && pairs().any(|(a, b)| a > b) => Some(0),
+            true if pairs().all(|(a, b)| b >= a) && pairs().any(|(a, b)| b > a) => Some(1),
+            _ => None,
+        };
+        plain.push(Side {
+            name: name.to_owned(),
+            of: [a.0, b.0],
+            better,
+            rest: false,
+        });
+    }
+    let is_plain = plain.len() >= LEAST;
+    if !is_plain {
+        plain.clear();
+    }
+    let front = |name: &str| matches!(name, "Price");
+    let mut out = vec![];
+    for (i, (name, of)) in rows.into_iter().enumerate() {
+        let lower = name.to_lowercase();
+        let is_told = taken
+            .iter()
+            .any(|names| names.split('|').any(|n| n == lower));
+        // What the plain words leave out of a screen or a camera is for those
+        // who ask for it. Of the others nothing is missing.
+        if is_plain && is_told && !matches!(&*lower, "display" | "screen" | "rear camera") {
+            continue;
+        }
+        out.push(Side {
+            rest: match is_plain {
+                true => !front(&name),
+                false => i >= SHOWN,
+            },
+            name,
+            of,
+            better: None,
+        });
+    }
+    let (rest, mut first): (Vec<_>, Vec<_>) = out.into_iter().partition(|row| row.rest);
+    first.extend(plain);
+    first.extend(rest);
+    first
+}
+
 /// The rows both have and answer differently, what decides first. It is the
 /// same whichever of the two stands first.
-fn apart(
-    one: &[(String, String)],
-    other: &[(String, String)],
-    kind: Kind,
-) -> Vec<(String, [String; 2])> {
+fn apart(one: &[Row], other: &[Row], kind: Kind) -> Vec<(String, [String; 2])> {
     let order = order(kind);
     let mut rows: Vec<(usize, usize, (String, [String; 2]))> = one
         .iter()
         .enumerate()
-        .filter_map(|(at, (name, mine))| {
+        .filter_map(|(at, row)| {
+            let (name, mine) = (&row.name, &row.told);
             let lower = name.to_lowercase();
-            let (there, (_, theirs)) = other
+            let (there, other) = other
                 .iter()
                 .enumerate()
-                .find(|(_, (known, _))| known.to_lowercase() == lower)?;
+                .find(|(_, row)| row.name.to_lowercase() == lower)?;
+            let theirs = &other.told;
             if said(mine) == said(theirs) {
                 return None;
             }
@@ -979,12 +1180,8 @@ mod tests {
         sides
             .rows
             .iter()
-            .map(|(name, [one, other])| (name.as_str(), one.as_str(), other.as_str()))
+            .map(|row| (row.name.as_str(), row.of[0].as_str(), row.of[1].as_str()))
             .collect()
-    }
-
-    fn names(sides: &Sides) -> Vec<&str> {
-        sides.rows.iter().map(|(name, _)| name.as_str()).collect()
     }
 
     #[tokio::test]
@@ -1002,28 +1199,30 @@ mod tests {
 
         let phones = phones.await;
         // Both have 8 GB, written two ways: no row of memory.
+        let (rest, first): (Vec<_>, Vec<_>) = phones.rows.iter().partition(|row| row.rest);
+        let told = |row: &&Side| (row.name.clone(), row.of.clone(), row.better);
+        let row = |name: &str, one: &str, other: &str, better| {
+            (name.to_owned(), [one, other].map(str::to_owned), better)
+        };
         assert_eq!(
-            names(&phones),
+            first.iter().map(told).collect::<Vec<_>>(),
             [
-                "Display",
-                "Chip",
-                "Storage",
-                "Rear camera",
-                "Front camera",
-                "Battery",
-                "Weight",
-                "Dimensions"
+                row("Screen", "6.3 in, 120 Hz", "6.1 in", None),
+                row("Camera", "48 + 48 MP", "48 + 12 MP", Some(0)),
+                row("Battery", "3,692 mAh", "3,561 mAh", Some(0)),
+                row("Storage", "from 256 GB", "from 128 GB", Some(0)),
+                row("Weight", "177 g", "170 g", Some(1)),
             ]
         );
-        assert_eq!(rows(&phones)[6], ("Weight", "177 g", "170 g"));
-        assert_eq!(
-            rows(&phones)[7],
-            (
-                "Dimensions",
-                "149.6 × 71.5 × 7.95 mm",
-                "147.6 × 71.6 × 7.8 mm"
-            )
-        );
+        let rest: Vec<_> = rest.iter().map(|row| row.name.as_str()).collect();
+        let named = [
+            "Display",
+            "Chip",
+            "Rear camera",
+            "Front camera",
+            "Dimensions",
+        ];
+        assert_eq!(rest[..named.len()], named);
 
         let databases = databases.await;
         assert_eq!(
@@ -1113,6 +1312,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_figure_belongs_to_the_unit_behind_it() {
+        for (text, units, all) in [
+            ("128, 256 or 512 GB NVMe", "GB", vec![128., 256., 512.]),
+            ("3,692 mAh, 14.351 Wh", "mAh", vec![3692.]),
+            (
+                "48 MP, f/1.6, 26 mm (wide), 12 MP, f/2.2",
+                "MP",
+                vec![48., 12.],
+            ),
+            ("6.1 in (155 mm) 2556 × 1179", "in", vec![6.1]),
+            ("Apple A19 with 6 cores", "GB", vec![]),
+        ] {
+            assert_eq!(figures(text, &[units]), all, "{text}");
+        }
+    }
+
     #[tokio::test]
     async fn the_other_way_round_is_the_same_rows_turned() {
         for pair in pairs() {
@@ -1120,7 +1336,10 @@ mod tests {
             let (first, second) = (known(pair.answers.clone()), known(pair.answers));
             let mut there = first.sides([one, other], pair.kind).await.unwrap();
             let back = second.sides([other, one], pair.kind).await.unwrap();
-            there.rows.iter_mut().for_each(|(_, both)| both.reverse());
+            for row in &mut there.rows {
+                row.of.reverse();
+                row.better = row.better.map(|better| 1 - better);
+            }
             there.from.reverse();
             assert_eq!(there, back);
         }
@@ -1161,7 +1380,7 @@ mod tests {
         let page = page.parse.unwrap().text;
         let released = |name, broader| {
             let rows = read(&page, name, Kind::Ware, broader).unwrap();
-            rows.iter().any(|(row, _)| row == "Released")
+            rows.iter().any(|row| row.name == "Released")
         };
         assert!(released("iPhone 16", false));
         assert!(!released("iPhone 16 Plus", true));

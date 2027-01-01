@@ -322,10 +322,16 @@ pub(super) fn found(page: fetch::PageWords) -> Found {
         heading: b.heading,
         text: b.text,
     }));
+    let shown = page.shown.into_iter().map(|shown| w::Pictured {
+        under: shown.under,
+        says: shown.says,
+        url: shown.url.into(),
+    });
     Found {
         title: page.title,
         dated: page.dated,
         picture: page.picture.map(Into::into),
+        shown: shown.collect(),
         passages,
     }
 }

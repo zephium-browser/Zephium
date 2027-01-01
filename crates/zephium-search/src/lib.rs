@@ -12,8 +12,8 @@ pub mod hours;
 mod instant;
 mod named;
 pub use instant::{
-    answer_at, currency_query, instant, money, neighbours, write_figures_as, InstantAnswer, Quick,
-    Rates,
+    answer_at, currency_query, foreign, instant, money, neighbours, write_figures_as,
+    InstantAnswer, Quick, Rates,
 };
 mod catalog;
 pub mod form;

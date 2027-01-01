@@ -40,6 +40,11 @@ const ASKS: f32 = 170.;
 const PILE: f32 = 5.;
 /// Pages stand in no more places than this, one below the other.
 const PLACES: usize = 6;
+/// Between what lies deepest in a pile and the answer.
+pub(in crate::shell::answer) const CLEAR: f32 = ON - 2. * PILE;
+/// So much of the lines to an answer is seen where the pages have no room, and
+/// nothing of those.
+pub(in crate::shell::answer) const ENDS: f32 = 10.;
 /// Where nothing says what each page is for, they stand in so many.
 const LOOSE: usize = 3;
 /// Whoever is at work, and the ground it stands on.

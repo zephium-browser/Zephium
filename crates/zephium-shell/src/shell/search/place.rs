@@ -963,6 +963,7 @@ impl SearchLayer {
                     Spot::Foot(i) => salted("foot", self.laid.below[i].key()),
                     Spot::Steps => salted("steps", ""),
                     Spot::Brief => salted("brief", ""),
+                    Spot::All => salted("all", ""),
                     Spot::By(i) => salted("by", &i.to_string()),
                     Spot::Own => salted("own", ""),
                     Spot::Day(i) => salted("day", &i.to_string()),

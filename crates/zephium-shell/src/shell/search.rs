@@ -232,6 +232,8 @@ struct Now {
     more: bool,
     /// All the ways into it, not only those in one line.
     ways: bool,
+    /// All that tells two apart stands there, and not only what decides.
+    all: bool,
     /// Which of the days is looked at, where there are some.
     day: usize,
     /// It was drawn where the person could see it.
@@ -253,6 +255,7 @@ impl Now {
             shown: None,
             more: false,
             ways: false,
+            all: false,
             day: 0,
             presented: false,
             touched: false,

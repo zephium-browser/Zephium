@@ -6,6 +6,7 @@ use super::*;
 use crate::workspace::answer::written;
 use crate::workspace::blocks;
 use crate::workspace::evidence::{self, Terms, PAGE_LEAST, PAGE_ROOM};
+use crate::workspace::ways::Ways;
 use futures_util::future::BoxFuture;
 use std::{collections::HashMap, time::Instant};
 use tokio::task::JoinSet;
@@ -27,7 +28,9 @@ const MAX_OPENED: u8 = 8;
 /// So often it may do something once its time to look is over.
 const MAX_PUTS: u8 = 2;
 /// How often it may look further after the first pages, before a canvas.
-const ROUNDS: u8 = 1;
+pub(super) const ROUNDS: u8 = 2;
+/// And what keeps them from acting on it: what there is, and what it costs.
+const REPAIRS: u8 = 1;
 /// More words than this nobody reads on a canvas.
 const LONG: usize = 700;
 const TOO_LONG: &str = "They have a canvas before them and read no texts there. Put what you found up in the parts it is made for, all in this turn, and then write your one sentence. If they asked for a text itself, it is a letter.";
@@ -45,6 +48,10 @@ pub(super) enum Landed {
     Opened(CardId, String, Result<Found>),
     /// The answer read a second time against its pages.
     Checked(Option<(WorkUsage, Vec<model::review::Fix>)>),
+    /// What was made, read once as they will read it.
+    Read(Option<(WorkUsage, model::eyes::Read)>),
+    /// Whether a line is all they want.
+    Which(Option<(WorkUsage, bool)>),
 }
 
 /// A page that was looked at, and what was made of it.
@@ -68,6 +75,8 @@ pub(super) struct Work {
     /// for that either.
     pub(super) fresh: Vec<(CardId, Citation)>,
     glances: JoinSet<Glance>,
+    /// What hangs on no page, put up while the pages are read.
+    pub(super) mind: JoinSet<Option<(WorkUsage, Vec<WorkModelToolCall>)>>,
     /// What the app finds out for the blocks, beside all else.
     pub(super) known: JoinSet<Vec<(blocks::Want, blocks::Got)>>,
 }
@@ -77,10 +86,12 @@ impl Work {
         let looks = std::mem::take(&mut self.looks);
         let glances = std::mem::take(&mut self.glances);
         let known = std::mem::take(&mut self.known);
+        let mind = std::mem::take(&mut self.mind);
         let fresh = std::mem::take(&mut self.fresh);
         *self = Self {
             glances,
             known,
+            mind,
             fresh,
             looks,
             ..Self::default()
@@ -97,6 +108,7 @@ enum Next {
     Looked(CardId, Citation, Shown),
     Glanced(Glance),
     Known(Vec<(blocks::Want, blocks::Got)>),
+    Mind(Option<(WorkUsage, Vec<WorkModelToolCall>)>),
     Late,
 }
 
@@ -105,6 +117,9 @@ pub(super) struct Turn {
     model: model::Turn,
     /// Who wrote it, for a second look at what was written.
     lead: Option<LeadModel>,
+    /// The small model answers, because a line is all they want. Where it
+    /// turns out to be work all the same, the stronger one begins.
+    quick: bool,
     replies: Vec<Reply>,
     waiting: Vec<(usize, Block)>,
     /// The way there, offered before anything was written.
@@ -129,21 +144,31 @@ pub(super) struct Turn {
     last: bool,
 }
 
+/// Whether this is the beginning of real work, and not one thing that is
+/// looked up or done.
+fn is_work(call: &WorkModelToolCall) -> bool {
+    let many = |name: &str| call.arguments[name].as_array().map_or(0, Vec::len);
+    match call.name.as_str() {
+        "begin" => many("parts") > 0 || many("ways") > 0,
+        "ask_person" => true,
+        name => blocks::is_block(name),
+    }
+}
+
 /// What the beginning asks for besides its places: every search, and what
 /// they can move themselves, which hangs on no page. Each runs as if it had
 /// been called by itself.
 fn beside_the_beginning(call: &mut WorkModelToolCall) -> Vec<WorkModelToolCall> {
-    const MOST: usize = 6;
+    let ways = serde_json::from_value(call.arguments["ways"].clone()).unwrap_or_default();
+    let searches = Ways::read(ways).searches().into_iter();
+    let mut out: Vec<_> = searches.map(|args| ("web_search", args)).collect();
     let Some(all) = call.arguments.as_object_mut() else {
         return vec![];
     };
-    let mut take = |name: &str| match all.remove(name) {
+    let parts = match all.remove("parts") {
         Some(Value::Array(list)) => list,
         _ => vec![],
     };
-    let searches = take("searches").into_iter().take(MOST);
-    let mut out: Vec<_> = searches.map(|args| ("web_search", args)).collect();
-    let parts = take("parts");
     const CALLED: [&str; 4] = ["block", "part", "kind", "type"];
     for part in parts.iter().filter_map(Value::as_object) {
         let control = CALLED
@@ -165,6 +190,30 @@ fn beside_the_beginning(call: &mut WorkModelToolCall) -> Vec<WorkModelToolCall> 
     calls.map(one).collect()
 }
 
+/// A search as a person types it. What should stand there letter for letter
+/// finds one page where there are ten, and "site.gov.pl" is no word at all.
+fn plain_query(query: &str) -> String {
+    let query = query.replace(['"', '“', '”', '„'], " ");
+    let words = query.split_whitespace();
+    let words = words.filter(|word| !word.strip_prefix("site.").is_some_and(|w| w.contains('.')));
+    let plain = words.collect::<Vec<_>>().join(" ");
+    if plain.is_empty() {
+        query
+    } else {
+        plain
+    }
+}
+
+#[test]
+fn a_search_is_typed_as_a_person_types_it() {
+    let plain = plain_query("site.gov.pl \"kaucja\" zwrot \"miesiąc\"");
+    assert_eq!(plain, "kaucja zwrot miesiąc");
+    assert_eq!(
+        plain_query("site:example.org opening hours"),
+        "site:example.org opening hours"
+    );
+}
+
 /// The writer's second look at its own page.
 async fn reread(
     writer: LeadModel,
@@ -175,7 +224,7 @@ async fn reread(
 }
 
 /// One reply in words, if it comes in time.
-async fn told(
+pub(super) async fn told(
     writer: LeadModel,
     request: WorkModelRequest,
     within: Duration,
@@ -294,7 +343,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         for (card, n) in std::mem::take(&mut self.work.fresh) {
             self.glance_at(card, n, model);
         }
-        if self.turn.is_none() && self.work.jobs.is_empty() {
+        let ends = self.closing && !self.work.mind.is_empty();
+        if self.turn.is_none() && self.work.jobs.is_empty() && !ends {
             self.work.clear();
             if std::mem::take(&mut self.closing) {
                 // The second look did not come back in time.
@@ -304,6 +354,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if self.execute(Tool::Finish {}).await.is_ok() {
                     return Ok(());
                 }
+            }
+            if self.open_what_is_named() {
+                return Ok(());
+            }
+            if self.asks_which_it_is(model) {
+                return Ok(());
             }
             self.start_turn(model, &canvas).await?;
             if !self.events.is_empty() {
@@ -360,6 +416,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 Some(Ok(glance)) = self.work.glances.join_next() => Next::Glanced(glance),
                 Some(Ok(known)) = self.work.known.join_next() => Next::Known(known),
+                Some(said) = self.work.mind.join_next() => Next::Mind(said.ok().flatten()),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -374,13 +431,40 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 if let Some(t) = self.turn.as_mut() {
                     t.next_text = Some(Instant::now() + Duration::from_millis(32));
                 }
-                if self.turn.as_ref().is_some_and(|t| t.gathers) {
+                // Words that may still be dropped are not shown.
+                if { self.turn.as_ref() }.is_some_and(|t| t.gathers || t.quick) {
                     return Ok(());
                 }
                 self.stream(&text).await
             }
-            Next::Call(call) => self.call(*call).await,
-            Next::End(end) => self.end_turn(end).await,
+            Next::Call(call) => {
+                if is_work(&call) && self.hand_over() {
+                    return Ok(());
+                }
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.quick = false;
+                }
+                self.call(*call).await
+            }
+            Next::End(end) => {
+                // A few words that lay nothing out are the answer.
+                let few = |ended: &model::Ended| {
+                    let words = ended.assistant.iter().map(|part| match part {
+                        WorkModelPart::Text(words) => words.as_str(),
+                        _ => "",
+                    });
+                    let words: String = words.collect();
+                    let is_short = !words.trim().is_empty() && words.len() <= LONG;
+                    is_short && !written::composes(&words)
+                };
+                if !end.as_ref().is_ok_and(few) && self.hand_over() {
+                    if let Ok(ended) = end {
+                        self.log(Activity::Model(ended.usage));
+                    }
+                    return Ok(());
+                }
+                self.end_turn(end).await
+            }
             Next::Landed(landed) => self.land(*landed).await,
             Next::Looked(card, n, shown) => self.looked(card, n, shown).await,
             Next::Glanced((card, n, said)) => {
@@ -394,6 +478,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.found_out(known);
                 Ok(())
             }
+            Next::Mind(said) => self.put_up_what_is_known(said).await,
             Next::Late => self.give_up_waiting().await,
         }
     }
@@ -842,6 +927,44 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 });
                 self.settle(&fixes.unwrap_or_default()).await
             }
+            Landed::Which(which) => {
+                let is_line = which.map(|(usage, is_line)| {
+                    self.log(Activity::Model(usage));
+                    is_line
+                });
+                let is_line = is_line.unwrap_or(false);
+                self.trace(|| match is_line {
+                    true => "a line is all they want".into(),
+                    false => "it is work, so the stronger one begins".into(),
+                });
+                self.is_line = Some(is_line);
+                Ok(())
+            }
+            Landed::Read(read) => {
+                let read = read.map(|(usage, read)| {
+                    self.log(Activity::Model(usage));
+                    read
+                });
+                let words = self.state.chat.page.clone();
+                let read = read.unwrap_or_default();
+                self.trace(|| format!("they would read: {read:?}"));
+                let ask = match self.repair(&read) {
+                    Some(ask) => {
+                        self.trace(|| format!("not to be acted on yet, told so: {ask}"));
+                        (self.finds, self.rounds) = (true, self.looked + REPAIRS);
+                        self.before = Some((self.answer().made().to_vec(), words));
+                        ask
+                    }
+                    None => {
+                        self.leave_idle_lines(&read.idle).await?;
+                        return self.settle(&[]).await;
+                    }
+                };
+                self.closing = false;
+                let ask = vec![WorkModelPart::Text(format!("{ask} {}", speech::UNSEEN))];
+                (self.state.chat.messages).push(WorkModelMessage::User(ask));
+                Ok(())
+            }
         }
     }
 
@@ -911,6 +1034,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if text.len() < PAGE_LEAST {
             return Err(Error::Invalid);
         }
+        let is_found = matches!(item.kind, CardKind::Search(_))
+            || matches!(item.origin, Origin::Search(_) | Origin::Result(..));
+        if is_found && !terms.meets(&found.title, &text) {
+            self.trace(|| format!("{} is about something else", found.title));
+            return Err(Error::Invalid);
+        }
         // The same article under another address is one source.
         let opening = |t: &str| t.lines().take(6).collect::<String>();
         let same = (self.state.sources.iter())
@@ -944,6 +1073,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some(source) = self.state.sources.last_mut() {
             source.dated = found.dated.filter(|d| safe(d, 16));
             source.picture = found.picture.filter(|u| safe(u, 4096) && valid_url(u));
+            let told = |shown: &Pictured| {
+                safe(&shown.under, 1024)
+                    && safe(&shown.says, 1024)
+                    && safe(&shown.url, 4096)
+                    && valid_url(&shown.url)
+            };
+            source.shown = found.shown.into_iter().filter(told).collect();
         }
         Ok(n)
     }
@@ -989,9 +1125,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .filter_map(|u| url::Url::parse(u).ok())
             .collect();
         let words = self.state.words();
-        let terms = Terms::new(
-            std::iter::once(words.as_str()).chain(self.queries.iter().map(String::as_str)),
-        );
+        let terms = self.terms_of(search).unwrap_or_else(|| {
+            let queries = self.queries.iter().map(String::as_str);
+            Terms::new(std::iter::once(words.as_str()).chain(queries))
+        });
         let hits = evidence::hits(&list.text);
         if hits.is_empty() {
             return Ok(());
@@ -1009,6 +1146,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut watched = opened.len();
         for url in next {
             let url = String::from(url);
+            self.reads_for(search, &url);
             if watched < MAX_WATCHED
                 && !self.state.request.aside
                 && most > 1
@@ -1056,14 +1194,24 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         )
     }
 
-    /// Who goes on. The small model finds the way and answers what is quick.
-    /// A question that took more than one search is one to weigh, so the
-    /// stronger model reads what was found and writes. What is the person's
-    /// own stays with the model they talk to.
+    /// The stronger model, where it may see what this run knows: what is the
+    /// person's own stays with the house they talk to. One that failed is not
+    /// asked again, and no third takes its place.
+    fn stronger<'a>(&self, lead: &'a LeadModel) -> Option<&'a LeadModel> {
+        let may = !self.let_down && (!self.private() || lead.same_house);
+        lead.page.as_deref().filter(|_| may)
+    }
+
+    /// Who goes on. The small model answers what is quick. What stands on a
+    /// canvas is planned, looked up and written by the stronger one, and so is
+    /// a question that took more than one search, which is one to weigh.
     fn writer<'a>(&mut self, lead: &'a LeadModel) -> &'a LeadModel {
-        let stronger = lead.page.as_deref().filter(|_| {
+        let stronger = self.stronger(lead).filter(|_| {
             let weighs = self.state.searches() > 1 && self.pages() > 1;
-            !self.private() && weighs && !self.only_says()
+            let makes = self.has_made()
+                || !self.answer().planned().is_empty()
+                || self.is_line == Some(false);
+            weighs || self.builds() && makes
         });
         if std::mem::replace(&mut self.state.chat.stronger, stronger.is_some())
             != stronger.is_some()
@@ -1076,6 +1224,48 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             }
         }
         stronger.unwrap_or(lead)
+    }
+
+    /// Nothing was looked up or said yet, and there are two who could begin.
+    fn is_fresh(&self, lead: &LeadModel) -> bool {
+        self.builds()
+            && self.stronger(lead).is_some()
+            && self.pages() == 0
+            && self.state.searches() == 0
+            && !self.has_answer()
+    }
+
+    /// Nobody knows yet whether a line does or it is work, and a model that is
+    /// stopped half way has been paid for all the same. So that is asked first,
+    /// in one word, and then one of the two begins.
+    fn asks_which_it_is(&mut self, lead: &LeadModel) -> bool {
+        const WITHIN: Duration = Duration::from_millis(1500);
+        if self.is_line.is_some() || self.state.chat.conclude || !self.is_fresh(lead) {
+            return false;
+        }
+        let asked = self.state.sources.iter().find_map(|source| {
+            let at = source.text.rfind(ASKED)? + ASKED.len();
+            source.text[at..].lines().next().map(str::to_owned)
+        });
+        let before = asked.unwrap_or_default();
+        let request = model::which::of(lead, &self.state.request.words, &before);
+        let lead = lead.clone();
+        self.work.jobs.spawn(async move {
+            let said = told(lead, request, WITHIN).await;
+            Landed::Which(said.map(|(usage, said)| (usage, model::which::is_line(&said))))
+        });
+        true
+    }
+
+    /// The stronger model takes it from the start.
+    fn hand_over(&mut self) -> bool {
+        if !self.turn.as_ref().is_some_and(|turn| turn.quick) {
+            return false;
+        }
+        self.turn = None;
+        self.is_line = Some(false);
+        self.trace(|| "it is work after all, so the stronger one begins".into());
+        true
     }
 
     async fn start_turn(&mut self, model: &LeadModel, canvas: &Canvas) -> Result<()> {
@@ -1099,6 +1289,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     instruction.into(),
                 )]));
         }
+        let quick = self.is_line == Some(true) && self.is_fresh(model) && !last;
         let model = self.writer(model).clone();
         let (model, request) = self.request(&model, last);
         self.led = self.state.chat.known.outside
@@ -1118,6 +1309,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         (self.settled, self.stands, self.held) = (0, false, false);
         self.turn = Some(Turn {
             lead: Some(model.clone()),
+            quick,
             model: model::start(&model, request, move || {
                 if pages == 0 {
                     host.responding();
@@ -1151,8 +1343,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut beside = vec![];
         let again = call.name == "begin"
             && (self.state.searches() > 0 || !self.answer().planned().is_empty());
-        if call.name == "begin" && !again {
+        if call.name == "begin" {
             beside = beside_the_beginning(&mut call);
+        }
+        if call.name == "web_search"
+            && let Some(query) = call.arguments["query"].as_str()
+        {
+            call.arguments["query"] = json!(plain_query(query));
         }
         let mut reply = Reply {
             id: call.id.clone(),
@@ -1191,9 +1388,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let shows = call.name.starts_with("show_");
         if again {
-            reply.refuse("It has begun. Put the parts up as you have them, and look up what is missing with web_search.");
+            match beside.is_empty() {
+                true => reply.refuse("It has begun. Put the parts up as you have them, and look up what is missing with web_search."),
+                false => reply.body = json!("It had begun. What you look for with this runs."),
+            }
+            turn.begun.extend(beside.iter().cloned());
             turn.replies.push(reply);
             self.turn = Some(turn);
+            for call in beside {
+                Box::pin(self.call(call)).await?;
+            }
             return Ok(());
         }
         if turn.asks {
@@ -1234,7 +1438,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 call.name.as_str(),
                 "web_search" | "read_results" | "web_fetch"
             );
-        if looks_on && self.looked >= ROUNDS {
+        if looks_on && self.looked >= self.rounds {
             reply.refuse("You have looked twice, and they wait. What you have is what there is: put up what is still missing from it, leave out what no page gives, and end.");
             turn.gathers = true;
             turn.replies.push(reply);
@@ -1319,7 +1523,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    async fn carry(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
+    pub(super) async fn carry(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
         let name = tool.name();
         let done = self.carried(tool, r).await;
         self.trace(|| match r.error {
@@ -1490,6 +1694,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let ended = match ended {
             Ok(e) => e,
+            // The one they talk to goes on by itself.
+            Err(Error::Model(_) | Error::Unavailable)
+                if self.state.chat.stronger && !self.let_down =>
+            {
+                self.trace(|| "the stronger one failed, so the other goes on".into());
+                self.let_down = true;
+                return Ok(());
+            }
             Err(e) => {
                 let interrupted = turn.received == 0 && safe(&partial, 32768);
                 let whole = !self.state.chat.renews;
@@ -1546,7 +1758,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.carry(Tool::Publish { block }, &mut turn.replies[i])
                 .await?;
         }
+        for reply in turn.replies.iter().filter(|reply| reply.error) {
+            self.trace(|| format!("refused: {}", reply.body));
+        }
         self.looked += u8::from(turn.looks_on && turn.held.is_empty());
+        self.finds &= !turn.looks_on;
         if !turn.held.is_empty() {
             self.urged = true;
             self.trace(|| "nothing stood there yet, told so".into());
@@ -1589,6 +1805,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let cut = ended.cut && hidden;
         let mut back = None;
         let mut second = None;
+        let mut reads = false;
         let long = answers && self.builds() && !self.has_made() && text.len() > LONG;
         if long && hidden && !std::mem::replace(&mut self.shortened, true) {
             self.trace(|| "a text on the canvas, told so".into());
@@ -1597,23 +1814,20 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 speech::UNSEEN
             )));
         } else if self.has_made() {
-            if answers {
-                let wrong = self.made_up(text);
-                let other = self.other_language(text).filter(|_| hidden);
-                if let Some(other) = other {
-                    self.trace(|| "another language, told so".into());
-                    back = Some(speech::Back::Again(format!("{other} {}", speech::UNSEEN)));
-                } else if !wrong.is_empty() && hidden && !self.recounted {
-                    self.recounted = true;
-                    self.trace(|| "figures over it stand nowhere, told so".into());
-                    back = Some(speech::Back::Again(format!(
-                        "{} in your words stands in none of the parts and on no page. What the parts come to now: {}. Write your words again with the figures that stand there. {}",
-                        wrong.join(", "),
-                        self.sums(),
-                        speech::UNSEEN,
-                    )));
+            if answers && let Some(words) = self.keep_the_better(text).await? {
+                self.show(&words).await?;
+            } else if answers {
+                self.take_the_named(text).await?;
+                if let Some(open) = hidden.then(|| self.way_is_open()).flatten() {
+                    back = Some(speech::Back::Open(format!("{open} {}", speech::UNSEEN)));
+                } else if let Some(wrong) = hidden.then(|| self.wrong_words(text)).flatten() {
+                    back = Some(speech::Back::Again(format!("{wrong} {}", speech::UNSEEN)));
                 } else {
+                    // They have it while it is read once more as they will.
                     self.show(text).await?;
+                    reads = self.pages() > 0
+                        && !self.spent()
+                        && !std::mem::replace(&mut self.weighed, true);
                 }
             }
         } else if (answers || silent) && !bare && !cut {
@@ -1690,6 +1904,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             || (!answers && !turn.complete && !turn.replies.is_empty());
         let deed = more && turn.received == 1 && !answers;
         self.state.chat.pending = turn.replies;
+        if let Some(writer) = turn.lead.as_ref().filter(|_| !turn.asks && !turn.last) {
+            self.say_what_is_known(writer);
+        }
         if self.state.status != TaskState::Running {
             return Ok(());
         }
@@ -1724,6 +1941,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     (self.state.chat.whole, self.state.chat.filling) = (true, true);
                     ask
                 }
+                speech::Back::Open(ask) => ask,
                 speech::Back::Again(ask) => {
                     self.trace(|| "nothing of it stood, told so".into());
                     self.empty += 1;
@@ -1742,6 +1960,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         if turn.last || !more && (self.has_answer() || second.is_some()) {
             self.append_results()?;
+            if reads && let Some(writer) = turn.lead.take() {
+                self.read_it_once(&writer);
+            }
             if let Some(ask) = second
                 && let Some(writer) = turn.lead.take()
             {
@@ -1760,7 +1981,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .jobs
                     .spawn(async move { Landed::Checked(reread(writer, request).await) });
             }
-            if !self.work.jobs.is_empty() {
+            if !self.work.jobs.is_empty() || !self.work.mind.is_empty() {
                 self.closing = true;
                 return Ok(());
             }

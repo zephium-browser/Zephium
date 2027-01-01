@@ -101,6 +101,7 @@ impl Connection {
             entry,
             client: Arc::new(LeadClient::new(target, credential, None)),
             page: None,
+            same_house: false,
         })
     }
 }

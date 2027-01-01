@@ -461,10 +461,42 @@ async fn only_a_few_names_are_searched_for_one_by_one() {
         .await
         .iter()
         .all(Option::is_none));
-    assert_eq!(asked(&known).len(), 7);
+    // And a few of them by their names there.
+    assert_eq!(asked(&known).len(), 11);
     // The two that were not searched for are asked for again.
     known.things(&in_porto(&names), "en").await;
-    assert_eq!(asked(&known).len(), 10);
+    assert_eq!(asked(&known).len(), 17);
+}
+
+#[tokio::test]
+async fn a_photograph_of_what_is_only_drawn_here_comes_from_another_language() {
+    let page = |picture: &str, item: &str, file: &str| {
+        let body = format!(
+            r#"{{"query":{{"pages":[{{"title":"IPhone 16","description":"smartphone by Apple",
+            "extract":"The iPhone 16 and iPhone 16 Plus are smartphones.",
+            "fullurl":"https://en.wikipedia.org/wiki/IPhone_16","pageimage":"{file}",
+            "thumbnail":{{"source":"https://upload.wikimedia.org/wikipedia/commons/{picture}","width":500}},
+            "pageprops":{{"wikibase_item":"{item}"}}}}]}}}}"#
+        );
+        &*Box::leak(body.into_boxed_str())
+    };
+    let drawn = page("a/a1/V.svg/500px-V.svg.png", "Q1", "V.svg");
+    let other = page("a/a2/Plus.jpg", "Q2", "Plus.jpg");
+    let taken = page("a/a3/Rear.jpg", "Q1", "Rear.jpg");
+    let known = known(vec![
+        (&["en.wikipedia"], drawn),
+        (&["pl.wikipedia"], other),
+        (&["de.wikipedia"], taken),
+    ]);
+    let thing = known.thing("iphone 16", Kind::Ware, "", "en").await;
+    let thing = thing.expect("it is known");
+    assert_eq!(thing.name, "iPhone 16");
+    // Never that of another thing of the same name.
+    assert_eq!(
+        thing.pictures,
+        ["https://upload.wikimedia.org/wikipedia/commons/a/a3/Rear.jpg"]
+    );
+    assert!(!thing.shown_by.is_empty());
 }
 
 #[tokio::test]
@@ -767,6 +799,20 @@ fn kept_answers_are_hashed_files_and_the_oldest_leave_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real sources for places, by name and with | between them"]
+async fn live_places() {
+    let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let known = Known::new(routes, None);
+    let names = std::env::var("KNOWN_PLACES").unwrap();
+    for name in names.split('|') {
+        let thing = known.thing(name, Kind::Place, "", "en").await;
+        let told = thing.map(|t| (t.name, t.what, t.at, t.pictures.len()));
+        println!("{name}: {told:?}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "asks the real sources"]
 async fn live() {
     let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());

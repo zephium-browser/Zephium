@@ -250,13 +250,16 @@ pub enum Large {
 /// that can be read.
 pub type By = (String, Url);
 
-/// What an article is called, as its address has it.
-pub fn titled(url: &Url) -> Option<String> {
+/// What an article is called, as its address has it. One always begins with a
+/// capital there, unlike `names` may: "iPhone 17".
+pub fn titled(url: &Url, names: &[String]) -> Option<String> {
     let last = url.path_segments()?.next_back()?.replace('+', "%2B");
     let pair = format!("t={last}");
     let (_, title) = url::form_urlencoded::parse(pair.as_bytes()).next()?;
     let title = title.replace('_', " ");
-    (!title.is_empty()).then_some(title)
+    let same = |name: &&String| name.to_lowercase() == title.to_lowercase();
+    let written = names.iter().find(same);
+    (!title.is_empty()).then(|| written.cloned().unwrap_or(title))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -691,7 +694,8 @@ impl Sheet {
             let of = tests[named.by.first().copied().unwrap_or_default()];
             Page {
                 by: Some(named.role).filter(|role| !role.is_empty()),
-                text: Some(sites.join(", ")),
+                text: Some(named.why).filter(|why| !why.is_empty()),
+                site: sites.join(", "),
                 price: named.price,
                 ask: Some(named.name.clone()),
                 ..crate::sheet::row(format!("pick-{i}"), of.url.clone(), named.name)
@@ -705,7 +709,42 @@ impl Sheet {
         if self.held.is_empty() && !rows.is_empty() {
             (self.held, self.held_by) = (rows, by);
         }
+        if matches!(self.seek, Seek::Best(_)) {
+            return self.see_best(&things);
+        }
         self.things = things;
+    }
+
+    /// Those of the best that can say why they are there, the best one first.
+    pub fn best(&self) -> impl Iterator<Item = usize> + '_ {
+        let says = |pick: &Page| {
+            let mut said = [&pick.text, &pick.by].into_iter().flatten();
+            said.any(|words| !words.is_empty())
+        };
+        let all = self.picks.iter().enumerate();
+        all.filter(move |(_, pick)| says(pick)).map(|(i, _)| i)
+    }
+
+    /// Only a picture of that very one is taken, and whose it is stands by.
+    fn see_best(&mut self, things: &[thing::Thing]) {
+        let Some(first) = self.best().next() else {
+            return;
+        };
+        let pick = &mut self.picks[first];
+        if pick.picture.is_some() {
+            return;
+        }
+        let is_it = |thing: &&thing::Thing| crate::picks::same(&thing.name, &pick.title);
+        let Some(thing) = things.iter().find(is_it) else {
+            return;
+        };
+        let url = thing.pictures.first().and_then(|url| url.parse().ok());
+        if let Some(url) = url {
+            pick.picture = Some(crate::sheet::picture(&url));
+            let by = thing.shown_by.first();
+            let by = by.and_then(|by| Some((by.name.clone(), by.url.parse().ok()?)));
+            self.held_by.extend(by);
+        }
     }
 
     /// Takes what one of its pages has of what was asked. The first that does
@@ -714,6 +753,22 @@ impl Sheet {
         /// More of them are a catalogue.
         const PICKS: usize = 5;
         const ROWS: usize = 8;
+        // A test that could be read says more of what several of them name.
+        if self.answered_by.is_none() && matches!(self.seek, Seek::Best(_)) {
+            for pick in &mut self.picks {
+                let of = told
+                    .picks
+                    .iter()
+                    .find(|of| crate::picks::same(&of.name, &pick.title));
+                let Some(of) = of else { continue };
+                let said = |words: &String| Some(words.clone()).filter(|words| !words.is_empty());
+                pick.text = said(&of.why).or(pick.text.take());
+                pick.by = pick.by.take().or_else(|| said(&of.role));
+                pick.price = pick.price.take().or_else(|| of.price.clone());
+                let picture = of.picture.as_ref().map(crate::sheet::picture);
+                pick.picture = pick.picture.take().or(picture);
+            }
+        }
         let is_open = self.answered_by.is_none() && self.held.is_empty() && self.picks.is_empty();
         let Some(of) = self.pages.get(page).filter(|_| is_open) else {
             return;
@@ -1235,7 +1290,12 @@ impl Form {
     /// or shows nothing: by its name, and what it is.
     pub fn wonders(&self, sheet: &Sheet) -> Vec<(String, thing::Kind)> {
         if matches!(sheet.seek, Seek::Best(_)) {
-            return Vec::new();
+            // How the one they would take looks, where no test shows it.
+            let first = sheet.best().next();
+            let first = first.map(|i| &sheet.picks[i]);
+            let unseen = first.filter(|pick| pick.picture.is_none());
+            let unseen = unseen.map(|pick| (pick.title.clone(), thing::Kind::Ware));
+            return unseen.into_iter().collect();
         }
         if let Seek::Two(two) = &sheet.seek {
             let kind = Self::kind_of(two);

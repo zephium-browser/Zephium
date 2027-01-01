@@ -46,6 +46,29 @@ impl Cell {
     }
 }
 
+/// Lines over the same steps, each amount with how it is written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Courses {
+    pub names: Vec<String>,
+    pub lines: Vec<Vec<(f64, String)>>,
+    /// The step from which the first two are the other way round.
+    pub meets: Option<usize>,
+}
+
+impl Courses {
+    /// Where each line begins and ends, and where the first two meet.
+    pub fn told(&self, curve: &Curve) -> Vec<String> {
+        let line = |(line, points): (&Course, &Vec<(f64, String)>)| {
+            let ends = [points.first(), points.last()].map(|e| e.map_or("", |(_, said)| said));
+            format!("{}: {} to {}", line.name, ends[0], ends[1])
+        };
+        let mut out: Vec<_> = curve.lines.iter().zip(&self.lines).map(line).collect();
+        let meets = self.meets.and_then(|at| self.names.get(at));
+        out.extend(meets.map(|at| format!("from {at} on it is the other way round")));
+        out
+    }
+}
+
 /// One value beside others of its kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
@@ -103,6 +126,15 @@ fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
     north.hypot(east)
 }
 
+/// As far as one says it: "850 m", "3.4 km", "46 km".
+pub fn distance(far: f64) -> String {
+    match far {
+        far if far < 0.95 => format!("{:.0} m", (far * 20.).round() * 50.),
+        far if far < 10. => format!("{far:.1} km"),
+        far => format!("{far:.0} km"),
+    }
+}
+
 /// One far away from all the others is another one of that name.
 fn without_strays(all: &mut [Place]) {
     let known: Vec<_> = all.iter().filter_map(|p| p.at).collect();
@@ -149,12 +181,125 @@ impl<'a> Board<'a> {
     }
 
     /// Where pictures of it are that were looked for by its name.
-    pub fn seen(&self, item: &Item) -> &'a [String] {
-        let all = self.got.iter().find_map(|(want, got)| match (want, got) {
-            (Want::Picture { name }, Got::Seen(all)) if *name == item.name => Some(&**all),
-            _ => None,
-        });
+    pub fn seen(&self, item: &Item) -> &'a [Sight] {
+        let of = |is: &dyn Fn(&str) -> bool| {
+            self.got.iter().find_map(|(want, got)| match (want, got) {
+                (Want::Picture { name }, Got::Seen(all)) if is(name) => Some(&**all),
+                _ => None,
+            })
+        };
+        // One that is called a little otherwise now still looks the same.
+        let all = of(&|name| *name == item.name);
+        let all = all.or_else(|| of(&|name| want::same_model(name, &item.name)));
         all.unwrap_or_default()
+    }
+
+    /// What a curve comes to at each of its steps. Nothing where one of them
+    /// cannot be worked out.
+    pub fn course(&self, made: &Made) -> Option<Courses> {
+        match &made.what {
+            What::Curve(curve) => self.course_of(curve, made).ok(),
+            _ => None,
+        }
+    }
+
+    fn course_of(&self, curve: &Curve, made: &Made) -> std::result::Result<Courses, String> {
+        let mut lines = vec![];
+        for line in &curve.lines {
+            let none = |of: &str| format!("{}: {of} is no amount", line.name);
+            let number = |value: &Value| match value {
+                Value::Said { text, .. } => value::figure(text).ok_or_else(|| none(text)),
+                Value::Sum { sum, unit } => self.sum(sum, unit, Some(made), None, 0),
+            };
+            let mut points: Vec<Number> = vec![];
+            if line.points.is_empty() {
+                let mut was = number(&line.start)?;
+                points.push(was.clone());
+                let Value::Sum { sum, unit } = &line.each else {
+                    return Err(none("each"));
+                };
+                for at in 1..=i128::from(curve.upto) {
+                    let of = |name: &str| match name {
+                        "was" => Some(was.clone()),
+                        "at" => Some(Number {
+                            is: at * ONE,
+                            unit: String::new(),
+                        }),
+                        _ => self.name(name, Some(made), None, 1),
+                    };
+                    let mut next = self.in_any_money(sum, &of)?;
+                    next.unit = match unit.is_empty() {
+                        true if next.unit.is_empty() => was.unit.clone(),
+                        true => next.unit,
+                        false => unit.clone(),
+                    };
+                    points.push(next.clone());
+                    was = next;
+                }
+            } else {
+                points = { line.points.iter() }
+                    .map(number)
+                    .collect::<std::result::Result<_, _>>()?;
+            }
+            lines.push(points);
+        }
+        let all: Vec<Option<Number>> = lines.iter().flatten().cloned().map(Some).collect();
+        let mut all: Vec<_> = self.in_one(all).into_iter().flatten().collect();
+        let unit = all.iter().map(|n| n.unit.clone()).find(|u| !u.is_empty());
+        let unit = unit.unwrap_or_default();
+        for number in &mut all {
+            if number.unit.is_empty() {
+                number.unit.clone_from(&unit);
+            }
+            if number.unit != unit {
+                let why = format!(
+                    "its lines count {unit} and {}, which is not the same",
+                    number.unit
+                );
+                return Err(why);
+            }
+        }
+        let mut all = all.into_iter();
+        let lines: Vec<Vec<Number>> = { lines.iter() }
+            .map(|line| all.by_ref().take(line.len()).collect())
+            .collect();
+        let steps = lines.iter().map(Vec::len).min().unwrap_or_default();
+        // Where the first two change places is what they came for.
+        let under = |at: usize| Some(lines.first()?[at].is.cmp(&lines.get(1)?[at].is));
+        let begins = (0..steps).find(|at| under(*at).is_some_and(std::cmp::Ordering::is_ne));
+        let meets = begins.and_then(|from| {
+            (from + 1..steps).find(|at| under(*at).is_some_and(|now| Some(now) != under(from)))
+        });
+        let called = |at: usize| match curve.names.get(at) {
+            Some(name) => name.clone(),
+            None => format!("{} {at}", curve.step).trim().to_owned(),
+        };
+        Ok(Courses {
+            names: (0..steps).map(called).collect(),
+            lines: { lines.iter() }
+                .map(|line| {
+                    let of = |n: &Number| (n.is as f64 / ONE as f64, n.written(self.language));
+                    line.iter().take(steps).map(of).collect()
+                })
+                .collect(),
+            meets,
+        })
+    }
+
+    /// The films or pictures that were found for it. Nothing where they may
+    /// still come.
+    pub fn shown(&self, made: &Made) -> Option<&'a [Clip]> {
+        let (What::Films(show) | What::Pictures(show)) = &made.what else {
+            return None;
+        };
+        let want = show.want(&made.what);
+        let got = self.got.iter().find(|(had, _)| *had == want);
+        match got.map(|(_, got)| got) {
+            Some(Got::Shown(all)) => Some(all),
+            Some(_) => Some(&[]),
+            None if self.works => None,
+            None => Some(&[]),
+        }
     }
 
     /// Whether how it looks may still come: from those who know of it, or
@@ -211,6 +356,52 @@ impl<'a> Board<'a> {
         }
     }
 
+    /// An amount in the money they pay with. `None` where it is in that
+    /// already, or where nobody knows what one of it is worth.
+    fn exchanged(&self, number: &Number) -> Option<Number> {
+        self.got.iter().find_map(|(want, got)| match (want, got) {
+            (Want::Money { of }, Got::Worth { one, unit }) if *of == number.unit => Some(Number {
+                is: (number.is as f64 * one) as i128,
+                unit: unit.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// The same amounts as they are for somebody who pays with another money,
+    /// as round as a rate of today allows: "about 32 zł a month".
+    pub fn theirs(&self, cell: &Cell) -> Option<String> {
+        self.in_theirs(cell.text()?)
+    }
+
+    pub fn in_theirs(&self, text: &str) -> Option<String> {
+        let (mut out, mut last) = (String::new(), 0);
+        for (at, number) in asked::spots(text) {
+            let mut number = self.exchanged(&number)?;
+            let size = (number.is.abs() / ONE).max(1).ilog10();
+            let step = ONE * 10i128.pow(size.saturating_sub(2));
+            number.is = (number.is + step / 2) / step * step;
+            let between = &text[last..at.start];
+            let about = last == 0 && !between.trim_end().ends_with("about");
+            out.extend([between, if about { "about " } else { "" }]);
+            out += &number.written(self.language);
+            last = at.end;
+        }
+        (last > 0).then(|| out + &text[last..])
+    }
+
+    /// Amounts in one money, so that they can be held against each other:
+    /// theirs, where they are in several.
+    fn in_one(&self, all: Vec<Option<Number>>) -> Vec<Option<Number>> {
+        let mut units = all.iter().flatten().map(|n| &n.unit);
+        let first = units.next();
+        if units.all(|unit| Some(unit) == first) {
+            return all;
+        }
+        let one = |n: Number| self.exchanged(&n).unwrap_or(n);
+        all.into_iter().map(|n| n.map(one)).collect()
+    }
+
     fn sum(
         &self,
         sum: &str,
@@ -222,11 +413,20 @@ impl<'a> Board<'a> {
         if deep > DEEP {
             return Err("these sums go round in a circle".into());
         }
-        let mut number = work_out(sum, &|name| self.name(name, within, item, deep + 1))?;
+        let of = |name: &str| self.name(name, within, item, deep + 1);
+        let mut number = self.in_any_money(sum, &of)?;
         if !unit.is_empty() {
             unit.clone_into(&mut number.unit);
         }
         Ok(number)
+    }
+
+    /// What is in two kinds of money is worked out in theirs.
+    fn in_any_money(&self, sum: &str, of: &dyn Fn(&str) -> Option<Number>) -> Said {
+        work_out(sum, of).or_else(|why| {
+            let one = |name: &str| of(name).map(|n| self.exchanged(&n).unwrap_or(n));
+            work_out(sum, &one).map_err(|_| why)
+        })
     }
 
     fn number(
@@ -267,6 +467,57 @@ impl<'a> Board<'a> {
             None if self.price(item.is()) == Cell::Coming => Cell::Coming,
             None => Cell::None,
         }
+    }
+
+    /// The one of several that is to be taken, if it has to be paid for and
+    /// nothing says what it costs.
+    pub(in crate::workspace) fn unpriced(
+        &self,
+        made: &'a Made,
+        taken: Option<usize>,
+    ) -> Option<&'a Item> {
+        let item = match &made.what {
+            What::Choose(choose) => choose.items.get(choose.taken)?,
+            What::Compare(compare) => compare.items.get(taken?)?,
+            _ => return None,
+        };
+        let has = |item: &Item| {
+            let told = item.is().facts.iter().any(|(name, _)| key(name) == "price");
+            told || self.price(item.is()) != Cell::None
+        };
+        let is_sold = item.is().kind == Some(Kind::Ware) || made.items().iter().any(has);
+        (is_sold && !has(item)).then(|| item.is())
+    }
+
+    /// Reasons that do not hold beside what stands next to them: one is taken
+    /// for what it costs, and another one costs less. The other ones are held
+    /// against the one that is to be taken.
+    pub(in crate::workspace) fn loose_reasons(&self, made: &'a Made) -> Vec<(&'a Item, &'a Item)> {
+        let (items, first) = match &made.what {
+            What::Choose(choose) => (&choose.items, choose.taken),
+            What::Compare(compare) => match self.taken(made) {
+                Some(taken) => (&compare.items, taken),
+                None => return vec![],
+            },
+            _ => return vec![],
+        };
+        let costs = |item: &Item| self.costs(item, Some(made), 0);
+        let under = |one: &Item, other: &Item| {
+            let two = self.in_one(vec![costs(one), costs(other)]);
+            match &two[..] {
+                [Some(one), Some(other)] => other.unit == one.unit && other.is < one.is,
+                _ => false,
+            }
+        };
+        let loose = items.iter().enumerate().filter_map(|(at, item)| {
+            let other = match at == first {
+                true => items.iter().find(|other| under(item, other))?,
+                false => items.get(first).filter(|first| under(item, first))?,
+            };
+            let claims = worth::is_for_money(&item.is().why);
+            claims.then(|| (item.is(), other.is()))
+        });
+        loose.collect()
     }
 
     fn of(&self, item: &Item, what: &str, deep: usize) -> Option<Number> {
@@ -351,7 +602,7 @@ impl<'a> Board<'a> {
             .items()
             .iter()
             .map(|i| self.costs(i, Some(made), deep + 1));
-        let costs: Vec<_> = costs.collect();
+        let costs = self.in_one(costs.collect());
         let unpriced = costs.iter().filter(|c| c.is_none()).count();
         let mut sum: Option<Number> = None;
         for cost in costs.into_iter().flatten() {
@@ -385,12 +636,19 @@ impl<'a> Board<'a> {
         };
         kit.unpriced = unpriced;
         kit.total = Cell::is(total.written(self.language));
-        let of = |item: &Item| {
-            let cost = self.costs(item, Some(made), 0).map_or(0, |n| n.is);
+        let costs = set.items.iter().map(|i| self.costs(i, Some(made), 0));
+        let of = |cost: Option<Number>| {
+            let cost = cost.map_or(0, |n| n.is);
             cost as f32 / (total.is.max(1)) as f32
         };
-        kit.shares = set.items.iter().map(of).collect();
+        kit.shares = self.in_one(costs.collect()).into_iter().map(of).collect();
         let limit = self.number(&set.limit, Some(made), None, 0);
+        let total = match &limit {
+            Some(limit) if limit.is_money() && limit.unit != total.unit => {
+                self.exchanged(&total).unwrap_or(total)
+            }
+            _ => total,
+        };
         let limit = limit.filter(|limit| limit.unit == total.unit || !limit.is_money());
         kit.left = limit.map(|limit| {
             let left = Number {
@@ -418,7 +676,6 @@ impl<'a> Board<'a> {
             taken: false,
         };
         let mut out: Vec<Place> = vec![];
-        let mut stops = 0;
         for id in &map.shows {
             let Some(made) = self.block(id) else {
                 continue;
@@ -427,10 +684,9 @@ impl<'a> Board<'a> {
                 let all = days.days.iter().flat_map(|d| &d.stops).enumerate();
                 for (nth, stop) in all.filter(|(_, s)| s.seen) {
                     out.push(Place {
-                        number: Some(stops),
+                        number: Some(0),
                         ..place(&stop.item(&days.place), id, nth)
                     });
-                    stops += 1;
                 }
             }
             for (nth, item) in made.items().iter().enumerate() {
@@ -443,7 +699,23 @@ impl<'a> Board<'a> {
         let own = map.items.iter().enumerate();
         out.extend(own.map(|(nth, item)| place(item, &made.id, nth)));
         without_strays(&mut out);
+        // One that nobody knows the place of leaves no gap in the numbers.
+        let pinned = out.iter_mut().filter(|p| p.number.is_some());
+        let (pinned, bare): (Vec<_>, Vec<_>) = pinned.partition(|p| p.at.is_some() || p.comes);
+        (0..).zip(pinned).for_each(|(n, p)| p.number = Some(n));
+        bare.into_iter().for_each(|p| p.number = None);
         out
+    }
+
+    /// How far one of several is from where they have to get to, as the bird
+    /// flies.
+    pub fn away(&self, made: &Made, item: &Item) -> Option<(String, f64)> {
+        let to = made.reach()?;
+        let at = |item: &Item| self.thing(item)?.at;
+        let far = apart(at(&to)?, at(item)?);
+        let name = format!("To {}", to.name);
+        // Another place of that name is no answer.
+        (far < 500.).then_some((name, far))
     }
 
     /// Which of several is the one to take, as it stands now.
@@ -536,7 +808,12 @@ impl<'a> Board<'a> {
         let usual = all.iter().flatten().any(|weather| weather.usual);
         // What is pleasant for most, from which either way is worse.
         const MILD: f32 = 23.;
-        let warm = row(if usual { "Usual then" } else { "Weather then" }, &|w| {
+        let named = match (usual, then.month()) {
+            (true, Some(month)) => format!("Usually in {month}"),
+            (true, None) => "Usually then".to_owned(),
+            (false, _) => "Weather then".to_owned(),
+        };
+        let warm = row(&named, &|w| {
             let (low, high) = (mean(&|d| Some(d.low), w)?, mean(&|d| Some(d.high), w)?);
             let text = format!("{low:.0}–{high:.0} °C");
             Some((text, (high.round() - MILD).abs()))
@@ -571,6 +848,7 @@ impl<'a> Board<'a> {
                 .items
                 .iter()
                 .map(|i| self.measured(measure, i, made));
+            let numbers = self.in_one(numbers.collect()).into_iter();
             let numbers: Vec<_> = numbers.map(|n| n.map(|n| n.is)).collect();
             let all: Vec<_> = numbers.iter().flatten().copied().collect();
             let most = all.iter().copied().max().unwrap_or(0);
@@ -601,10 +879,11 @@ impl<'a> Board<'a> {
                     Some(Better::Less) => *number == Some(least),
                     None => !measure.best.is_empty() && item.called() == key(&measure.best),
                 };
+                let is_said = value.text().is_some();
                 Held {
                     value,
                     part: number.filter(|_| drawn).map(|n| n as f32 / most as f32),
-                    best: best && (most > least || measure.better.is_none()),
+                    best: best && is_said && (most > least || measure.better.is_none()),
                 }
             });
             Row {
@@ -613,17 +892,75 @@ impl<'a> Board<'a> {
             }
         };
         let mut out = self.sky(&compare.items, &compare.then);
+        let away = compare.items.iter().map(|item| self.away(made, item));
+        if let Some(away) = away.collect::<Option<Vec<_>>>() {
+            let least = away.iter().map(|(_, far)| *far).fold(f64::MAX, f64::min);
+            let cell = |(_, far): &(String, f64)| Held {
+                value: Cell::is(distance(*far)),
+                part: None,
+                best: *far <= least,
+            };
+            out.extend(away.first().map(|(name, _)| Row {
+                name: name.clone(),
+                cells: away.iter().map(cell).collect(),
+            }));
+        }
         // What a page says of the same is no second row of it.
         let is_sky = |row: &Row| {
             let is_heat = |cell: &Held| cell.value.text().is_some_and(|said| said.contains('°'));
             !out.is_empty() && row.cells.iter().all(is_heat)
         };
-        let rows: Vec<_> = compare.by.iter().map(row).filter(|r| !is_sky(r)).collect();
+        let is_price = |name: &str| key(name) == "price";
+        let has_price = compare.items.iter().any(|i| self.price(i) != Cell::None);
+        // What one costs is always seen, whether it was asked for or not.
+        let price = Measure {
+            name: "Price".into(),
+            better: Some(Better::Less),
+            ..Measure::default()
+        };
+        let asked = compare.by.iter().any(|m| is_price(&m.name));
+        let price = (has_price && !asked).then_some(&price);
+        // What repeats the price under another name is no row beside it.
+        let figures = |text: &str| asked::amounts(text).map(|n| n.is).collect::<Vec<_>>();
+        let is_cost = |measure: &&Measure| {
+            let called = key(&measure.name);
+            let told = compare.items.iter().filter_map(|item| {
+                let (_, said) = item.facts.iter().find(|(name, _)| key(name) == called)?;
+                Some((figures(said.words()), figures(self.price(item).text()?)))
+            });
+            let told: Vec<_> = told.collect();
+            let same = told
+                .iter()
+                .all(|(said, price)| !said.is_empty() && said == price);
+            price.is_some() && measure.value.is_empty() && !told.is_empty() && same
+        };
+        let by = compare.by.iter().filter(|m| !is_cost(m)).chain(price);
+        let rows: Vec<_> = by.map(row).filter(|r| !is_sky(r)).collect();
         out.extend(rows);
-        // Between two, a row only one of them answers settles nothing.
-        let whole = |row: &Row| row.cells.iter().all(|c| c.value != Cell::None);
+        // Between two, a row only one of them answers settles nothing, but for
+        // what it costs.
+        let whole =
+            |row: &Row| is_price(&row.name) || row.cells.iter().all(|c| c.value != Cell::None);
         if !self.works && compare.items.len() == 2 && out.iter().filter(|r| whole(r)).count() > 1 {
             out.retain(whole);
+        }
+        // Nor does one they all answer alike, but what each costs is asked
+        // for, and what is worked out may differ again in a moment.
+        let stays = |row: &Row| {
+            let called = key(&row.name);
+            let worked = compare
+                .by
+                .iter()
+                .any(|m| !m.value.is_empty() && m.name == row.name);
+            worked || matches!(called.as_str(), "price" | "rating")
+        };
+        let alike = |row: &Row| {
+            let mut said = row.cells.iter().map(|c| c.value.text().map(key));
+            let first = said.next().flatten();
+            first.is_some() && said.all(|other| other == first) && !stays(row)
+        };
+        if !self.works && out.iter().filter(|r| !alike(r)).count() > 1 {
+            out.retain(|row| !alike(row));
         }
         out
     }
@@ -633,7 +970,7 @@ impl<'a> Board<'a> {
             return (vec![], None);
         };
         let number = |value: &Value| self.number(value, Some(made), None, 0);
-        let numbers: Vec<_> = chart.rows.iter().map(|r| number(&r.value)).collect();
+        let numbers = self.in_one(chart.rows.iter().map(|r| number(&r.value)).collect());
         let line = number(&chart.line);
         let most = numbers.iter().chain([&line]).flatten().map(|n| n.is).max();
         let most = most.unwrap_or(0).max(1) as f32;
@@ -660,6 +997,9 @@ impl<'a> Board<'a> {
 
     /// What all of it comes to, for whoever put it up.
     pub fn sum_of(&self, made: &Made) -> Option<String> {
+        if let What::Curve(curve) = &made.what {
+            return Some(self.course(made)?.told(curve).join("; "));
+        }
         let kit = self.kit(made);
         let total = kit.total.text()?.to_owned();
         let left = kit.left.map(|(left, over)| match over {
@@ -793,6 +1133,12 @@ impl<'a> Board<'a> {
                     ask(&row.name, &row.value, None);
                 }
             }
+            What::Table(table) => {
+                for row in &table.rows {
+                    row.cells.iter().for_each(|cell| ask(&row.name, cell, None));
+                }
+            }
+            What::Curve(curve) => out.extend(self.course_of(curve, made).err()),
             _ => {}
         }
         out

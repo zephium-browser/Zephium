@@ -2080,6 +2080,7 @@ pub(super) mod tests {
             read_ms: None,
             dated: None,
             picture: picture.then(|| "https://example.org/a.jpg".into()),
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         }

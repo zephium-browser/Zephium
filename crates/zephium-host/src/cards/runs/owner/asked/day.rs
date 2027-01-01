@@ -352,6 +352,7 @@ impl Day {
             entry: m.entry.clone(),
             client: meter.clone(),
             page: None,
+            same_house: m.same_house,
         };
         let lead = LeadModel {
             page: self

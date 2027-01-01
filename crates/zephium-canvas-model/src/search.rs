@@ -685,6 +685,8 @@ pub enum Spot {
     By(usize),
     /// Two sentences of ours from what was found.
     Brief,
+    /// The rest of what tells two apart.
+    All,
     /// One of all there are, once a branch has grown.
     Piece(usize),
     /// Somebody who is in it.

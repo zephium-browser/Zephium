@@ -97,6 +97,25 @@ fn state(country: &str, region: &str) -> String {
     name.split(' ').map(capital).collect::<Vec<_>>().join(" ")
 }
 
+/// What an encyclopedia of this country is written in, of those that are asked.
+pub(crate) fn spoken(country: &str) -> Option<&'static str> {
+    const SPOKEN: [(&str, &str); 8] = [
+        ("pl", "Poland"),
+        ("de", "Germany|Austria"),
+        ("fr", "France|Monaco"),
+        (
+            "es",
+            "Spain|Mexico|Argentina|Chile|Colombia|Peru|Uruguay|Ecuador|Costa Rica|Cuba",
+        ),
+        ("it", "Italy|San Marino"),
+        ("pt", "Portugal|Brazil"),
+        ("nl", "Netherlands|The Netherlands"),
+        ("cs", "Czechia|Czech Republic"),
+    ];
+    let is = |(_, all): &&(&str, &str)| all.split('|').any(|one| one == country);
+    SPOKEN.iter().find(is).map(|(language, _)| *language)
+}
+
 /// Whether the words name a country.
 pub(crate) fn is_country(words: &str) -> bool {
     let mut lines = BufReader::new(flate2::read::ZlibDecoder::new(TOWNS))

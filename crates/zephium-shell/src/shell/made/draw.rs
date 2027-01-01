@@ -3,7 +3,7 @@
 
 use super::*;
 use zephium_core::thing::{self, Kind};
-use zephium_host::cards::runs::blocks::{about, Amount, Cell, Item, Planned};
+use zephium_host::cards::runs::blocks::{about, Amount, Cell, Item, Place, Planned};
 use zephium_host::cards::runs::regional;
 use zephium_ui::parts::answer::{Dial, Setting};
 use zephium_ui::parts::block::*;
@@ -16,6 +16,8 @@ const TILES: f32 = 12.;
 const DIAL: f32 = 288.;
 const PLAIN: f32 = 520.;
 const LETTER: f32 = 600.;
+/// Steps for the hands, with room for films along them.
+const BY_HAND: f32 = 500.;
 const ONE: f32 = 440.;
 const MEASURE: f32 = 148.;
 const COLUMN: f32 = 236.;
@@ -45,10 +47,51 @@ fn day(date: &str, whole: bool) -> Option<String> {
     Some(shown.to_string())
 }
 
+/// Whether most of what stands in a column of a table are amounts. The first
+/// one holds the names.
+pub(super) fn is_of_figures(table: &blocks::Table, column: usize) -> bool {
+    mostly(table, column, |cell| match cell {
+        blocks::Value::Said { text, .. } => {
+            blocks::figure(text).is_some() || blocks::lasts(text).is_some()
+        }
+        blocks::Value::Sum { .. } => true,
+    })
+}
+
+/// Whether it is money or time, of which one wants to give little.
+pub(super) fn is_spent(table: &blocks::Table, column: usize) -> bool {
+    mostly(table, column, |cell| match cell {
+        blocks::Value::Said { text, .. } => {
+            blocks::priced(text).is_some() || blocks::lasts(text).is_some()
+        }
+        blocks::Value::Sum { .. } => false,
+    })
+}
+
+fn mostly(table: &blocks::Table, column: usize, is: impl Fn(&blocks::Value) -> bool) -> bool {
+    let Some(at) = column.checked_sub(1) else {
+        return false;
+    };
+    let cells = table.rows.iter().filter_map(|row| row.cells.get(at));
+    let (yes, no): (Vec<_>, Vec<_>) = cells.filter(|cell| !cell.is_empty()).partition(|c| is(c));
+    yes.len() > no.len()
+}
+
 fn starts_with_a_figure(text: &str) -> bool {
     let after = text.trim_start_matches(|c: char| !c.is_alphanumeric());
     let figure = after.split_whitespace().next().unwrap_or_default();
     figure.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Whether these follow each other day by day. Weeks that begin on a date are
+/// called by their names.
+fn by_day(days: &[blocks::Day]) -> bool {
+    let date = |d: &blocks::Day| d.date.get(..10)?.parse::<jiff::civil::Date>().ok();
+    let dates: Option<Vec<_>> = days.iter().map(date).collect();
+    dates.is_some_and(|dates| {
+        let mut two = dates.windows(2);
+        two.all(|two| two[0].tomorrow().is_ok_and(|next| next == two[1]))
+    })
 }
 
 fn val(cell: &Cell) -> Val {
@@ -66,6 +109,14 @@ fn val(cell: &Cell) -> Val {
 /// Words of whoever put it up, with the figures in them as they are read here.
 fn told(text: &str) -> SharedString {
     regional(text).into()
+}
+
+/// Whose word a price is, with the price as they have it.
+fn with_own(mut of: Whose, own: SharedString) -> Whose {
+    if !own.is_empty() {
+        of.name = format!("{own}  \u{b7}  {}", of.name).into();
+    }
+    of
 }
 
 fn page(cell: &Cell) -> Option<u16> {
@@ -91,6 +142,11 @@ enum Drawn {
     Letter(Letter),
     Steps(Steps),
     One(One),
+    Films(Films),
+    Pictures(Pictures),
+    Curve(Curve),
+    Table(Table),
+    Due(Due),
     Dial(Dial, bool),
 }
 
@@ -111,6 +167,11 @@ impl Drawn {
             Self::Letter(it) => (it.wide, it.height(cx)),
             Self::Steps(it) => (it.wide, it.height(cx)),
             Self::One(it) => (it.wide, it.height(cx)),
+            Self::Films(it) => (it.wide(), it.height(cx)),
+            Self::Pictures(it) => (Pictures::WIDE, it.height()),
+            Self::Curve(it) => (Curve::WIDE, it.height()),
+            Self::Table(it) => (it.wide, it.height()),
+            Self::Due(it) => (it.wide(), it.height(cx)),
             Self::Dial(_, choice) => (DIAL, if *choice { 60. } else { 76. }),
         }
     }
@@ -131,6 +192,11 @@ impl Drawn {
             Self::Letter(it) => it.into_any_element(),
             Self::Steps(it) => it.into_any_element(),
             Self::One(it) => it.into_any_element(),
+            Self::Films(it) => it.into_any_element(),
+            Self::Pictures(it) => it.into_any_element(),
+            Self::Curve(it) => it.into_any_element(),
+            Self::Table(it) => it.into_any_element(),
+            Self::Due(it) => it.into_any_element(),
             Self::Dial(it, _) => div().w(s.at(DIAL)).child(it).into_any_element(),
         }
     }
@@ -147,6 +213,10 @@ pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
         "days" => (Form::Columns(4), days),
         "journey" | "weather" => (Form::Lines(2), PLAIN),
         "map" => (Form::Ground, super::ground::SIZE.0),
+        "films" | "pictures" => (Form::First(2), Pictures::WIDE),
+        "table" => (Form::Lines(7), PLAIN),
+        "due" => (Form::Columns(3), PLAIN),
+        "curve" => (Form::Ground, Curve::WIDE),
         "works" => (Form::Drawing, DRAWING),
         "compare" => (Form::Lines(5), Duel::WIDE),
         "steps" | "find_out" => (Form::Lines(4), LETTER),
@@ -214,14 +284,17 @@ impl MadeView {
 
     /// Where the pictures of a block are looked for, in the order its things
     /// stand, and whether one may still come.
-    fn seen_things<'a>(&'a self, made: &'a Made) -> impl Iterator<Item = (Vec<From>, bool)> + 'a {
+    pub(super) fn seen_things<'a>(
+        &'a self,
+        made: &'a Made,
+    ) -> impl Iterator<Item = (Vec<From>, bool)> + 'a {
         let map = matches!(made.what, What::Map(_));
         let known = matches!(&made.what, What::Compare(compare) if compare.known);
         let items = made.items().iter().filter(move |_| !map && !known);
-        let items = items.map(|item| self.pictures_of(item.is()));
+        let items = items.map(|item| self.pictures_of(item.is(), true));
         // What is on a map looks there as it does where it stands.
         let placed = map.then(|| self.board().places(made)).into_iter().flatten();
-        let placed = placed.map(|place| self.pictures_of(&place.item));
+        let placed = placed.map(|place| self.pictures_of(&place.item, false));
         let stops = match &made.what {
             What::Days(days) => days.days.as_slice(),
             _ => &[],
@@ -234,16 +307,21 @@ impl MadeView {
             .iter()
             .flat_map(|d| &d.stops)
             .map(move |stop| match stop.seen {
-                true => self.pictures_of(&stop.item(place)),
+                true => self.pictures_of(&stop.item(place), false),
                 false => (vec![], false),
             });
-        items.chain(stops).chain(placed)
+        let clips = self.board().shown(made).unwrap_or_default();
+        let clips = clips.iter().map(|clip| {
+            let all = clip.pictures.iter().map(From::of);
+            (all.collect(), false)
+        });
+        items.chain(stops).chain(placed).chain(clips)
     }
 
     /// Only what shows this very thing: a page about it alone, whichever of
     /// those that were read, and what is generally known of it. A page about
     /// many shows any of them, and one would see the wrong hotel.
-    fn pictures_of(&self, item: &Item) -> (Vec<From>, bool) {
+    fn pictures_of(&self, item: &Item, streets: bool) -> (Vec<From>, bool) {
         let board = self.board();
         let own = item.page.and_then(|n| usize::from(n).checked_sub(1));
         let own = own.and_then(|n| self.sources.get(n));
@@ -257,8 +335,14 @@ impl MadeView {
         out.retain(|from| seen.insert(from.clone()));
         out.truncate(PAGES);
         let known = board.thing(item).into_iter().flat_map(|t| &t.pictures);
-        let known = known.chain(board.seen(item));
         let known = known.cloned().map(From::Picture);
+        // Where nobody has a picture of a place, one sees where it is.
+        let at = board.thing(item).and_then(|t| t.at);
+        let around = at.filter(|_| streets).map(|(lat, lon)| From::Around {
+            at: [lat, lon].map(|part| format!("{part:.5}")),
+            dark: self.dark,
+        });
+        out.splice(0..0, board.seen(item).iter().map(From::of));
         // A page that tells of a city shows whatever it is about: a plane, a
         // chart. A page that sells a thing shows the thing.
         match item.kind {
@@ -267,6 +351,7 @@ impl MadeView {
             }
             _ => out.extend(known),
         }
+        out.extend(around);
         (out, board.seen_comes(item))
     }
 
@@ -274,7 +359,9 @@ impl MadeView {
     fn alone(&self, title: &str, name: &str) -> bool {
         let items = self.made.iter().flat_map(|made| made.items());
         let mut others = items.map(|i| i.is().name.as_str());
-        about(title, name) && !others.any(|o| !about(o, name) && about(title, o))
+        about(title, name)
+            && !blocks::ranks(title)
+            && !others.any(|o| !about(o, name) && about(title, o))
     }
 
     fn drawn(
@@ -286,6 +373,17 @@ impl MadeView {
         cx: &App,
     ) -> Drawn {
         let board = self.board();
+        // What is paid in another money stands in theirs, and as the page has
+        // it small beside it.
+        let val = |cell: &Cell| match board.theirs(cell) {
+            Some(theirs) => Val::Is(regional(&theirs).into()),
+            None => val(cell),
+        };
+        let own = |cell: &Cell| -> SharedString {
+            let is_other = board.theirs(cell).is_some();
+            let own = cell.text().filter(|_| is_other).map(regional);
+            own.unwrap_or_default().into()
+        };
         let name: SharedString = made.title.clone().into();
         let still = |n: usize| stills.get(n).cloned().unwrap_or(Still::None);
         let amount = |a: &Amount, page: Option<u16>| zephium_ui::parts::block::Amount {
@@ -323,15 +421,17 @@ impl MadeView {
                         }
                         _ => is.why.clone(),
                     };
+                    let (called, code) = blocks::called(&is.name);
                     Piece {
                         role: item.role.clone().into(),
-                        name: is.name.clone().into(),
+                        name: called.into(),
+                        code: code.into(),
                         why: told(&why),
                         price: match plain {
                             true => val(&board.amount_of(made, item)),
                             false => times(val(&price)),
                         },
-                        of: self.whose(from),
+                        of: with_own(self.whose(from), own(&price)),
                         picture: still(i),
                         among: (item.now, item.others.len() + 1),
                         wide: TILE,
@@ -342,9 +442,10 @@ impl MadeView {
                         scale: s,
                     }
                 };
-                let left = worked.left.as_ref().map(|(amount, over)| match over {
-                    true => format!("{} over", regional(amount)),
-                    false => format!("{} left", regional(amount)),
+                let left = worked.left.as_ref().map(|(amount, over)| {
+                    let theirs = board.in_theirs(amount);
+                    let amount = regional(theirs.as_deref().unwrap_or(amount));
+                    format!("{amount} {}", if *over { "over" } else { "left" })
                 });
                 let unpriced = match worked.unpriced {
                     0 => String::new(),
@@ -378,7 +479,8 @@ impl MadeView {
             }
             What::Compare(compare) => {
                 let of = compare.items.iter().enumerate().map(|(i, item)| Held {
-                    name: item.name.clone().into(),
+                    name: blocks::called(&item.name).0.into(),
+                    code: blocks::called(&item.name).1.into(),
                     note: match item.role.is_empty() {
                         true => told(&item.why),
                         false => told(&item.role),
@@ -393,7 +495,7 @@ impl MadeView {
                     cells: { row.cells.iter() }
                         .map(|cell| Measured {
                             value: val(&cell.value),
-                            note: SharedString::default(),
+                            note: own(&cell.value),
                             part: cell.part,
                             best: cell.best,
                             ..Measured::default()
@@ -436,16 +538,30 @@ impl MadeView {
                     let facts = item.facts.iter().map(|(name, value)| {
                         (name.clone(), board.value(value, Some(made), Some(item)))
                     });
+                    let away = board.away(made, item);
+                    let away = away.map(|(name, far)| {
+                        let text = blocks::distance(far);
+                        let value = Cell::Is {
+                            text,
+                            page: None,
+                            guess: false,
+                        };
+                        (name, value)
+                    });
                     let facts = sky
+                        .chain(away)
                         .chain(facts)
                         .map(|(name, value)| (name.into(), val(&value)));
+                    let (called, code) = blocks::called(&item.name);
                     Pick {
-                        name: item.name.clone().into(),
+                        name: called.into(),
+                        code: code.into(),
                         role: told(&item.role),
                         why: told(&item.why),
                         rating: val(&board.value(&item.rating, None, Some(item))),
                         of: self.whose(page(&price).or(item.page)),
                         price: val(&price),
+                        own: own(&price),
                         facts: facts.collect(),
                         picture: still(i),
                     }
@@ -460,6 +576,115 @@ impl MadeView {
                 })
             }
             What::Map(_) => Drawn::Places(self.map(made, name, stills, does, s)),
+            What::Curve(curve) => {
+                let course = board.course(made).unwrap_or_default();
+                let all = course.lines.iter().flatten().map(|(amount, _)| *amount);
+                let most = all.clone().fold(0., f64::max);
+                let least = all.fold(0., f64::min);
+                let high = |amount: f64| ((amount - least) / (most - least).max(1e-9)) as f32;
+                let at_most = course
+                    .lines
+                    .iter()
+                    .flatten()
+                    .find(|(amount, _)| *amount == most);
+                let ends: Vec<_> = course.lines.iter().filter_map(|line| line.last()).collect();
+                let lines = curve
+                    .lines
+                    .iter()
+                    .zip(&course.lines)
+                    .map(|(line, points)| Course {
+                        name: told(&line.name),
+                        points: { points.iter() }
+                            .map(|(amount, said)| (high(*amount), told(said)))
+                            .collect(),
+                    });
+                Drawn::Curve(Curve {
+                    name,
+                    lines: lines.collect(),
+                    steps: course.names.iter().map(|name| told(name)).collect(),
+                    meets: course.meets,
+                    // It stands at the end of a line already, if it is there.
+                    most: { at_most.filter(|most| !ends.contains(most)) }
+                        .map_or("".into(), |(_, said)| told(said)),
+                    scale: s,
+                })
+            }
+            What::Table(table) => {
+                let value = |cell: &blocks::Value| board.value(cell, Some(made), None);
+                let order = self.sorted.get(&made.id).copied();
+                let says = &self.head.says;
+                let rows = self.ordered(table, order);
+                let all = self.open.contains_key(&made.id) || rows.len() <= Table::FIRST + 2;
+                // The one that is told of over it is never among the rest.
+                let told_of = |at: &usize| says.contains(&table.rows[*at].name);
+                let told_of = rows.iter().position(told_of).map_or(0, |at| at + 1);
+                let first = if all {
+                    rows.len()
+                } else {
+                    Table::FIRST.max(told_of)
+                };
+                let entry = |at: &usize| Entry {
+                    at: *at,
+                    name: told(&table.rows[*at].name),
+                    cells: table.rows[*at]
+                        .cells
+                        .iter()
+                        .map(|cell| val(&value(cell)))
+                        .collect(),
+                    opens: self.address_of(table.rows[*at].page).is_some(),
+                    lit: says.contains(&table.rows[*at].name),
+                };
+                let figures = (0..table.columns.len()).map(|column| is_of_figures(table, column));
+                Drawn::Table(Table {
+                    name,
+                    columns: table.columns.iter().map(|column| told(column)).collect(),
+                    more: rows.len() - first,
+                    rows: rows[..first].iter().map(entry).collect(),
+                    figures: figures.collect(),
+                    by: order,
+                    wide: PLAIN.max(190. * table.columns.len() as f32),
+                    does,
+                    scale: s,
+                })
+            }
+            What::Films(_) => {
+                let clips = board.shown(made).unwrap_or_default().iter();
+                let film = |(n, clip): (usize, &blocks::Clip)| Film {
+                    title: clip.title.clone().into(),
+                    by: clip.by.iter().map(|by| by.clone().into()).collect(),
+                    length: clip.length.clone().into(),
+                    picture: still(n),
+                };
+                let of = made.of.split('.').next().unwrap_or_default();
+                let of = board.block(of).map(|made| &made.what);
+                Drawn::Films(Films {
+                    name,
+                    tall: matches!(of, Some(What::Steps(_))),
+                    all: clips.enumerate().map(film).collect(),
+                    does,
+                    scale: s,
+                })
+            }
+            What::Pictures(_) => {
+                let clips = board.shown(made).unwrap_or_default().iter();
+                let clips = clips.enumerate().filter(|(n, _)| !still(*n).is_none());
+                let shot = |(n, clip): (usize, &blocks::Clip)| Shot {
+                    at: n,
+                    title: clip.title.clone().into(),
+                    site: clip.site.clone().into(),
+                    picture: still(n),
+                    shape: match clip.shape {
+                        0 => 4. / 3.,
+                        shape => shape as f32 / 100.,
+                    },
+                };
+                Drawn::Pictures(Pictures {
+                    name,
+                    all: clips.map(shot).collect(),
+                    does,
+                    scale: s,
+                })
+            }
             What::Chart(chart) => {
                 let (rows, line) = board.amounts(made);
                 let rows = rows.iter().zip(&chart.rows);
@@ -514,15 +739,21 @@ impl MadeView {
                     takes: leg.takes.clone().into(),
                     stops: leg.stops.clone().into(),
                 };
-                let all = journey.ways.iter().map(|way| Ticket {
-                    by: Whose {
-                        name: way.by.clone().into(),
-                        icon: self.whose(way.page).icon,
-                    },
-                    price: val(&board.value(&way.price, Some(made), None)),
-                    note: told(&way.note),
-                    legs: way.legs.iter().map(leg).collect(),
-                    shelf: Shelf::default(),
+                let all = journey.ways.iter().map(|way| {
+                    let price = board.value(&way.price, Some(made), None);
+                    let notes = [own(&price), told(&way.note)];
+                    let notes = notes.iter().filter(|n| !n.is_empty());
+                    let notes: Vec<_> = notes.map(|n| n.as_str()).collect();
+                    Ticket {
+                        by: Whose {
+                            name: way.by.clone().into(),
+                            icon: self.whose(way.page).icon,
+                        },
+                        price: val(&price),
+                        note: notes.join("  \u{b7}  ").into(),
+                        legs: way.legs.iter().map(leg).collect(),
+                        shelf: Shelf::default(),
+                    }
                 });
                 Drawn::Tickets(Tickets {
                     name,
@@ -535,6 +766,21 @@ impl MadeView {
             }
             What::Days(days) => {
                 let mut n = 0;
+                let by_day = by_day(&days.days);
+                // What the pins of a map beside it say.
+                let map = self.made.iter().find(|other| {
+                    let shows = match &other.what {
+                        What::Map(map) => &map.shows,
+                        _ => return false,
+                    };
+                    shows.contains(&made.id) && self.mapped(other)
+                });
+                let pins = map.map_or(vec![], |map| board.places(map));
+                let pin = |nth: usize| {
+                    let is = |p: &&Place| p.block == made.id && p.nth == nth;
+                    let pin = pins.iter().find(is).filter(|p| p.at.is_some())?;
+                    Some(pin.number? + 1)
+                };
                 let all = days.days.iter().map(|d| {
                     let sky = board.weather(&days.place, &d.date).and_then(|w| {
                         let day = w.days.iter().find(|w| w.date == d.date)?;
@@ -548,16 +794,17 @@ impl MadeView {
                             name: stop.name.clone().into(),
                             why: told(&stop.why),
                             picture: still(n - 1),
-                            number: None,
+                            number: pin(n - 1),
                             price: val_text(&val(&price)).into(),
+                            open: val_text(&val(&board.value(&stop.open, Some(made), None))).into(),
                         }
                     });
                     let stops = stops.collect();
                     let name = match (day(&d.date, false), d.name.as_str()) {
                         (Some(day), "") => day,
                         (Some(day), name) if name.chars().count() < 12 => format!("{day}  {name}"),
-                        (Some(day), _) => day,
-                        (None, name) => name.to_owned(),
+                        (Some(day), _) if by_day => day,
+                        (_, name) => name.to_owned(),
                     };
                     Day {
                         name: name.into(),
@@ -568,13 +815,14 @@ impl MadeView {
                 });
                 let all: Vec<_> = all.collect();
                 let cols = columns(all.len(), 5).max(all.len().min(5)) as f32;
-                Drawn::Days(Days {
+                let days = Days {
                     name,
                     days: all,
                     wide: cols * DAY + (cols - 1.) * DAYS,
                     does,
                     scale: s,
-                })
+                };
+                Drawn::Days(days.sized())
             }
             What::Works(works) => Drawn::Works(self.works(made, works, name, does, s).grown(cx)),
             What::FindOut(find) => {
@@ -606,11 +854,82 @@ impl MadeView {
                     code: step.code.clone().into(),
                     of: self.whose(step.page),
                 });
+                let is_typed = steps
+                    .steps
+                    .iter()
+                    .any(|step| !step.code.is_empty() && !StepOf::is_said(&step.code));
                 Drawn::Steps(Steps {
                     name,
                     steps: steps_of.collect(),
                     done: steps.done,
-                    wide: LETTER,
+                    // What they came for is as wide as the sentence over it.
+                    wide: match is_typed || self.grand(made) {
+                        true => LETTER,
+                        false => BY_HAND,
+                    },
+                    does,
+                    scale: s,
+                })
+            }
+            What::Due(due) => {
+                let today = jiff::Zoned::now().date();
+                let on = |day: jiff::civil::Date| -> SharedString {
+                    let form = match day.year() == today.year() {
+                        true => "%a %-d %B",
+                        false => "%a %-d %B %Y",
+                    };
+                    day.strftime(form).to_string().into()
+                };
+                let first = due.first().unwrap_or(today);
+                let id = self.made.iter().position(|m| m.id == made.id).unwrap_or(0);
+                let dial = due.open.then(|| {
+                    let [min, max] = due.range(today);
+                    let span = (max - min) as f32;
+                    let month = |n: i64| -> SharedString {
+                        let day = today
+                            .checked_add(jiff::Span::new().days(n - blocks::Due::number(today)));
+                        let day = day.unwrap_or(today).strftime("%-d %B").to_string();
+                        day.into()
+                    };
+                    let (block, mover) = (made.id.clone(), self.mover.clone());
+                    let mover = mover.filter(|_| does.is_some());
+                    Dial {
+                        id: id as u16,
+                        name: due.says.clone().into(),
+                        setting: Setting::Along {
+                            at: (blocks::Due::number(first) - min) as f32 / span,
+                            shown: on(first),
+                            ends: (month(min), month(max)),
+                            step: 1. / span,
+                        },
+                        change: Rc::new(move |to: f32, _: &mut Window, cx: &mut App| {
+                            let to = min + (to * span).round() as i64;
+                            if let Some(mover) = &mover {
+                                let _ = mover
+                                    .update(cx, |this, cx| this.turn(&block, Turn::Set(to), cx));
+                            }
+                        }),
+                        scale: s,
+                    }
+                });
+                let begins = (!due.open).then(|| DueDay {
+                    when: on(first),
+                    name: due.says.clone().into(),
+                    note: "".into(),
+                    of: Whose::default(),
+                });
+                let main = usize::from(begins.is_some());
+                let then = due.then.iter().map(|falls| DueDay {
+                    when: due.day(falls).map(on).unwrap_or_default(),
+                    name: told(&falls.name),
+                    note: told(&falls.note),
+                    of: self.whose(falls.page),
+                });
+                Drawn::Due(Due {
+                    name,
+                    days: begins.into_iter().chain(then).collect(),
+                    main,
+                    dial,
                     does,
                     scale: s,
                 })
@@ -619,7 +938,9 @@ impl MadeView {
                 to: letter.to.clone().into(),
                 subject: letter.subject.clone().into(),
                 body: letter.body.clone().into(),
+                copied: self.copied.as_ref().is_some_and(|(of, _)| *of == made.id),
                 wide: LETTER,
+                does,
                 scale: s,
             }),
             What::Thing(one) => {
@@ -628,30 +949,33 @@ impl MadeView {
                 let said = |of: fn(&zephium_core::thing::Thing) -> &String| {
                     known.map(|t| of(t).clone()).unwrap_or_default()
                 };
-                let own = item.facts.iter().map(|(name, value)| {
+                let facts = item.facts.iter().map(|(name, value)| {
                     let value = board.value(value, Some(made), Some(item));
                     (name.clone().into(), val(&value))
                 });
                 let more = known.into_iter().flat_map(|t| &t.facts);
                 let more = more.map(|(name, value)| (name.clone().into(), value.clone().into()));
+                let price = board.price(item);
                 let mut of = self.whose(item.page);
                 if of.name.is_empty()
                     && let Some(credit) = known.and_then(|t| t.from.first())
                 {
                     of.name = credit.name.clone().into();
                 }
+                let (called, code) = blocks::called(&item.name);
                 Drawn::One(One {
                     id: 0,
-                    name: item.name.clone().into(),
+                    name: called.into(),
+                    code: code.into(),
                     what: match item.why.is_empty() {
                         true => said(|t| &t.what).into(),
                         false => item.why.clone().into(),
                     },
                     words: said(|t| &t.words).into(),
-                    price: val(&board.price(item)),
+                    price: val(&price),
                     picture: still(0),
-                    facts: own.chain(more).take(6).collect(),
-                    of,
+                    facts: facts.chain(more).take(6).collect(),
+                    of: with_own(of, own(&price)),
                     wide: ONE,
                     does,
                     scale: s,

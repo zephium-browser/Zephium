@@ -201,6 +201,20 @@ impl Value {
         }
     }
 
+    /// Whose word it is: that of the place itself, where it says so too.
+    pub(super) fn rests_on(&mut self, own: Citation, seen: &Evidence) {
+        let Self::Said { text, page, .. } = self else {
+            return;
+        };
+        let says = |s: &Source| {
+            comparison::contains_value(&s.text, text) || comparison::tells(&s.text, text)
+        };
+        let moves = page.is_some_and(|page| page != THEIRS && page != own);
+        if moves && seen.page(own).is_some_and(says) {
+            *page = Some(own);
+        }
+    }
+
     /// The same for what only the page of the thing itself can say, as what
     /// others think of it. Without that it is taken out.
     pub(super) fn on_page(&mut self, name: &str, from: Option<Citation>, seen: &Evidence) {
@@ -264,16 +278,8 @@ impl Number {
 /// An amount of money in words that hold just one.
 pub fn priced(text: &str) -> Option<Number> {
     let is = formula::amount(text)?;
-    let word = |w: &&str| {
-        money::currency(w.trim_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',')))
-    };
-    let mut words = text.split_whitespace();
-    let unit = words.find(word)?;
-    let unit = unit.trim_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '/'));
-    Some(Number {
-        is,
-        unit: same_money(unit).to_owned(),
-    })
+    let unit = asked::amounts(text).next()?.unit;
+    Some(Number { is, unit })
 }
 
 /// One way to write each money, so that amounts can be added.
@@ -304,6 +310,60 @@ pub fn figure(text: &str) -> Option<Number> {
     });
     let unit = truncate(unit.trim(), 24).0;
     Some(Number { is, unit })
+}
+
+/// How long something takes, in seconds: "2 h 31 min", "45 min", "3 days".
+pub fn lasts(text: &str) -> Option<i128> {
+    const UNITS: [(&[&str], i128); 4] = [
+        (&["d", "day", "days", "dni", "dzień", "tag", "tage"], 86_400),
+        (&["h", "hr", "hrs", "hour", "hours", "godz", "std"], 3600),
+        (&["min", "mins", "minute", "minutes", "minut"], 60),
+        (&["s", "sec", "second", "seconds", "sek"], 1),
+    ];
+    let mut all = pieces(text).into_iter().peekable();
+    let (mut out, mut any) = (0, false);
+    while let Some(piece) = all.next() {
+        let (Piece::Number(number), Some(Piece::Word(unit))) = (piece, all.next()) else {
+            return None;
+        };
+        let (_, one) = UNITS.iter().find(|(words, _)| words.contains(&&*unit))?;
+        (out, any) = (number.checked_mul(*one)?.checked_add(out)?, true);
+    }
+    any.then_some(out)
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Piece {
+    Number(i128),
+    Word(String),
+}
+
+fn pieces(text: &str) -> Vec<Piece> {
+    let mut out = vec![];
+    let mut rest = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    while let Some(first) = rest.chars().next() {
+        let of = |c: char| c.is_alphanumeric() && c.is_ascii_digit() == first.is_ascii_digit();
+        let end = rest.find(|c| !of(c)).unwrap_or(rest.len());
+        let (piece, left) = rest.split_at(end);
+        out.push(match piece.parse() {
+            Ok(number) => Piece::Number(number),
+            Err(_) => Piece::Word(piece.to_lowercase()),
+        });
+        rest = left.trim_start_matches(|c: char| !c.is_alphanumeric());
+    }
+    out
+}
+
+/// Which of two comes first where they stand under each other: amounts and
+/// times by how much they are and before words, words as in a book, and
+/// numbers within them as numbers.
+pub fn in_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let much = |text: &str| lasts(text).map(|s| s * ONE).or(figure(text).map(|n| n.is));
+    let key = |text: &str| {
+        let much = much(text);
+        (much.is_none(), much, pieces(text))
+    };
+    key(a).cmp(&key(b))
 }
 
 /// What a formula would call it: "Battery life" is `battery_life`.
@@ -409,9 +469,12 @@ pub(super) fn known_part(text: &str) -> Option<String> {
     (!left.is_empty()).then_some(left)
 }
 
-fn says_nothing(text: &str) -> bool {
-    const WHOLE: [&str; 13] = [
+pub(in crate::workspace) fn says_nothing(text: &str) -> bool {
+    const WHOLE: [&str; 16] = [
         "unknown",
+        "unresolved",
+        "unpublished",
+        "unconfirmed",
         "unclear",
         "unspecified",
         "no data",
@@ -461,7 +524,28 @@ fn says_nothing(text: &str) -> bool {
         "especific",
         "probad",
     ];
+    // The work handed back to whoever asked for it.
+    const BACK: [&str; 15] = [
+        "to investigate",
+        "worth investigating",
+        "to look into",
+        "worth a look",
+        "worth looking",
+        "worth checking",
+        "to research",
+        "to explore",
+        "to consider",
+        "worth considering",
+        "do sprawdzenia",
+        "do rozważenia",
+        "warto sprawdzić",
+        "zu prüfen",
+        "à étudier",
+    ];
     let text = text.to_lowercase();
+    if BACK.iter().any(|said| text.contains(said)) {
+        return true;
+    }
     // "No comparable fare found".
     let is_none = ["no ", "none ", "keine ", "brak "]
         .iter()
@@ -496,6 +580,7 @@ fn what_nobody_knows_is_not_told() {
         "nie podano",
         "No comparable Warsaw fare found",
         "Nicht angegeben",
+        "Alternative to investigate for simpler operation",
         "",
     ] {
         assert_eq!(known(nothing), None, "{nothing}");

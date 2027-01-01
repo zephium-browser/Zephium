@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, ElementId, Hsla, InteractiveElement as _, ParentElement, RenderImage,
+    div, App, Div, ElementId, Hsla, InteractiveElement as _, ParentElement, RenderImage, Role,
     SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::found::{fit, high, lines, say, site_mark, Scale, Still, Whose};
+use super::answer::ringed;
+use super::found::{even, fit, fit_told, high, lines, say, site_mark, Scale, Still, Whose};
 use super::Typed as _;
 use crate::tokens::{radius, text, ActiveLook as _, Look, Step};
 
@@ -20,16 +21,21 @@ mod bars;
 mod choice;
 mod compare;
 mod crown;
+mod curve;
 mod days;
+mod due;
 mod duel;
+mod films;
 mod fork;
 mod kit;
 mod letter;
 mod one;
+mod pictures;
 mod piece;
 mod places;
 mod sky;
 mod steps;
+mod table;
 mod ticket;
 mod to_come;
 mod works;
@@ -38,16 +44,21 @@ pub use bars::{Amount, Amounts};
 pub use choice::{Choice, Pick};
 pub use compare::{Compare, Each, Held, Measure, Measured};
 pub use crown::Crown;
+pub use curve::{Course, Curve};
 pub use days::{Day, Days, Stop};
+pub use due::{Due, DueDay};
 pub use duel::Duel;
+pub use films::{Film, Films};
 pub use fork::{Fork, ForkEnd};
 pub use kit::{Check, Kit, Sum};
 pub use letter::Letter;
 pub use one::One;
+pub use pictures::{Pictures, Shot};
 pub use piece::Piece;
 pub use places::{Pin, Places, Written};
 pub use sky::{Sky, SkyDay};
 pub use steps::{StepOf, Steps};
+pub use table::{Entry, Table};
 pub use ticket::{Leg, Ticket, Tickets};
 pub use to_come::{Form, ToCome};
 pub use works::{Case, Node, Spot, Works, WorksWay};
@@ -89,6 +100,11 @@ impl Val {
             _ => None,
         }
     }
+
+    /// The same read aloud.
+    fn said(&self) -> SharedString {
+        self.known().cloned().unwrap_or_default()
+    }
 }
 
 impl<T: Into<SharedString>> From<T> for Val {
@@ -105,6 +121,21 @@ fn name_of(name: &SharedString, look: &Look, s: Scale) -> Option<Div> {
     (!name.is_empty())
         .then(|| say(name.clone(), text::label(), 1, look.ink.tertiary, s).mb(s.at(UNDER_NAME)))
 }
+
+/// The number of a model, small below what the thing is called.
+fn code(words: &SharedString, look: &Look, s: Scale) -> Option<Div> {
+    let said = || say(words.clone(), text::small(), 1, look.ink.tertiary, s);
+    (!words.is_empty()).then(|| said().mt(s.at(CODE)))
+}
+
+fn code_high(words: &SharedString) -> f32 {
+    match words.is_empty() {
+        true => 0.,
+        false => high(text::small(), 1) + CODE,
+    }
+}
+
+const CODE: f32 = 2.;
 
 fn name_high(name: &SharedString) -> f32 {
     match name.is_empty() {
@@ -151,21 +182,44 @@ fn whose(of: &Whose, wide: f32, look: &Look, s: Scale, cx: &App) -> Div {
         .child(say(name, text::small(), 1, look.ink.tertiary, s))
 }
 
-/// `el` that does something when it is pressed.
-fn pressed(id: impl Into<ElementId>, el: Div, deed: Deed, does: &Option<Does>) -> gpui::AnyElement {
+/// As wide as some words need it to stand on one line, from far as well.
+fn room_for(words: &str, step: Step, cx: &App) -> f32 {
+    (super::found::width(words, step, cx) * 1.03).ceil() + 1.
+}
+
+/// `el` that does something when it is pressed, or reached with the keys. It is
+/// called `name` where it is read aloud.
+fn pressed(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    el: Div,
+    deed: Deed,
+    does: &Option<Does>,
+    look: &Look,
+) -> gpui::AnyElement {
     use gpui::IntoElement as _;
     let el = el.id(id);
-    match does.clone() {
-        None => el.into_any_element(),
-        Some(does) => el
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
+    let Some(does) = does.clone() else {
+        return el.into_any_element();
+    };
+    let (ring, key, again) = (look.focus, does.clone(), deed.clone());
+    el.role(Role::Button)
+        .aria_label(name.into())
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(move |el| ringed(el, ring))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            does(deed.clone(), window, cx);
+        })
+        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                 cx.stop_propagation();
-                does(deed.clone(), window, cx);
-            })
-            .into_any_element(),
-    }
+                key(again.clone(), window, cx);
+            }
+        })
+        .into_any_element()
 }
 
 /// What stands where a picture would, when there is none: the thing by its

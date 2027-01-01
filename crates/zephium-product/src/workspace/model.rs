@@ -1,9 +1,11 @@
 use super::*;
 use serde_json::{json, Value};
 use tokio::{sync::mpsc, task::JoinSet};
+pub(super) mod eyes;
 mod parts;
 pub(super) mod quote;
 pub(super) mod review;
+pub(super) mod which;
 use zephium_core::work::{context::truncate, model::*};
 
 /// What they say now is to the work that goes on.
@@ -36,6 +38,9 @@ pub(super) enum Tool {
         query: String,
         step: Option<String>,
         pages: Option<u8>,
+        /// The id of what it is for.
+        #[serde(default)]
+        of: Option<String>,
     },
     VisitSite {
         urls: Vec<String>,
@@ -77,11 +82,16 @@ pub(super) enum Tool {
         args: Value,
     },
     Begin {
+        /// What it settled before anything else, which is for itself.
+        #[serde(default)]
+        means: String,
         parts: Vec<super::blocks::Planned>,
         #[serde(default)]
         guide: String,
         #[serde(default)]
         needs: Vec<String>,
+        #[serde(default)]
+        ways: Vec<super::ways::Way>,
     },
     ProposePlan {
         steps: Vec<road::Proposed>,
@@ -197,7 +207,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
             .filter(|k| {
                 !matches!(
                     k.as_str(),
-                    "parent" | "step" | "pages" | "days" | "read" | "find"
+                    "parent" | "step" | "pages" | "days" | "read" | "find" | "of"
                 )
             })
             .collect::<Vec<_>>();
@@ -216,7 +226,7 @@ fn tools(offered: &Offered, request: &super::Request) -> Vec<WorkModelTool> {
     add(
         "web_search",
         "Search the public web and read the best results. One question per search, a few plain words. pages is how many to read: 1 or 2 to settle a fact, 3 to compare or choose, more only for real work. step only when you search for several things: what this one finds, in the person's language, two to five words: \"What each costs\", or the name of the thing it is about. They see it while you work.",
-        json!({"query":string,"step":string,"pages":{"type":"integer","minimum":1,"maximum":8}}),
+        json!({"query":string,"step":string,"pages":{"type":"integer","minimum":1,"maximum":8},"of":{"type":"string","description":"Once you began: the id of what this is for"}}),
     );
     if offered.results {
         add(

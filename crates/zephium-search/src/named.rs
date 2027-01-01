@@ -31,6 +31,9 @@ pub struct Named {
     /// What it is best for, in a few words as said by the first that says so:
     /// "Best overall", "Best budget Windows laptop". Empty where nobody says.
     pub role: String,
+    /// Why, as the first that says so has it right after the name. Empty where
+    /// nobody does, or where too little of it is shown.
+    pub why: String,
     /// What it costs, where the same sentence says so: "$700".
     pub price: Option<String>,
     /// Who names it, by their places in the slice, in order, each once.
@@ -617,10 +620,49 @@ fn price_in(words: &[&str]) -> Option<String> {
     }
 }
 
+/// What a sentence after a name says of it, as far as it is shown whole.
+fn reason(one: &Sentence<'_>) -> Option<String> {
+    const LEAST: usize = 5;
+    const MOST: usize = 32;
+    const OPENS: &str =
+        "it it's its this that's with thanks he er es sie das dieser dieses dank to \
+        ten ta jest ma dzieki";
+    /// A clause that ends with one of these goes on.
+    const GOES_ON: &str = "between while which who where when whether because so as if than into \
+        over under from by at on its your their our this these is are has have can will not but \
+        very more most also even plus bei uber unter zwischen oraz lub nie jest przez przy od";
+    let opens = one
+        .words
+        .first()
+        .is_some_and(|word| is_in(OPENS, &low(word)));
+    if !opens || one.number.is_some() || praises(&one.words) {
+        return None;
+    }
+    let mut words = one.words.as_slice();
+    if one.cut {
+        // The last word of it may be half of one.
+        words = &words[..words.len() - 1];
+        while let Some(last) = words.last() {
+            let low = low(last);
+            if !is_in(GOES_ON, &low) && !is_in(DANGLING, &low) {
+                break;
+            }
+            words = &words[..words.len() - 1];
+        }
+    }
+    (LEAST..=MOST).contains(&words.len()).then(|| {
+        let said = words.join(" ");
+        let end = |c: char| matches!(c, ',' | ';' | ':' | '.' | '-' | '–' | '—') || c == ' ';
+        format!("{}.", said.trim_end_matches(end))
+    })
+}
+
 struct Found {
     name: String,
     role: String,
     price: Option<String>,
+    /// After which sentence.
+    at: usize,
 }
 
 struct Reading<'a> {
@@ -640,7 +682,12 @@ impl Reading<'_> {
         let mut add = |name: String, role: String| {
             if found.len() < FOUND && !found[before..].iter().any(|f| same(&f.name, &name)) {
                 let price = price.clone();
-                found.push(Found { name, role, price });
+                found.push(Found {
+                    name,
+                    role,
+                    price,
+                    at: 0,
+                });
             }
         };
         // The name at the very end of a cut excerpt may be half of one.
@@ -782,7 +829,12 @@ impl Reading<'_> {
             // Numbered lines are also the steps of a guide.
             if told.is_some() || model {
                 let price = price.clone();
-                found.push(Found { name, role, price });
+                found.push(Found {
+                    name,
+                    role,
+                    price,
+                    at: 0,
+                });
             }
         }
         // With two names in one sentence, whose the sum is cannot be told.
@@ -897,7 +949,9 @@ pub fn named(asked: &str, pages: &[Says<'_>]) -> Vec<Named> {
         let sentences = sentences(page.text);
         let mut found = Vec::new();
         for (at, one) in sentences.iter().enumerate() {
+            let before = found.len();
             reading.read(one, sentences.get(at + 1), &mut found);
+            found[before..].iter_mut().for_each(|one| one.at = at);
         }
         for one in found {
             let held = all
@@ -914,6 +968,10 @@ pub fn named(asked: &str, pages: &[Says<'_>]) -> Vec<Named> {
             forms.push(one.name);
             if named.role.is_empty() {
                 named.role = one.role;
+            }
+            if named.why.is_empty() {
+                let next = sentences.get(one.at + 1);
+                named.why = next.and_then(reason).unwrap_or_default();
             }
             named.price = named.price.take().or(one.price);
             if named.by.last() != Some(&place) {
@@ -944,7 +1002,9 @@ mod tests {
                 text,
             })
             .collect();
-        named(asked, &pages)
+        let mut all = named(asked, &pages);
+        all.iter_mut().for_each(|one| one.why.clear());
+        all
     }
 
     fn one(name: &str, role: &str, price: Option<&str>, by: &[usize]) -> Named {
@@ -953,7 +1013,35 @@ mod tests {
             role: role.to_owned(),
             price: price.map(str::to_owned),
             by: by.to_vec(),
+            ..Named::default()
         }
+    }
+
+    #[test]
+    fn why_is_said_only_as_far_as_it_is_shown() {
+        let why = |text: &str| {
+            let sentences = sentences(text);
+            sentences.get(1).and_then(reason).unwrap_or_default()
+        };
+        assert_eq!(
+            why(
+                "The best is the Air 13. This premium ultraportable is easy to carry between cl..."
+            ),
+            "This premium ultraportable is easy to carry."
+        );
+        assert_eq!(
+            why("The best is the Air 13. It lasts a whole day of lectures. And more."),
+            "It lasts a whole day of lectures."
+        );
+        // Half a thought, and what is about something else.
+        assert_eq!(
+            why("The best is the Air 13. It's convenient to lug ..."),
+            ""
+        );
+        assert_eq!(
+            why("The best is the Air 13. Read our guide to all the laptops here."),
+            ""
+        );
     }
 
     const LAPTOPS: [(&str, &str); 7] = [

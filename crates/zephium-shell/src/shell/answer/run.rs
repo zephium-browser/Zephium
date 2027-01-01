@@ -246,6 +246,9 @@ impl Shell {
                     whole: (layer.way()).map_or(ahead, |way| crate::model::union(ahead, way)),
                     least: LEAST,
                     ends: false,
+                    after: f32::MAX,
+                    before: f32::MAX,
+                    enough: [0.; 3],
                 };
                 stand.view(area, |left| (left * ABOVE).min(OPEN))
             }
@@ -277,30 +280,49 @@ impl Shell {
     ) -> Option<Camera> {
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
+        // What stands beside it is not cut through: none of it is seen.
+        const AFTER: f32 = 16.;
         // Over one whose row began out of sight lies the way back to there.
         const NAMED: f32 = 48.;
         let (area, layer) = (self.area(), layer.read(cx));
         let answer = layer.bounds()?;
-        let seen = area.free.size.x / READS;
+        let free = area.free.size.x;
+        let reads = layer.reads_from(answer.size.x);
+        let enough = layer.enough(answer.size.y);
         let whole = match layer.before_it() {
             Some(before) => {
-                let both = crate::model::union(before, answer);
-                let lines = stands::way::ON / 2.;
-                match both.size.x <= seen {
-                    true => both,
-                    // All of it alone, or from the lines that lead to it as
-                    // far as one can read.
-                    false if answer.size.x <= seen => answer,
-                    false => Rect::new(
-                        answer.origin.x - lines,
-                        answer.origin.y,
-                        layer.whole_in(seen - lines) + lines,
-                        answer.size.y,
-                    ),
-                }
+                let near = |of: &Rect| {
+                    let size = of.size;
+                    crate::shell::rest::near(area.free.size, size, enough, reads, 0.).0
+                };
+                // As much of it as can be read, and what stands before it.
+                let with = |before: f32| Rect {
+                    origin: answer.origin - Point::new(before, 0.),
+                    size: Point::new(layer.whole_in(free, before) + before, answer.size.y),
+                };
+                // All of it alone, or from the lines that lead to it.
+                let is_all = free / answer.size.x >= reads;
+                let alone = match is_all {
+                    true => answer,
+                    false => with(stands::way::ENDS),
+                };
+                // None of it is given up for what stands before it.
+                let all = match is_all {
+                    true => vec![answer],
+                    false => vec![answer, with(answer.origin.x - before.origin.x)],
+                };
+                let mut all = all.into_iter().map(|of| crate::model::union(before, of));
+                // What those are called is to be read as well, or it stands
+                // hardly nearer without them.
+                let seen = all.find(|both| {
+                    let near_both = near(both);
+                    let is_near = near_both >= layer.reads_beside().min(near(&alone) - 0.05);
+                    near_both >= reads && is_near
+                });
+                seen.unwrap_or(alone)
             }
             None => Rect {
-                size: Point::new(layer.whole_in(seen), answer.size.y),
+                size: Point::new(layer.whole_in(free, 0.), answer.size.y),
                 ..answer
             },
         };
@@ -309,15 +331,29 @@ impl Shell {
             // A little smaller where all of it fits then, once its height is
             // known and no guess.
             least: match layer.is_measured() {
-                true if layer.is_spread() => (READS * whole.size.x / area.free.size.x).min(LEAST),
+                true if layer.is_spread() || layer.is_made() => {
+                    let wide = (free / whole.size.x).min(1.);
+                    (layer.reads_from(whole.end().x - answer.origin.x) / wide).min(LEAST)
+                }
                 true => LEAST,
                 false => 1.,
             },
             // What they said to it stands at its end.
             ends: layer.has_reply(),
+            after: match whole.end().x < answer.end().x - 1. {
+                true => crate::shell::made::BESIDE - AFTER,
+                false => f32::MAX,
+            },
+            before: match layer.before_it() {
+                Some(before) if before.origin.x < whole.origin.x => {
+                    let lines = answer.origin.x - whole.origin.x;
+                    (stands::way::CLEAR - lines - AFTER).max(0.)
+                }
+                _ => f32::MAX,
+            },
+            enough,
         };
-        let begins = layer.before_it().map(|before| before.origin.x);
-        let least = match begins.is_some_and(|x| x < whole.origin.x) {
+        let least = match stand.before < f32::MAX {
             true => NAMED,
             false => 0.,
         };

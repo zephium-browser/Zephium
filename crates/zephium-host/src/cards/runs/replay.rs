@@ -52,8 +52,11 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            // The first look at what was found is beside the conversation.
-            let looks = request.tools.is_empty() && request.max_output_tokens <= 640;
+            // The first look at what was found is beside the conversation, and
+            // so is the one who reads it before them.
+            let rules = request.system.first().map_or("", |block| &block.text);
+            let reads = rules.starts_with("You are the person who asked");
+            let looks = request.tools.is_empty() && (reads || request.max_output_tokens <= 640);
             let i = match looks {
                 true => 0,
                 false => self.0.fetch_add(1, Ordering::SeqCst),
@@ -229,9 +232,106 @@ impl WorkModelClient for Script {
     }
 }
 
+/// What was said in an earlier run, said again turn by turn. Searches, pages
+/// and pictures are real, and no model is asked. `ZEPHIUM_CHECK_SAID` names a
+/// file with the turns: words, or the calls of one as `[name, arguments]`. A
+/// page is named there by words that stand on it.
+struct Said(AtomicUsize, Vec<serde_json::Value>);
+
+impl WorkModelClient for Said {
+    fn call<'a>(
+        &'a self,
+        request: WorkModelRequest,
+        events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
+    ) -> WorkModelFuture<'a> {
+        Box::pin(async move {
+            let (mut stop, mut assistant) = (WorkModelStop::EndTurn, vec![]);
+            let turn = match request.tools.is_empty() {
+                true => json!("{}"),
+                false => {
+                    let n = self.0.fetch_add(1, Ordering::SeqCst);
+                    let turn = self.1.get(n).or(self.1.last());
+                    turn.cloned().ok_or(WorkModelError::Protocol)?
+                }
+            };
+            if let Some(words) = turn.as_str() {
+                events(WorkModelEvent::Text(words.into()));
+                assistant.push(WorkModelPart::Text(words.into()));
+            }
+            let pages = pages_told(&request);
+            for (n, call) in turn.as_array().into_iter().flatten().enumerate() {
+                let mut arguments = call[1].clone();
+                number_pages(&mut arguments, &pages);
+                let call = WorkModelToolCall {
+                    id: format!("said{}_{n}", self.0.load(Ordering::SeqCst)),
+                    name: call[0].as_str().unwrap_or_default().into(),
+                    arguments,
+                };
+                events(WorkModelEvent::ToolCall(call.clone()));
+                assistant.push(WorkModelPart::ToolCall(call));
+                stop = WorkModelStop::ToolUse;
+            }
+            Ok(WorkModelOutcome {
+                stop,
+                usage: WorkModelUsage::default(),
+                assistant,
+            })
+        })
+    }
+}
+
+/// Every page this request tells of, with its number.
+fn pages_told(request: &WorkModelRequest) -> Vec<(u64, String)> {
+    let mut out = vec![];
+    for message in &request.messages {
+        let WorkModelMessage::ToolResults(results) = message else {
+            continue;
+        };
+        for line in results.iter().flat_map(|result| result.content.lines()) {
+            let told: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+            let pages = told["pages"].as_array().into_iter().flatten();
+            out.extend(pages.filter_map(|page| Some((page["source"].as_u64()?, page.to_string()))));
+        }
+    }
+    out
+}
+
+fn number_pages(value: &mut serde_json::Value, pages: &[(u64, String)]) {
+    use serde_json::Value;
+    match value {
+        Value::Object(all) => {
+            let says = all.get("page").and_then(Value::as_str);
+            let at = says.map(|says| pages.iter().find(|(_, page)| page.contains(says)));
+            match at {
+                Some(Some((n, _))) => drop(all.insert("page".into(), json!(n))),
+                Some(None) => drop(all.remove("page")),
+                None => {}
+            }
+            all.values_mut()
+                .for_each(|value| number_pages(value, pages));
+        }
+        Value::Array(all) => all.iter_mut().for_each(|value| number_pages(value, pages)),
+        _ => {}
+    }
+}
+
+/// The model of a check that plays what was said before.
+pub(super) fn said() -> Option<LeadModel> {
+    let file = std::env::var_os("ZEPHIUM_CHECK_SAID")?;
+    let turns = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    Some(model(Arc::new(Said(AtomicUsize::new(0), turns))))
+}
+
+/// A model for tests in which none is asked.
+#[cfg(test)]
+pub(super) fn any() -> LeadModel {
+    model(Arc::new(Script(AtomicUsize::new(0), Replay::Complete)))
+}
+
 fn model(client: Arc<dyn WorkModelClient>) -> LeadModel {
     LeadModel {
         page: None,
+        same_house: false,
         client,
         entry: WorkModelEntry {
             id: "replay".into(),

@@ -24,9 +24,34 @@ impl Crown {
         self.wide.min(MEASURE)
     }
 
-    /// Always the same, for nothing below may move when the words come.
+    /// The room that is kept for the words while they are still to come, so
+    /// that nothing below moves when they do.
     pub fn height() -> f32 {
         high(text::display(), 2) + UNDER + high(text::lead(), 2)
+    }
+
+    /// As high as what it says, once that is all.
+    pub fn own(&self, cx: &App) -> f32 {
+        let (step, used) = self.size(cx);
+        let why = lines(
+            &self.why,
+            text::lead(),
+            self.room(),
+            self.under(step, used),
+            cx,
+        );
+        let why = if why > 0 {
+            UNDER + high(text::lead(), why)
+        } else {
+            0.
+        };
+        (high(step, used) + why).min(Self::height())
+    }
+
+    /// Lines that are left under the sentence.
+    fn under(&self, step: Step, used: usize) -> usize {
+        let left = Self::height() - high(step, used) - UNDER;
+        (left / high(text::lead(), 1)) as usize
     }
 
     /// As large as the whole of it fits, for a sentence without its end says
@@ -55,19 +80,19 @@ impl RenderOnce for Crown {
             look.ink.primary
         };
         let (step, used) = self.size(cx);
-        let left = Self::height() - high(step, used) - UNDER;
-        let under = (left / high(text::lead(), 1)) as usize;
+        let under = self.under(step, used);
         let says = fit(&self.says, step, room, used, cx);
-        let why = fit(&self.why, text::lead(), room, under, cx);
+        let why = fit_told(&self.why, text::lead(), room, under, cx);
+        let wide = even(&says, step, room, cx);
+        let beside = even(&why, text::lead(), room, cx);
         div()
             .w(s.at(room))
-            .h(s.at(Self::height()))
             .flex()
             .flex_col()
-            .child(say(says, step, used, ink, s))
+            .child(say(says, step, used, ink, s).w(s.at(wide)))
             .when(!why.is_empty(), |el| {
                 let why = say(why, text::lead(), under, look.ink.secondary, s);
-                el.child(why.mt(s.at(UNDER)))
+                el.child(why.mt(s.at(UNDER)).w(s.at(beside)))
             })
     }
 }

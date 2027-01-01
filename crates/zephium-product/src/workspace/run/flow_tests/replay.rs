@@ -91,6 +91,7 @@ impl Host for Pages {
             title: s.page.as_ref().unwrap().1.clone(),
             dated: s.dated.clone(),
             picture: s.picture.clone(),
+            shown: s.shown.clone(),
             passages: s
                 .text
                 .lines()
@@ -130,6 +131,7 @@ async fn live() -> LeadModel {
             entry: row.entry.clone(),
             client: Arc::new(client),
             page: None,
+            same_house: false,
         }
     };
     // The stronger model for everything, to see what it is worth.
@@ -261,10 +263,12 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
                 entry: p.entry.clone(),
                 client: meter.clone(),
                 page: None,
+                same_house: false,
             })
         }),
         entry: lead.entry.clone(),
         client: meter.clone(),
+        same_house: lead.same_house,
     };
     let (_directory, product, mut scope) = opened().await;
     let mut selected = vec![];
@@ -340,6 +344,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
             read_ms: None,
             dated: None,
             picture: None,
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         });

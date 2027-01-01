@@ -2,7 +2,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-const BUILT_IN: [&str; 12] = [
+const BUILT_IN: [&str; 14] = [
     include_str!("../../skills/compare.md"),
     include_str!("../../skills/research.md"),
     include_str!("../../skills/trip.md"),
@@ -15,6 +15,8 @@ const BUILT_IN: [&str; 12] = [
     include_str!("../../skills/code.md"),
     include_str!("../../skills/fix.md"),
     include_str!("../../skills/learn.md"),
+    include_str!("../../skills/claim.md"),
+    include_str!("../../skills/hand.md"),
 ];
 
 fn entries(personal: &[Skill]) -> impl Iterator<Item = (&str, &str, &str)> {

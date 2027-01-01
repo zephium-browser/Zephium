@@ -1,6 +1,7 @@
 //! Where the blocks of one piece of work stand: from the left to the right,
 //! in the order they came, so that whatever leads to something stands before
-//! it. A block goes under the one before it while there is room for it there.
+//! it. A block goes beside the one before it where both are as wide as one may
+//! be, and else under it while there is room for it there.
 //! What stands is never moved by what comes after.
 
 use zephium_canvas::model::{Point, Rect};
@@ -9,8 +10,10 @@ use zephium_canvas::model::{Point, Rect};
 const TALL: f32 = 1040.;
 /// A column this high is no longer waited for by what begins anew.
 const BEGUN: f32 = 620.;
+/// Two beside each other are no wider than the widest there is.
+const WIDE: f32 = 1100.;
 /// Between two columns, where the lines run.
-pub(super) const BESIDE: f32 = 88.;
+pub(in crate::shell) const BESIDE: f32 = 88.;
 /// Between two blocks over each other.
 const UNDER: f32 = 48.;
 
@@ -31,6 +34,8 @@ pub(super) fn lay(wishes: &[Wish]) -> Vec<Rect> {
     let (mut left, mut right) = (0_f32, 0_f32);
     // The row the small ones of this column stand in, and how far it goes.
     let mut row: Option<(f32, f32, f32)> = None;
+    // The same of the larger ones that stand beside each other.
+    let mut large: Option<(f32, f32)> = None;
     let mut bottom = 0_f32;
     for wish in wishes {
         let wide = right - left;
@@ -49,9 +54,28 @@ pub(super) fn lay(wishes: &[Wish]) -> Vec<Rect> {
             right = right.max(at.x + wish.wide);
             continue;
         }
+        let apart = if wish.begins { BESIDE } else { UNDER };
+        if !wish.small
+            && let Some((top, end)) = large
+            && end + apart + wish.wide <= left + WIDE
+            && top + wish.high <= TALL
+        {
+            let origin = Point::new(end + apart, top);
+            out.push(Rect {
+                origin,
+                size: Point::new(wish.wide, wish.high),
+            });
+            large = Some((top, origin.x + wish.wide));
+            row = None;
+            bottom = bottom.max(top + wish.high);
+            right = right.max(origin.x + wish.wide);
+            continue;
+        }
         let fits = bottom + UNDER + wish.high <= TALL;
         if !first && (!fits || (wish.begins && bottom > BEGUN)) {
-            left = right + BESIDE;
+            // The sentence stands over the first one, and nothing begins under
+            // its end.
+            left = right.max(super::CROWN) + BESIDE;
             right = left;
             bottom = 0.;
         }
@@ -60,6 +84,7 @@ pub(super) fn lay(wishes: &[Wish]) -> Vec<Rect> {
         let origin = Point::new(left, top);
         out.push(Rect { origin, size });
         row = wish.small.then_some((top, left + wish.wide, wish.high));
+        large = (!wish.small).then_some((top, left + wish.wide));
         bottom = top + wish.high;
         right = right.max(left + wish.wide);
     }
@@ -95,11 +120,18 @@ mod tests {
                 assert!(!a.overlaps(*b), "{a:?} {b:?}");
             }
         }
+        // Nothing begins under the sentence that stands over a narrow one.
+        let narrow = lay(&[
+            wish(620., 900., false, false),
+            wish(520., 400., false, true),
+        ]);
+        assert_eq!(narrow[1].origin.x, super::super::CROWN + BESIDE);
         // Two controls beside each other, and what hangs on them below.
         assert_eq!(whole[1].origin.y, 0.);
         assert_eq!(whole[2].origin, Point::new(0., 128.));
         assert_eq!(whole[3].origin.y, 0.);
-        assert_eq!(whole[4].origin.x, whole[3].origin.x);
-        assert!(whole[5].origin.x > whole[3].end().x);
+        // Two that are narrow beside each other.
+        assert_eq!(whole[4].origin, Point::new(whole[3].end().x + 48., 0.));
+        assert!(whole[5].origin.x > whole[4].end().x);
     }
 }

@@ -297,6 +297,9 @@ impl Person {
             kept(all, &c[0])
         });
         replaced(&told_, &REST, |c| {
+            if unsure(&c[1], &c[2]) {
+                return c[0].to_owned();
+            }
             let value = number(&c[1]);
             let (value, unit) = match (&c[2], self.feet, self.miles) {
                 ("feet" | "ft", false, _) => (value * FOOT, "m"),
@@ -358,6 +361,14 @@ pub(crate) fn read_clock(clock: &str) -> Option<(u8, u8)> {
         None => hour,
     };
     (hour < 24 && minute < 60).then_some((hour, minute))
+}
+
+/// "12.500 km" are more than twelve thousand where a German page says it, and
+/// twelve and a half in an English one. Only English pages count miles.
+fn unsure(raw: &str, unit: &str) -> bool {
+    let split = raw.split_once('.');
+    matches!(unit, "km" | "kg" | "km/h" | "m" | "km²" | "m²" | "ha")
+        && split.is_some_and(|(head, tail)| head != "0" && !head.contains(',') && tail.len() == 3)
 }
 
 /// A number as an English page writes it, or with a comma for its part.
@@ -448,6 +459,9 @@ fn to_feet(raw: &str) -> String {
             .get(2)
             .or_else(|| c.get(3))
             .map_or("", |unit| unit.as_str());
+        if unsure(&c[1], unit) {
+            return c[0].to_owned();
+        }
         let told = match unit {
             // As tall as somebody is.
             "m" if (0.5..2.6).contains(&value) => {

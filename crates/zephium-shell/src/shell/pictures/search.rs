@@ -224,8 +224,13 @@ pub(super) fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
                     shape: None,
                 };
                 let read = tokio::time::timeout(Duration::from_secs(8), reader.fetch(&picture));
-                let bytes = read.await.ok()?.ok()?.image().bytes.to_vec();
-                Some((url, bytes, began.elapsed()))
+                match read.await {
+                    Ok(Ok(read)) => Some((url, read.image().bytes.to_vec(), began.elapsed())),
+                    why => {
+                        println!("no picture at {url}: {:?}", why.map(|read| read.err()));
+                        None
+                    }
+                }
             });
         }
         let all = reads.len();
@@ -300,6 +305,25 @@ fn leads(
 }
 
 /// What open sources know of it, asked once and kept, with the pictures of it.
+/// Prices in the money of whoever draws this, at a rate that is made up.
+fn sums(sheet: &zephium_search::Sheet) -> Vec<(String, String)> {
+    let quote = |quote: &str, rate: f64| {
+        let date = jiff::Zoned::now().date().to_string();
+        serde_json::json!({"date": date, "base": "EUR", "quote": quote, "rate": rate})
+    };
+    let quotes = [quote("USD", 1.17), quote("PLN", 4.25), quote("GBP", 0.87)];
+    let rates = serde_json::to_vec(&quotes).unwrap();
+    let rates = zephium_search::Rates::parse(&rates);
+    let home = zephium_search::Home::get().map_or_else(|| "PLN".into(), |home| home.currency);
+    let sum = |price: &String| {
+        let asks = zephium_search::foreign(price, &home)?;
+        let sum = zephium_search::instant(&asks, rates.as_ref())?.rough()?;
+        Some((price.clone(), sum))
+    };
+    let prices = sheet.picks.iter().filter_map(|pick| pick.price.as_ref());
+    prices.filter_map(sum).collect()
+}
+
 fn sources_say(name: &str, subject: &Subject) -> (search::Told, Looks) {
     let none = || (search::Told::default(), Looks::default());
     let Some(folder) = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from) else {
@@ -317,7 +341,11 @@ fn sources_say(name: &str, subject: &Subject) -> (search::Told, Looks) {
         return (told, Looks::default());
     }
     if wonders.is_empty() && two.is_none() {
-        return none();
+        let told = search::Told {
+            sums: sums(&sheet),
+            ..Default::default()
+        };
+        return (told, Looks::default());
     }
     let folder = folder.join("known");
     let (things, rows) = tokio::runtime::Handle::current().block_on(async {
@@ -344,7 +372,7 @@ fn sources_say(name: &str, subject: &Subject) -> (search::Told, Looks) {
         things,
         rows: rows.0,
         by: rows.1,
-        zone: None,
+        ..search::Told::default()
     };
     (told, looks)
 }
@@ -448,6 +476,7 @@ pub(in crate::shell) fn show(
                 layer.prime_told(&page, told, image, mark, cx);
             }
             layer.wonder(cx);
+            known.iter().for_each(|(url, _)| layer.expect(url.clone()));
             layer.know_things(told, cx);
             for (url, image) in known {
                 layer.prime(url, image, cx);

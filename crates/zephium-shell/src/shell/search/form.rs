@@ -16,9 +16,9 @@ use zephium_search::form::{At, Computer, Does, Form, Kind, Large, Seek, Sort, TI
 use zephium_search::{Clip, Page};
 use zephium_ui::parts::block::{Duel, Held, Measure, Measured, Val};
 use zephium_ui::parts::found::{
-    day_line, width, Chip, ClipCard, Course, Crest, Facts, Foot, Goods, Limb, Line, Loud, Named,
-    Part, Passage, Pick, Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Social,
-    Span, Standing, Standings, Still, Tile, VersusRow, Way, Words,
+    day_line, width, Best, Chip, ClipCard, Course, Crest, Facts, Fold, Foot, Goods, Limb, Line,
+    Loud, Named, Part, Passage, Pick, Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot,
+    Size, Social, Span, Standing, Standings, Still, Tile, VersusRow, Way, Words,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::text;
@@ -36,7 +36,10 @@ const SHAPES: (f32, f32) = (0.62, 2.2);
 const STAGE: f32 = 168.;
 const OF_SIZE: f32 = 0.86;
 /// So many of the best, of which the first is larger.
-const PICKS: usize = 5;
+/// Under the best of them stand no more than so many others.
+const OTHERS: usize = 3;
+/// Between their cards, and the least that one of those is wide.
+const CARDS: (f32, f32) = (10., 176.);
 /// The least of the places that stand under what was asked.
 const PLACES: usize = 3;
 
@@ -66,7 +69,9 @@ pub(super) enum View {
     /// The same, with its picture large.
     Goods,
     /// One of those a page names as the best.
-    Pick,
+    Best,
+    /// One of the places that were asked for, large where there is room.
+    Place(bool),
     /// One of the days of a forecast.
     Day,
     Chip,
@@ -78,6 +83,8 @@ pub(super) enum View {
     Foot,
     /// What asks for two sentences of ours.
     Brief,
+    /// The rest of what tells two apart.
+    All,
     /// Who said what stands there, where that is not seen.
     By(SharedString),
 }
@@ -613,11 +620,10 @@ impl SearchLayer {
             }
             cut += 1;
         };
-        let limbs: Vec<Limbed> = form
-            .branches
-            .iter()
-            .map(|branch| self.form_limb(&form, branch, frame, sheet, cx))
-            .collect();
+        let mut blocks = blocks;
+        let branches = form.branches.iter();
+        let limbs = branches.map(|branch| self.form_limb(&form, branch, frame, sheet, cx));
+        let mut limbs: Vec<Limbed> = limbs.collect();
         // The lines leave what it is called, or what the answer is.
         let is_name = |b: &Block| matches!(b.told[..], [(Told::Name | Told::Answer, _), ..]);
         let leaf = blocks.iter().position(is_name).unwrap_or(0);
@@ -642,14 +648,33 @@ impl SearchLayer {
             least: limb.least,
             bare: false,
         };
-        let plan = FormPlan {
+        let tell = |blocks: &[Block], limbs: &[Limbed]| FormPlan {
             frame,
             high,
             blocks: blocks.iter().map(|b| (b.air, b.high)).collect(),
             leaves: (leaf, (end + 16.).min(frame.left + 12.), middle),
             limbs: limbs.iter().map(rows).collect(),
         };
-        let place = model::form(&plan);
+        let mut place = model::form(&tell(&blocks, &limbs));
+        let left = high - blocks.iter().map(|b| b.air + b.high).sum::<f32>();
+        if let Some((i, under)) = self.form_under(&form, frame, sheet, left, cx) {
+            /// So much lower it all becomes by it.
+            const WORTH: f32 = 60.;
+            let whole = |place: &model::FormPlace| {
+                let top = place.blocks.first().map_or(0., |at| at.origin.y);
+                place.size.y - top
+            };
+            let there = std::mem::take(&mut limbs[i].rows);
+            let most = blocks.len();
+            blocks.extend(under);
+            let other = model::form(&tell(&blocks, &limbs));
+            if whole(&other) + WORTH <= whole(&place) {
+                place = other;
+            } else {
+                blocks.truncate(most);
+                limbs[i].rows = there;
+            }
+        }
         let mut out = Formed {
             form,
             frame,
@@ -688,6 +713,42 @@ impl SearchLayer {
             }
         }
         out
+    }
+
+    /// What people ask besides stands under the answer where all of it has room
+    /// there, so that one side is not empty while the other is full.
+    fn form_under(
+        &self,
+        form: &Form,
+        frame: Frame,
+        sheet: &Sheet,
+        left: f32,
+        cx: &App,
+    ) -> Option<(usize, Vec<Block>)> {
+        const AIR: f32 = 40.;
+        if frame.one || frame.slim || form.sort.is_one() || form.branches.len() < 2 {
+            return None;
+        }
+        let mut branches = form.branches.iter();
+        let i = branches.position(|branch| branch.kind == Kind::Asks)?;
+        let branch = form.branches.get(i).filter(|of| of.grows.is_none())?;
+        let wide = Frame {
+            right: frame.left,
+            ..frame
+        };
+        let limb = self.form_limb(form, branch, wide, sheet, cx);
+        if limb.rows.is_empty() {
+            return None;
+        }
+        let name = Block::told(AIR, frame.left, model::NAME, Told::Limb(i));
+        let row = |(n, row): (usize, Block)| Block {
+            air: if n == 0 { model::UNDER } else { limb.gap },
+            ..row
+        };
+        let rows = limb.rows.into_iter().enumerate().map(row);
+        let all: Vec<Block> = std::iter::once(name).chain(rows).collect();
+        let high: f32 = all.iter().map(|block| block.air + block.high).sum();
+        (high <= left).then_some((i, all))
     }
 
     fn named(&self, form: &Form, sheet: &Sheet, frame: Frame, scale: Scale) -> Named {
@@ -1564,7 +1625,8 @@ impl SearchLayer {
             return self.form_places(form, frame, sheet, room - AIR, cx);
         }
         let may = self.may_answer(form, sheet);
-        let is_there = !sheet.held.is_empty() || !sheet.picks.is_empty();
+        let best = Self::told_as_best(sheet);
+        let is_there = !sheet.held.is_empty() || !sheet.picks.is_empty() && !best.is_empty();
         if frame.slim || !is_there && !may {
             return None;
         }
@@ -1581,27 +1643,46 @@ impl SearchLayer {
         match &sheet.seek {
             Seek::Two(_) => {
                 let duel = self.duel(sheet, may, frame.left, false, Scale(1.))?;
-                let duel = duel.within(left, cx);
+                let duel = self.duel_within(duel, left, cx);
                 out.push(Block::told(AIR, frame.left, duel.height(cx), Told::Duel));
+                if sheet.held.iter().any(|row| row.rest) {
+                    let place = grounded(0., frame.left, Fold::HEIGHT);
+                    let fold = vec![(Spot::All, place, View::All)];
+                    let fold = Block::row(Fold::HEIGHT, fold);
+                    out.push(Block { air: 0., ..fold });
+                }
                 out.extend(self.form_by(form.credits(sheet), 0, frame.left, 8., cx));
             }
             Seek::Best(_) => {
-                for i in 0..PICKS {
-                    let Some(pick) = self.best(sheet, i, frame.left, false, Scale(1.)) else {
-                        break;
-                    };
-                    let high = pick.height(cx);
-                    if high > left && i > 0 {
-                        break;
-                    }
-                    left -= high;
+                let card = |i: usize, x: f32, wide: f32| {
+                    let best = self.best(sheet, i, wide, false, Scale(1.))?;
                     let spot = self.spot_of(At::Pick(i));
                     let spot = spot.unwrap_or(Spot::Side(usize::MAX, i));
-                    let place = grounded(0., frame.left, high);
-                    let mut row = Block::row(high, vec![(spot, place, View::Pick)]);
-                    row.air = if i == 0 { AIR - 10. } else { 0. };
-                    out.push(row);
+                    let high = best.height(cx);
+                    Some((spot, Rect::new(x, 0., wide, high), View::Best))
+                };
+                let (first, others) = best.split_first()?;
+                let first = card(*first, 0., frame.left)?;
+                left -= first.1.size.y;
+                out.push(Block {
+                    air: AIR,
+                    ..Block::row(first.1.size.y, vec![first])
+                });
+                let (gap, least) = CARDS;
+                let fit = ((frame.left + gap) / (least + gap)) as usize;
+                let others = &others[..others.len().min(fit)];
+                let wide = (frame.left + gap) / others.len().max(1) as f32 - gap;
+                let places = (0..).map(|n| n as f32 * (wide + gap));
+                let row = others.iter().zip(places);
+                let row: Option<Vec<_>> = row.map(|(i, x)| card(*i, x, wide)).collect();
+                let mut row = row.unwrap_or_default();
+                let high = row.iter().map(|one| one.1.size.y).fold(0., f32::max);
+                row.iter_mut().for_each(|one| one.1.size.y = high);
+                if !row.is_empty() && high + gap <= left {
+                    let row = Block::row(high, row);
+                    out.push(Block { air: gap, ..row });
                 }
+                out.extend(self.form_by(form.credits(sheet), 0, frame.left, 8., cx));
             }
             Seek::Words | Seek::Code => return None,
         }
@@ -1622,16 +1703,27 @@ impl SearchLayer {
     ) -> Option<Vec<Block>> {
         let mut left = room;
         let mut out = Vec::new();
-        for at in &Self::places_of(form, sheet)[..] {
-            let At::Page(i) = at else { continue };
-            let pick = self.place(sheet.pages.get(*i)?, frame.left, false, Scale(1.));
+        let all = Self::places_of(form, sheet);
+        let of = |at: &At| match at {
+            At::Page(i) => sheet.pages.get(*i),
+            _ => None,
+        };
+        // A few of them are seen as large as there is room for.
+        let high = |page| {
+            let large = self.place(page, true, frame.left, false, Scale(1.));
+            large.height(cx)
+        };
+        let large = all.iter().filter_map(of).map(high).sum::<f32>() <= left;
+        for at in &all[..] {
+            let Some(page) = of(at) else { continue };
+            let pick = self.place(page, large, frame.left, false, Scale(1.));
             let high = pick.height(cx);
             if high > left && out.len() >= PLACES {
                 break;
             }
             left -= high;
             let place = grounded(0., frame.left, high);
-            let mut row = Block::row(high, vec![(self.spot_of(*at)?, place, View::Pick)]);
+            let mut row = Block::row(high, vec![(self.spot_of(*at)?, place, View::Place(large))]);
             row.air = if out.is_empty() { 12. } else { 0. };
             out.push(row);
         }
@@ -1652,28 +1744,35 @@ impl SearchLayer {
 
     /// One of the places that were asked for: how good it is, what it costs,
     /// where it is, and whether one can go there now.
-    fn place(&self, page: &Page, wide: f32, dark: bool, scale: Scale) -> Pick {
+    fn place(&self, page: &Page, large: bool, wide: f32, dark: bool, scale: Scale) -> Pick {
         let text = page.text.as_deref().unwrap_or_default();
         let parts: Vec<&str> = text.split(" · ").filter(|part| !part.is_empty()).collect();
-        let (kind, street) = match parts[..] {
-            [kind, .., street] => (Some(regional(kind)), Some(regional(street))),
-            [only] => (Some(regional(only)), None),
-            [] => (None, None),
+        // What is to be had there and what it costs, and then where it is.
+        let (what, street) = match &parts[..] {
+            [what @ .., street] if !what.is_empty() => (what, Some(regional(street))),
+            what => (what, None),
         };
         let price = page.price.as_deref().map(regional);
-        let role: Vec<String> = [kind, price].into_iter().flatten().collect();
+        let what = what.iter().map(|part| regional(part));
+        let role: Vec<String> = what.chain(price).collect();
         let why: Vec<String> = [street, page.open.clone()].into_iter().flatten().collect();
         let rated = page.rated().map(|rated| regional(&rated));
+        let rated = rated.unwrap_or_default();
+        let (good, by) = rated.split_once(" (").unwrap_or((&rated, ""));
         Pick {
             role: role.join("  ·  ").into(),
             name: page.title.clone().into(),
-            why: why.join("  ·  ").into(),
-            price: rated.unwrap_or_default().into(),
+            why: why.join(if large { "\n" } else { "  ·  " }).into(),
+            good: good.to_owned().into(),
+            of: match by.trim_end_matches(')') {
+                "" => SharedString::default(),
+                by => format!("{by} ratings").into(),
+            },
             picture: self.goods(page.picture.as_ref(), dark),
-            coming: false,
-            first: false,
-            marks: Vec::new(),
-            seen: true,
+            size: match large {
+                true => Size::Place,
+                false => Size::Other,
+            },
             wide,
             shelf: Shelf::default(),
             scale,
@@ -1692,6 +1791,10 @@ impl SearchLayer {
     ) -> Option<Block> {
         let all: Vec<_> = all.into_iter().collect();
         let is_one = all.iter().all(|(name, _)| *name == all[0].0);
+        let asked: &[String] = match self.sheet().map(|sheet| &sheet.seek) {
+            Some(Seek::Two(two)) => two,
+            _ => &[],
+        };
         let mut out = Block {
             air,
             ..Block::default()
@@ -1699,7 +1802,7 @@ impl SearchLayer {
         let mut x = 0.;
         for (i, (name, url)) in all.iter().enumerate() {
             let is_first = i == 0 || all[i - 1].0 != *name;
-            let of = zephium_search::form::titled(url).filter(|_| all.len() > 1 && is_one);
+            let of = zephium_search::form::titled(url, asked).filter(|_| all.len() > 1 && is_one);
             let said: SharedString = match (is_first, of) {
                 (true, Some(of)) => format!("From {name}: {of}").into(),
                 (true, None) if i == 0 => format!("From {name}").into(),
@@ -1730,6 +1833,18 @@ impl SearchLayer {
             told: false,
             wide: 2000.,
             scale,
+        }
+    }
+
+    fn shows_all(&self) -> bool {
+        self.now.as_ref().is_some_and(|now| now.all)
+    }
+
+    /// As many rows as have room, or every one where they asked for that.
+    fn duel_within(&self, duel: Duel, room: f32, cx: &App) -> Duel {
+        match self.shows_all() {
+            true => duel,
+            false => duel.within(room, cx),
         }
     }
 
@@ -1772,7 +1887,8 @@ impl SearchLayer {
         let cell = |value: &String| Measured {
             value: match value.is_empty() {
                 true => Val::None,
-                false => regional(value).into(),
+                // The boxes they are from are written in English.
+                false => zephium_host::cards::runs::regional_english(value).into(),
             },
             ..Measured::default()
         };
@@ -1788,13 +1904,21 @@ impl SearchLayer {
             },
             false => cell(value),
         };
-        let row = |row: &zephium_search::Row| Measure {
-            name: row.name.clone().into(),
-            cells: row.of.iter().map(|value| told(row, value)).collect(),
-            loud: false,
+        let row = |row: &zephium_search::Row| {
+            let cells = row.of.iter().enumerate().map(|(i, value)| Measured {
+                best: row.better == Some(i),
+                ..told(row, value)
+            });
+            Measure {
+                name: row.name.clone().into(),
+                cells: cells.collect(),
+                loud: false,
+            }
         };
+        let all = self.shows_all();
+        let shown = sheet.held.iter().filter(|row| all || !row.rest);
         let by: Vec<Measure> = match sheet.held.is_empty() {
-            false => sheet.held.iter().map(row).collect(),
+            false => shown.map(row).collect(),
             true if may => (0..WAITS)
                 .map(|_| Measure {
                     cells: vec![
@@ -1821,50 +1945,72 @@ impl SearchLayer {
         })
     }
 
+    /// Those that are seen of them, or as many places as they will take.
+    fn told_as_best(sheet: &Sheet) -> Vec<usize> {
+        match sheet.picks.is_empty() {
+            true => (0..OTHERS).collect(),
+            false => sheet.best().take(1 + OTHERS).collect(),
+        }
+    }
+
     /// One of those a page names as the best, or a place for it.
-    fn best(&self, sheet: &Sheet, i: usize, wide: f32, dark: bool, scale: Scale) -> Option<Pick> {
-        const WAITS: usize = 3;
+    fn best(&self, sheet: &Sheet, i: usize, wide: f32, dark: bool, scale: Scale) -> Option<Best> {
         let is_shown = |pick: &Page| {
             let picture = pick.picture.as_ref();
             picture.is_some_and(|picture| self.reads.may_come(&picture.url))
         };
         let coming = sheet.picks.is_empty();
-        let pick = Pick {
+        // The one they would take is seen, where somebody shows it.
+        let first = Self::told_as_best(sheet).first() == Some(&i);
+        let best = Best {
             role: SharedString::default(),
             name: SharedString::default(),
             why: SharedString::default(),
+            by: SharedString::default(),
             price: SharedString::default(),
+            costs: SharedString::default(),
             picture: Still::Coming,
             coming,
-            first: i == 0,
+            first,
             marks: Vec::new(),
-            seen: coming || sheet.picks.iter().any(is_shown),
+            seen: first && sheet.picks.get(i).is_none_or(is_shown),
             wide,
             shelf: Shelf::default(),
             scale,
         };
         if coming {
-            return (i < WAITS).then_some(pick);
+            return Some(best);
         }
         let of = sheet.picks.get(i)?;
         // Whoever names it, by their signs, as far as all of them have one.
-        let sites = of.text.iter().flat_map(|text| text.split(", "));
+        let sites = of.site.split(", ").filter(|site| !site.is_empty());
         let mark = |site: &str| {
             let page = sheet.pages.iter().find(|page| page.site == site)?;
             self.place_icon(&page.site, &page.url, page.icon.as_ref())
         };
         let marks: Option<Vec<_>> = sites.map(mark).collect();
-        Some(Pick {
+        let price = regional(of.price.as_deref().unwrap_or_default());
+        let sum = sheet
+            .sums
+            .iter()
+            .find(|(of_, _)| Some(of_) == of.price.as_ref());
+        let (price, costs) = match sum {
+            Some((_, sum)) => (format!("about {sum}"), price),
+            None => (price, String::new()),
+        };
+        Some(Best {
             marks: marks.unwrap_or_default(),
             role: of.by.clone().unwrap_or_default().into(),
             name: of.title.clone().into(),
             why: regional(of.text.as_deref().unwrap_or_default()).into(),
-            price: regional(of.price.as_deref().unwrap_or_default()).into(),
+            by: of.site.clone().into(),
+            price: price.into(),
+            costs: costs.into(),
             picture: match self.goods(of.picture.as_ref(), dark) {
                 Still::None if is_shown(of) => Still::Coming,
                 picture => picture,
             },
-            ..pick
+            ..best
         })
     }
 
@@ -2428,6 +2574,21 @@ impl SearchLayer {
                 let el = self.by_words(words.clone(), over, scale);
                 (el.into_any_element(), words.clone())
             }
+            View::All => {
+                let open = self.shows_all();
+                let words: SharedString = match open {
+                    true => "Only what decides".into(),
+                    false => "All the rest".into(),
+                };
+                let el = Fold {
+                    words: words.clone(),
+                    open,
+                    shelf,
+                    wide: room.x,
+                    scale,
+                };
+                (el.into_any_element(), words)
+            }
             View::Press(words, sign, main) => {
                 let el = Press {
                     words: words.clone(),
@@ -2526,16 +2687,20 @@ impl SearchLayer {
                 let name = tile.name.clone();
                 (tile.shown().into_any_element(), name)
             }
-            View::Pick => {
-                let mut pick = match spot {
-                    Spot::Page(i) => self.place(sheet.pages.get(i)?, words, dark, scale),
-                    Spot::Side(_, i) => self.best(sheet, i, words, dark, scale)?,
-                    _ => return None,
-                };
-                pick.marks = pick.marks.into_iter().map(tuned).collect();
-                pick.shelf = shelf;
-                let name = pick.name.clone();
-                (pick.into_any_element(), name)
+            View::Place(large) => {
+                let Spot::Page(i) = spot else { return None };
+                let mut place = self.place(sheet.pages.get(i)?, *large, words, dark, scale);
+                place.shelf = shelf;
+                let name = place.name.clone();
+                (place.into_any_element(), name)
+            }
+            View::Best => {
+                let Spot::Side(_, i) = spot else { return None };
+                let mut best = self.best(sheet, i, room.x, dark, scale)?;
+                best.marks = best.marks.into_iter().map(tuned).collect();
+                best.shelf = shelf;
+                let name = best.name.clone();
+                (best.into_any_element(), name)
             }
             View::Chip => {
                 let Spot::Cast(i) = spot else { return None };
@@ -2720,7 +2885,7 @@ impl SearchLayer {
             Told::Duel => {
                 let may = self.may_answer(form, sheet);
                 let duel = self.duel(sheet, may, room.x, look.is_dark(), scale)?;
-                duel.within(room.y, cx).into_any_element()
+                self.duel_within(duel, room.y, cx).into_any_element()
             }
             Told::Hours => Course {
                 bare: true,
@@ -2779,6 +2944,7 @@ impl SearchLayer {
                 | View::Way
                 | View::Go(_)
                 | View::Brief
+                | View::All
                 | View::By(_)
                 | View::Foot => format!("{view:?} {}", at.size.y),
                 _ => format!("{view:?} {} {}", at.size.x, at.size.y),

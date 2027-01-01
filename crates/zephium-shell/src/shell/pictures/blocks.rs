@@ -10,7 +10,7 @@ use gpui::{
 };
 use serde_json::Value;
 use zephium_canvas::{Seen, Stands as _};
-use zephium_host::cards::runs::blocks::{call, Evidence, Got, Made, Want};
+use zephium_host::cards::runs::blocks::{call, Evidence, Got, Made, Sight, Want};
 use zephium_ui::tokens::ActiveLook as _;
 
 use super::Shots;
@@ -165,15 +165,26 @@ impl Stock {
     pub fn of(name: &str, got: &[(Want, Got)], told: &Value) -> Self {
         let mut wanted: Vec<(bool, String, String)> = vec![];
         for (_, got) in got {
-            if let Got::Thing(thing) = got {
-                let first = thing.pictures.first();
-                wanted.extend(first.map(|url| (false, url.clone(), url.clone())));
+            let picture = |url: &String| (false, url.clone(), url.clone());
+            let sight = |sight: &Sight| match sight {
+                Sight::Picture(url) => Some(picture(url)),
+                Sight::On { page } => Some((true, page.clone(), named_by(page)?)),
+            };
+            match got {
+                Got::Thing(thing) => wanted.extend(thing.pictures.iter().take(1).map(picture)),
+                Got::Seen(all) => wanted.extend(all.iter().filter_map(sight)),
+                Got::Shown(all) => {
+                    let all = all.iter().flat_map(|clip| &clip.pictures);
+                    wanted.extend(all.filter_map(sight));
+                }
+                _ => {}
             }
         }
         for source in list(&told["sources"]) {
             let page = text(&source["url"]);
             let own = source["picture"].as_str().map(str::to_owned);
             let own = own.or_else(|| named_by(&page));
+            let own = own.filter(|url| !zephium_host::cards::runs::blocks::is_sign(url));
             wanted.extend(own.map(|url| (true, page, url)));
         }
         let urls = wanted

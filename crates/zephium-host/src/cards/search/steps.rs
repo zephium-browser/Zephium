@@ -88,6 +88,24 @@ impl WorkspaceSearch {
         super::apart(self.search.known.as_ref()?, two, kind).await
     }
 
+    /// What these prices come to, about, in the money the person pays with.
+    /// Those in that money are not among them.
+    pub async fn sums(&self, prices: &[String]) -> Vec<(String, String)> {
+        let Some(home) = zephium_search::Home::get() else {
+            return Vec::new();
+        };
+        let mut sums = Vec::new();
+        for price in prices {
+            let asks = zephium_search::foreign(price, &home.currency);
+            let Some(asks) = asks else { continue };
+            let Some(answer) = self.answer(&asks).await else {
+                break;
+            };
+            sums.extend(answer.rough().map(|sum| (price.clone(), sum)));
+        }
+        sums
+    }
+
     /// Where the clocks of a town are set. It is known here, and asked nowhere.
     pub async fn zone(&self, town: &str) -> Option<String> {
         let town = town.to_owned();

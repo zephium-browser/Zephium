@@ -330,6 +330,9 @@ pub struct Sheet {
     /// is not one of these pages.
     pub held: Vec<crate::Row>,
     pub held_by: Vec<crate::form::By>,
+    /// What a price comes to in the money the person pays with, for those in
+    /// another one.
+    pub sums: Vec<(String, String)>,
     /// Those that are named as the best.
     pub picks: Vec<Page>,
     /// What is sold under these words, each with its price and no page.
@@ -606,6 +609,7 @@ impl Sheet {
         if let Some(person) = person {
             sheet.tell_to(person);
         }
+        sheet.asks = words::asks_more(query, &sheet.asks);
         sheet.seek = crate::form::Seek::of(query, &sheet);
         sheet.name_best();
         // A film without its picture stands beside those that have one.

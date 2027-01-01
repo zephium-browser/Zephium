@@ -16,13 +16,14 @@ pub(crate) use run::guest;
 #[cfg(test)]
 mod shared;
 mod skills;
+mod ways;
 use crate::*;
 pub use answer::*;
 pub use brief::{brief, Sentence};
 pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
-pub use money::{currency, regional, total};
+pub use money::{currency, regional, regional_english, total};
 pub use road::{Leg, Road, Travel};
 pub use run::{
     asked, Command, Commands, Control, Document, Listing, Run, RunService, Said, ATTACHED_PAGE,
@@ -344,7 +345,18 @@ pub struct Found {
     pub dated: Option<String>,
     /// The picture the page names for itself.
     pub picture: Option<String>,
+    /// Those that stand in what it says.
+    pub shown: Vec<Pictured>,
     pub passages: Vec<Passage>,
+}
+
+/// A picture as it stands on a page: under which heading, and what it says it
+/// shows.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Pictured {
+    pub under: String,
+    pub says: String,
+    pub url: String,
 }
 
 /// Implement on the existing retained page and workflow owners. Read only
@@ -575,15 +587,28 @@ pub struct Source {
     /// The picture the page names for itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     picture: Option<String>,
+    /// The pictures beside what it says of one thing and another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shown: Vec<Pictured>,
     /// Read signed in as the person, so it is looked at nowhere else.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub entered: bool,
     extraction: WorkArtifactId,
 }
 impl Source {
-    /// Whether the page names a picture of its own.
+    /// Whether the page names a picture of its own, and not only its sign.
     fn pictured(&self) -> bool {
-        self.picture.is_some()
+        { self.picture.as_deref() }.is_some_and(|url| !blocks::is_sign(url))
+    }
+
+    /// Whether it calls something by just this name, without what stands
+    /// behind it in brackets or after a comma.
+    fn says_name(&self, name: &str) -> bool {
+        let end = name.find([',', '(']).unwrap_or(name.len());
+        let name = blocks::spelled(&name[..end]);
+        let (_, title) = self.page.as_ref().map_or(("", ""), |(u, t)| (u, t));
+        let all = [title, &self.text];
+        !name.is_empty() && all.iter().any(|all| blocks::spelled(all).contains(&name))
     }
 
     /// The picture the page names for itself.
@@ -721,7 +746,7 @@ impl Activity {
             Self::Model(_) => "Considered the evidence",
             Self::Reading => "Started reading the best results",
             Self::Declining => "Left a page that asks to accept cookies first",
-            Self::Refusing => "Refused the optional cookies of a page",
+            Self::Refusing => "Refused cookies on a page",
             Self::Considering => "Reviewing the sources",
             Self::Writing => "Started writing the answer",
             Self::Visited(_) => "Opened a site as you",

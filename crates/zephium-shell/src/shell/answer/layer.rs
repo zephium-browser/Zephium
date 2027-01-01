@@ -3,7 +3,7 @@
 use zephium_ui::movement::Opening;
 use zephium_ui::parts::answer::{Marks, Scale, Trace};
 use zephium_ui::parts::found::{cables, Cable};
-use zephium_ui::tokens::{motion, Look};
+use zephium_ui::tokens::{motion, text, Look};
 
 use super::pictures::Looks;
 use super::*;
@@ -763,25 +763,84 @@ impl AnswerLayer {
         first.map_or(0., |wide| wide.min(self.room))
     }
 
-    /// How much of it can be seen in this width without cutting a column. The
-    /// first part always is.
-    pub(in crate::shell) fn whole_in(&self, room: f32) -> f32 {
+    /// Whether it is made of blocks.
+    pub(in crate::shell) fn is_made(&self) -> bool {
+        self.of_blocks.is_some()
+    }
+
+    /// From how far off all can be read that reaches no farther than `wide`.
+    /// What is drawn larger can be read from further off.
+    pub(in crate::shell) fn reads_from(&self, wide: f32) -> f32 {
+        let parts = self.of_blocks.iter().flat_map(|kept| &kept.parts);
+        let parts = parts.filter(|(end, _)| end.x <= wide + 1.);
+        match parts.map(|(_, by)| *by).reduce(f32::min) {
+            Some(by) => self.reads_beside() / by,
+            None => super::run::READS,
+        }
+    }
+
+    /// How much of its height is only for asking on. What they said stands
+    /// there, so it is part of it then.
+    pub(in crate::shell) fn asks_on(&self) -> f32 {
+        match self.is_made() && !self.has_reply() {
+            true => super::stands::blocks::ASKS_ON,
+            false => 0.,
+        }
+    }
+
+    /// What of its `high` is enough to see where all of it has no room: what
+    /// was found without the line to ask on in, or the first part of that.
+    pub(in crate::shell) fn enough(&self, high: f32) -> [f32; 3] {
+        let parts = self.of_blocks.iter().flat_map(|kept| kept.main());
+        let main: f32 = parts.map(|(end, _)| end.y).sum();
+        let all = self.of_blocks.iter().flat_map(|kept| &kept.parts);
+        let below = all.map(|(end, _)| end.y).filter(|end| *end > main + 1.);
+        let next = below.fold(f32::MAX, f32::min);
+        match self.has_reply() {
+            true => [0.; 3],
+            false => [
+                high - self.asks_on(),
+                if next < f32::MAX { next } else { 0. },
+                main,
+            ],
+        }
+    }
+
+    /// How far what was asked for reaches, before all else there is to it.
+    pub(in crate::shell) fn main_wide(&self) -> f32 {
+        let main = self.of_blocks.iter().flat_map(|kept| kept.main());
+        main.map(|(end, _)| end.x).sum()
+    }
+
+    /// The same of what stands before it, at its own size.
+    pub(in crate::shell) fn reads_beside(&self) -> f32 {
+        /// Smaller letters than these are no longer read but guessed.
+        const LETTERS: f32 = 10.;
+        match self.is_made() {
+            true => LETTERS / f32::from(text::small().size),
+            false => super::run::READS,
+        }
+    }
+
+    /// How much of it is seen where the view is `room` wide and `before` of
+    /// that is taken: as much as can be read, and no column cut through. The
+    /// first part always is, and the rest is to the right of it.
+    pub(in crate::shell) fn whole_in(&self, room: f32, before: f32) -> f32 {
         let first = self.first_wide();
         let ends = self.ends.borrow();
+        let reads = |end: &f32| room / (end + before) >= self.reads_from(*end);
         let Some(kept) = self
             .of_blocks
             .as_ref()
             .filter(|kept| !kept.parts.is_empty())
         else {
-            let seen = ends.iter().copied().filter(|end| *end <= room);
+            let seen = ends.iter().copied().filter(reads);
             return seen.fold(first, f32::max);
         };
-        // What is drawn larger can still be read from further off. Where
-        // something goes on over every end, the widest that has room is seen
-        // whole at least.
-        let all = kept.parts.iter().filter(|(end, by)| *end <= room * by);
-        let all = all.map(|(end, _)| *end);
-        let least = kept.parts[0].0;
+        // Where something goes on over every end, the widest that has room is
+        // seen whole at least.
+        let all = kept.parts.iter().map(|(end, _)| end.x).filter(reads);
+        let least = first.max(self.main_wide());
         let clean = all
             .clone()
             .filter(|end| *end >= least && ends.contains(end));

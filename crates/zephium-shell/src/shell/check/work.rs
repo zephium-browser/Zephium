@@ -410,8 +410,8 @@ impl<H: Capture> Check<'_, H> {
     /// Someone who asked and touched nothing sees the whole width of the
     /// answer without asking for it: at its full size, or a little smaller
     /// where all of it is seen for that, down to its last row. It is smaller
-    /// still, as far as one can read, only where its columns, or the question
-    /// beside it, are wider than the canvas.
+    /// still, as far as its smallest words can be read, only where its
+    /// columns, or the question beside it, are wider than the canvas.
     async fn answer_shown(&mut self, name: &str, picture: &str) -> Result<()> {
         self.pause(1200).await;
         // Also where it is not as it should be: that is to be looked at.
@@ -420,22 +420,31 @@ impl<H: Capture> Check<'_, H> {
             let canvas = s.canvas.read(cx);
             let (camera, area) = (canvas.camera(), s.area());
             let at = s.answer_bounds(cx).map(|r| camera.project(r, area.view));
-            let whole = at.is_some_and(|at| {
-                at.origin.y >= area.free.origin.y - 1. && at.end().y <= area.free.end().y + 1.
-            });
             let zoom = camera.zoom();
             let layer = s.answer_layer.read(cx);
+            // The line for asking on may wait under the bar.
+            let foot = layer.asks_on() * zoom;
+            let whole = at.is_some_and(|at| {
+                at.origin.y >= area.free.origin.y - 1.
+                    && at.end().y - foot <= area.free.end().y + 1.
+            });
             let beside = layer.before_it().map(|r| camera.project(r, area.view));
             let from = beside.into_iter().chain(at).map(|r| r.origin.x);
             let from = from.fold(f32::MAX, f32::min);
             let across = at.is_some_and(|at| {
                 from >= area.free.origin.x - 1. && at.end().x <= area.free.end().x + 1.
             });
-            let least = match across {
-                true => crate::shell::answer::READS,
-                false => crate::shell::rest::LEAST,
+            // What is drawn larger can be read from further off.
+            let seen = at.map_or(0., |at| (area.free.end().x - at.origin.x) / zoom);
+            let least = match (layer.is_made(), across) {
+                (true, _) => layer.reads_from(seen),
+                (_, true) => crate::shell::answer::READS,
+                (_, false) => crate::shell::rest::LEAST,
             };
-            let shown = s.answer_in_sight(cx) && (zoom >= 0.99 || whole && zoom >= least);
+            // What was asked for is not cut through, wherever the rest stands.
+            let main = at
+                .is_none_or(|at| at.origin.x + layer.main_wide() * zoom <= area.free.end().x + 1.);
+            let shown = s.answer_in_sight(cx) && main && (zoom >= 0.99 || whole && zoom >= least);
             let (free, touched) = (area.free, canvas.touched());
             let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
             (shown, how)

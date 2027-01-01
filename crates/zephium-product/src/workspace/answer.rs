@@ -684,6 +684,12 @@ impl Answer {
         self.blocks.is_empty() && self.made.is_empty()
     }
 
+    /// Whether there is anything of it to see: what was announced stands
+    /// there by its name before any of it has come.
+    pub fn is_seen(&self) -> bool {
+        !self.is_empty() || !self.planned.is_empty()
+    }
+
     /// Whether something stands there that is more than a control.
     pub(super) fn shows(&self) -> bool {
         let shown = |b: &Block| !matches!(b.part, Part::Control { .. });
@@ -757,10 +763,92 @@ impl Answer {
         }
     }
 
+    /// The parts as they stood at some time before.
+    pub(super) fn put_back(&mut self, made: Vec<Made>) {
+        self.made = made;
+    }
+
+    /// What stood there before it was put up once more, and is not said now, is
+    /// still so: what was told of each, and whoever could be taken with a price.
+    pub(super) fn add_from(&mut self, had: &[Made], sources: &[Source]) {
+        const ROWS: usize = 5;
+        const ITEMS: usize = 4;
+        let is_named = |name: &str| sources.iter().any(|source| source.says_name(name));
+        for made in &mut self.made {
+            let Some(had) = had.iter().find(|had| had.id == made.id) else {
+                continue;
+            };
+            let calls = blocks::Calls::of(made.items(), had.items());
+            for had in had.items() {
+                let facts = had.facts.iter().map(|(fact, said)| (calls.now(fact), said));
+                let facts: Vec<_> = facts.map(|(fact, said)| (fact, said.clone())).collect();
+                let mut items = made.items_mut().iter_mut();
+                if let Some(item) = items.find(|item| item.name == had.name) {
+                    for (fact, said) in facts {
+                        let is_it = |(had, _): &(String, _)| blocks::key(had) == blocks::key(&fact);
+                        if !item.facts.iter().any(is_it) {
+                            item.facts.push((fact, said));
+                        }
+                    }
+                    continue;
+                }
+                let items = match &mut made.what {
+                    What::Compare(compare) => &mut compare.items,
+                    What::Choose(choose) => &mut choose.items,
+                    _ => continue,
+                };
+                if items.len() < ITEMS && !had.price.is_empty() && is_named(&had.name) {
+                    let facts = facts.into_iter().collect();
+                    items.push(blocks::Item {
+                        facts,
+                        ..had.clone()
+                    });
+                }
+            }
+            if let (What::Compare(now), What::Compare(had)) = (&mut made.what, &had.what) {
+                for measure in &had.by {
+                    let key = blocks::key(&calls.now(&measure.name));
+                    let is_there = now.by.iter().any(|by| blocks::key(&by.name) == key);
+                    if !is_there && now.by.len() < ROWS {
+                        now.by.push(measure.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes a line away that tells nothing of this one: "Harbour Hotel: Quiet".
+    pub(super) fn drop_line(&mut self, line: &str) {
+        let Some((name, called)) = line.rsplit_once(": ") else {
+            return;
+        };
+        let items = self.made.iter_mut().flat_map(|made| made.items_mut());
+        for item in items.filter(|item| item.name == name.trim()) {
+            let is_it = |fact: &str| blocks::key(fact) == blocks::key(called);
+            item.facts.retain(|(fact, _)| !is_it(fact));
+        }
+    }
+
+    /// A reason that does not hold is none.
+    pub(super) fn unsay(&mut self, block: &str, name: &str) {
+        let made = self.made.iter_mut().filter(|made| made.id == block);
+        for item in made.flat_map(Made::items_mut) {
+            item.all_mut(&mut |item| {
+                if item.name == name {
+                    item.why.clear();
+                }
+            });
+        }
+    }
+
     pub(super) fn take_in(&mut self, want: Want, got: Got) {
         const MOST: usize = 96;
-        if self.got.len() < MOST && !self.got.iter().any(|(w, _)| *w == want) {
-            self.got.push((want, got));
+        let has_room = self.got.len() < MOST;
+        match self.got.iter_mut().find(|(had, _)| *had == want) {
+            // Somebody else may know it after all.
+            Some((_, had @ Got::Nothing)) => *had = got,
+            None if has_room => self.got.push((want, got)),
+            _ => {}
         }
     }
 

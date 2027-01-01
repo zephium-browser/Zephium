@@ -5,7 +5,12 @@ use zephium_core::work::{model::*, runtime::*};
 pub struct LeadModel {
     pub entry: WorkModelEntry,
     pub client: Arc<dyn WorkModelClient>,
+    /// The stronger one, which weighs and writes.
     pub page: Option<Arc<LeadModel>>,
+    /// Nobody new sees what that one is given: the same provider, from the
+    /// same catalogue, behind the same address and key. It is settled once,
+    /// where both are found, and where it isn't known it is not so.
+    pub same_house: bool,
 }
 /// Per million tokens, in micro-USD, when the catalog has no price.
 const UNPRICED: WorkModelPrice = WorkModelPrice {

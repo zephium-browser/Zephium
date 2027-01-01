@@ -180,6 +180,13 @@ struct Loaded {
     pictures: Option<PagePictures>,
 }
 
+fn alone(words: &str, kind: Kind) -> Request {
+    let mut tab = Request::new(words, crate::Mode::Everything);
+    tab.system_languages();
+    tab.parts = vec![kind];
+    tab
+}
+
 /// A continuation is only offered to the window displaying the original map.
 impl HiddenPage<'_> {
     async fn load(&self, request: &Request, continuation: bool) -> Result<Loaded> {
@@ -270,10 +277,18 @@ impl HiddenPage<'_> {
 
     /// Pictures of something by its name alone, with no search before them.
     pub async fn pictures(&self, name: &str) -> Result<Vec<crate::Piece>> {
-        let mut tab = Request::new(name, crate::Mode::Everything);
-        tab.system_languages();
-        tab.parts = vec![Kind::Image];
-        Ok(self.load(&tab, true).await?.pieces)
+        Ok(self.load(&alone(name, Kind::Image), true).await?.pieces)
+    }
+
+    /// The same for what can be watched.
+    pub async fn films(&self, about: &str) -> Result<Vec<crate::Piece>> {
+        let page = Self {
+            reader: self.reader,
+            engine: self.engine,
+        };
+        let found = page.search(alone(about, Kind::Video), Access::Ordinary, |_| {});
+        let sheet = crate::Sheet::new(&found.await?);
+        Ok(sheet.clips.iter().map(crate::Piece::of_clip).collect())
     }
 
     pub async fn media(&self, original: &Subject, kind: Kind) -> Result<Subject> {

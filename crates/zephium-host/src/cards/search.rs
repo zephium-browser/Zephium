@@ -20,6 +20,7 @@ use zephium_core::{
     search::{remote_query_allowed, SearchEngine},
     thing,
 };
+use zephium_product::workspace::blocks::{self, Sight};
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
     come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, Offers,
@@ -29,6 +30,26 @@ use zephium_search::{
 
 /// How long rows that are there wait for what belongs to them.
 const FILLING: Duration = Duration::from_millis(900);
+
+/// This one soon wants to see a person, and then it is the person's own next
+/// search there that has to prove itself.
+const DOUBTS: SearchEngine = SearchEngine::Google;
+
+/// Who is asked for an agent, one after the other: the person's own engine
+/// first, if it is not one that comes to doubt them for it.
+fn asked_by_agents(own: SearchEngine) -> Vec<SearchEngine> {
+    let free = [
+        SearchEngine::DuckDuckGo,
+        SearchEngine::Bing,
+        SearchEngine::Brave,
+    ];
+    let (first, last) = match own {
+        DOUBTS => (None, Some(own)),
+        _ => (Some(own), None),
+    };
+    let others = free.into_iter().filter(|engine| *engine != own);
+    first.into_iter().chain(others).chain(last).collect()
+}
 
 /// Result pages an agent has open at once. More wait their turn.
 const AGENT_READS: usize = 3;
@@ -725,9 +746,8 @@ impl Search {
     pub fn atlas(&self) -> Option<Arc<zephium_atlas::Atlas>> {
         self.atlas.clone()
     }
-    /// Where pictures of something are that only has a name, as the person's
-    /// own engine finds them.
-    pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<String>> {
+    /// Where pictures of something are that only has a name.
+    pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<Sight>> {
         const MOST: usize = 3;
         /// Smaller ones are not looked at large.
         const WIDE: u32 = 500;
@@ -736,19 +756,64 @@ impl Search {
         }
         let page = HiddenPage {
             reader: &ForAgent(self),
-            engine: self.engine_choice(),
+            engine: asked_by_agents(self.engine_choice())[0],
         };
         let found = self.looks.take(page.pictures(name)).await?;
         let is_of = |piece: &&zephium_search::Piece| {
             piece.wide.is_none_or(|wide| wide >= WIDE)
-                && zephium_product::workspace::blocks::about(&piece.title, name)
+                && blocks::about(&piece.title, name)
+                && !blocks::ranks(&piece.title)
         };
-        let shown = found.iter().filter(is_of).filter_map(|piece| {
-            let small = piece.picture.as_ref().map(|p| &p.url);
-            Some(piece.full.as_ref().or(small)?.to_string())
-        });
+        let shown = found.iter().filter(is_of);
+        let shown = shown.filter_map(|piece| sights(piece).into_iter().next());
         let shown: Vec<_> = shown.take(MOST).collect();
         (!shown.is_empty()).then_some(shown)
+    }
+    /// Films or pictures that show this, and the pages they are on.
+    pub(super) async fn to_look_at(&self, about: &str, films: bool) -> Option<Vec<blocks::Clip>> {
+        /// Smaller ones show nothing at the size they stand there.
+        const WIDE: u32 = 300;
+        if self.private || !self.can_map() {
+            return None;
+        }
+        let page = HiddenPage {
+            reader: &ForAgent(self),
+            engine: asked_by_agents(self.engine_choice())[0],
+        };
+        let found = match films {
+            true => self.looks.take(page.films(about)).await?,
+            false => self.looks.take(page.pictures(about)).await?,
+        };
+        let clip = |piece: zephium_search::Piece| {
+            let pictures = sights(&piece);
+            let size = piece.picture.and_then(|p| p.width.zip(p.height));
+            let shape = size.and_then(|(wide, high)| (wide * 100).checked_div(high));
+            let clip = piece.clip;
+            let by = clip
+                .iter()
+                .flat_map(|clip| [Some(&clip.by), clip.when.as_ref()]);
+            let by = by.flatten().filter(|by| !by.is_empty()).cloned().collect();
+            Some(blocks::Clip {
+                url: piece.url.filter(|_| !pictures.is_empty())?.into(),
+                title: piece.title,
+                site: piece.site,
+                by,
+                length: clip
+                    .and_then(|clip| clip.length.clone())
+                    .unwrap_or_default(),
+                pictures,
+                shape: shape.unwrap_or(0),
+            })
+        };
+        let mut seen = std::collections::HashSet::new();
+        let found = found
+            .into_iter()
+            .filter(|p| p.wide.is_none_or(|wide| wide >= WIDE));
+        let found = found
+            .filter_map(clip)
+            .filter(|c| seen.insert(c.url.clone()));
+        let found: Vec<_> = found.take(if films { 4 } else { 8 }).collect();
+        (!found.is_empty()).then_some(found)
     }
     /// Whose session its pages are read in.
     pub(super) fn partition(&self) -> Partition {
@@ -830,8 +895,8 @@ impl Search {
         Some(offers).filter(|offers| !offers.is_empty())
     }
 
-    /// What an agent asks for: the person's own engine, and where that shuts
-    /// it out, the next free results page.
+    /// What an agent asks for: one free results page after the other, until
+    /// one answers.
     pub(crate) async fn agent_results(
         &self,
         request: Request,
@@ -845,14 +910,7 @@ impl Search {
                 .await;
         }
         let own = self.engine_choice();
-        let next = [
-            SearchEngine::DuckDuckGo,
-            SearchEngine::Bing,
-            SearchEngine::Brave,
-        ];
-        let mut order: Vec<_> = std::iter::once(own)
-            .chain(next.into_iter().filter(|e| *e != own))
-            .collect();
+        let mut order = asked_by_agents(own);
         if let Ok(mut shut) = self.hidden.agents.shut.lock() {
             shut.retain(|(_, at)| at.elapsed() < SHUT_OUT);
             let open = |engine: &SearchEngine| !shut.iter().any(|(e, _)| e == engine);
@@ -866,9 +924,15 @@ impl Search {
         }
         let mut why = None;
         for engine in order {
-            let found = self
-                .results_of(&reader, engine, request.clone(), &mut update)
-                .await;
+            let asks = self.results_of(&reader, engine, request.clone(), &mut update);
+            let found = match engine {
+                // One after the other, and no more on a day it wanted a proof.
+                DOUBTS => {
+                    let found = self.looks.take(asks).await;
+                    found.ok_or(Error::Unavailable)
+                }
+                _ => asks.await,
+            };
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
                 let said = found.as_ref().map(|(s, _)| s.hits().len());
@@ -1426,7 +1490,12 @@ pub(super) async fn apart(
     kind: thing::Kind,
 ) -> Option<(Vec<zephium_search::Row>, Vec<zephium_search::form::By>)> {
     let sides = known.sides([&two[0], &two[1]], kind).await?;
-    let row = |(name, of)| zephium_search::Row { name, of };
+    let row = |side: zephium_known::Side| zephium_search::Row {
+        name: side.name,
+        of: side.of,
+        better: side.better,
+        rest: side.rest,
+    };
     let by = sides.from.into_iter();
     let by = by.filter_map(|from| Some((from.name, from.url.parse().ok()?)));
     Some((sides.rows.into_iter().map(row).collect(), by.collect()))
@@ -1464,6 +1533,27 @@ async fn public_routes() -> RouteSource {
     // Without a route yet, the first reads say so themselves.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
     routes
+}
+
+/// Where one of these can be looked at, the best first. What the page of
+/// results itself drew is gone with it, and the address of a film is none of
+/// its still. Where the engine keeps its copy for itself, the page the picture
+/// stands on is asked for it.
+fn sights(piece: &zephium_search::Piece) -> Vec<Sight> {
+    let page = piece.url.as_ref();
+    let film = page.filter(|_| piece.clip.is_some());
+    let still = film.and_then(zephium_search::still_of);
+    let small = piece.picture.as_ref().map(|p| &p.url);
+    let small = small.filter(|url| Some(*url) != page && !zephium_search::is_kept_for_itself(url));
+    let all = [piece.full.as_ref(), still.as_ref(), small];
+    let pictures = all.into_iter().flatten().map(ToString::to_string);
+    let mut out: Vec<_> = pictures.map(Sight::Picture).collect();
+    if out.is_empty() {
+        out.extend(page.map(|page| Sight::On {
+            page: page.to_string(),
+        }));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1748,6 +1838,13 @@ mod tests {
         let private = dispatch(page, request, Access::Private, configured, |_| panic!());
         assert!(matches!(private.await, Err(Error::Refused)));
     }
+}
+
+#[test]
+fn a_run_asks_the_one_that_doubts_people_last() {
+    use SearchEngine::{Bing, Brave, DuckDuckGo, Google};
+    assert_eq!(asked_by_agents(Google), [DuckDuckGo, Bing, Brave, Google]);
+    assert_eq!(asked_by_agents(Brave), [Brave, DuckDuckGo, Bing]);
 }
 
 #[cfg(test)]

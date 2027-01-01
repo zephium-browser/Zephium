@@ -452,3 +452,67 @@ pub(crate) fn series(description: &str) -> bool {
         "television series|tv series|web series|serial telewizyjny|serial animowany|miniserial|*fernsehserie|miniseries|sitcom|anime",
     )
 }
+
+/// What an encyclopedia says first, without how the name is spoken: that
+/// stands in signs few can read, and of a sound only the gap is left.
+pub(crate) fn unspoken(text: &str) -> String {
+    const SOUNDS: &[char] = &[
+        'ˈ', 'ˌ', 'ə', 'ɪ', 'ɛ', 'ʊ', 'ʃ', 'ʒ', 'ɐ', 'ɾ', 'ŋ', 'ɑ', 'ɔ', 'ː', 'ʁ', 'ɡ',
+    ];
+    let Some((open, close)) = text
+        .find('(')
+        .and_then(|open| Some((open, open + text[open..].find(')')?)))
+    else {
+        return text.to_owned();
+    };
+    let inside = &text[open + 1..close];
+    let mut said = String::with_capacity(inside.len());
+    let mut rest = inside;
+    while let Some((before, after)) = rest.split_once('[') {
+        let Some((_, after)) = after.split_once(']') else {
+            break;
+        };
+        said.push_str(before);
+        rest = after;
+    }
+    said.push_str(rest);
+    let is_told = |part: &&str| {
+        let part = part.trim();
+        !part.is_empty() && !part.ends_with(':') && !part.contains(SOUNDS)
+    };
+    // Dates have commas of their own.
+    let parts = || said.split(';').flat_map(|part| part.split(", "));
+    if inside == said && parts().all(|part| is_told(&part)) {
+        return text.to_owned();
+    }
+    let told: Vec<&str> = parts().filter(is_told).map(str::trim).collect();
+    let before = text[..open].trim_end();
+    let after = &text[close + 1..];
+    match told.is_empty() {
+        true => format!("{before}{after}"),
+        false => format!("{before} ({}){after}", told.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn how_a_name_is_spoken_is_left_out() {
+        assert_eq!(
+            unspoken("Espresso ( , Italian: [eˈsprɛsso]) is coffee (strong)."),
+            "Espresso is coffee (strong)."
+        );
+        assert_eq!(
+            unspoken("Lisbon ( LIZ-bən; Portuguese: Lisboa [liʒˈβoɐ]) is a city."),
+            "Lisbon (Portuguese: Lisboa) is a city."
+        );
+        for plain in [
+            "Albert Einstein (14 March 1879 – 18 April 1955) was",
+            "A plain one",
+        ] {
+            assert_eq!(unspoken(plain), plain);
+        }
+    }
+}

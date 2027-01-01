@@ -49,8 +49,11 @@ pub struct Head {
 
 /// From the head to the first block.
 const UNDER: f32 = 44.;
+/// How long a letter says that it was copied.
+const COPIED: Duration = Duration::from_secs(2);
 /// The least room for what is said over it.
 pub(in crate::shell) const CROWN: f32 = 760.;
+pub(in crate::shell) use lay::BESIDE;
 /// How much larger the block is that they came for.
 const GRAND: f32 = 1.25;
 
@@ -73,8 +76,14 @@ pub struct MadeView {
     came: HashMap<String, Instant>,
     /// Where one is in a case that is followed, and since when.
     steps: HashMap<String, (usize, Instant)>,
+    /// When the last word over it was there, if that was seen to come.
+    ended: Option<Instant>,
     /// The part of a drawing that is open.
     open: HashMap<String, usize>,
+    /// The column a table is ordered by, and whether from the most down.
+    sorted: HashMap<String, (usize, bool)>,
+    /// The letter that was copied a moment ago, until that is no more said.
+    copied: Option<(String, gpui::Task<()>)>,
     /// As it was last laid out. What waits for something has no place yet.
     laid: Vec<Option<Rect>>,
     /// Itself, for what is moved by hand.
@@ -123,7 +132,10 @@ impl MadeView {
             },
             came: HashMap::new(),
             steps: HashMap::new(),
+            ended: None,
             open: HashMap::new(),
+            sorted: HashMap::new(),
+            copied: None,
             laid: vec![],
             mover: Some(cx.entity().downgrade()),
         }
@@ -163,6 +175,9 @@ impl MadeView {
         }
         for one in &self.planned {
             self.came.entry(kept(one)).or_insert(now);
+        }
+        if self.works && !works && !self.made.is_empty() {
+            self.ended = Some(now);
         }
         (self.head, self.works) = (head, works);
         (self.made, self.got, self.sources) = (made, got, sources);
@@ -220,10 +235,14 @@ impl MadeView {
 
     /// How large a block is drawn beside the others.
     fn by(&self, made: &Made) -> f32 {
-        if self.grand(made) {
-            GRAND
-        } else {
-            1.
+        // What is moved by hand is read with what it moves.
+        let moves = matches!(made.what, What::Control(_)).then(|| {
+            let moved = |m: &Made| m.hangs_on(&made.id) && self.grand(m);
+            self.made.iter().any(moved)
+        });
+        match moves.unwrap_or_else(|| self.grand(made)) {
+            true => GRAND,
+            false => 1.,
         }
     }
 
@@ -234,6 +253,10 @@ impl MadeView {
         let control = |m: &Made| matches!(m.what, What::Control(_));
         for (at, made) in self.made.iter().enumerate() {
             if matches!(made.what, What::Map(_)) && !self.mapped(made) {
+                continue;
+            }
+            // It stands once something is there to see, and else not at all.
+            if !self.is_shown(made) {
                 continue;
             }
             let hangs = |m: &&Made| m.hangs_on(&made.id);
@@ -251,6 +274,23 @@ impl MadeView {
             }));
         }
         out
+    }
+
+    /// Whether there is anything to see in it: a film, a picture that comes,
+    /// a line.
+    fn is_shown(&self, made: &Made) -> bool {
+        if !matches!(made.what, What::Films(_) | What::Pictures(_)) {
+            return !matches!(made.what, What::Curve(_)) || self.board().course(made).is_some();
+        }
+        let clips = self.board().shown(made).unwrap_or_default();
+        let comes = |clip: &blocks::Clip| {
+            let all: Vec<_> = clip.pictures.iter().map(From::of).collect();
+            self.may_show(&all)
+        };
+        match made.what {
+            What::Films(_) => !clips.is_empty(),
+            _ => clips.iter().any(comes),
+        }
     }
 
     fn places(&self, cx: &App) -> Vec<Option<Rect>> {
@@ -283,11 +323,15 @@ impl MadeView {
                 begins: !planned.of.is_empty(),
             }
         });
+        let over = match self.works {
+            true => Crown::height(),
+            false => self.crown(Scale(1.)).own(cx),
+        };
         let wishes: Vec<_> = wishes.into_iter().chain(planned).collect();
         let kept = self.made.len()..self.made.len() + self.planned.len();
         let mut out = vec![None; kept.end];
         for (at, place) in order.into_iter().chain(kept).zip(lay::lay(&wishes)) {
-            let origin = Point::new(place.origin.x, place.origin.y + Crown::height() + UNDER);
+            let origin = Point::new(place.origin.x, place.origin.y + over + UNDER);
             out[at] = Some(Rect { origin, ..place });
         }
         out
@@ -414,6 +458,20 @@ impl MadeView {
             }
             return;
         }
+        if let What::Letter(letter) = &self.made[at].what {
+            let words = gpui::ClipboardItem::new_string(letter.body.clone());
+            cx.write_to_clipboard(words);
+            let said = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(COPIED).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.copied = None;
+                    cx.notify();
+                });
+            });
+            self.copied = Some((block.to_owned(), said));
+            cx.notify();
+            return;
+        }
         match deed {
             Deed::Swap { part, by } => {
                 let Some(item) = self.made[at].items().get(part) else {
@@ -428,6 +486,16 @@ impl MadeView {
             Deed::Back => {}
             Deed::Step(n) => match &self.made[at].what {
                 What::FindOut(_) => self.turn(block, Turn::Back(n), cx),
+                What::Table(table) => {
+                    // What costs or takes the least is looked for first, and
+                    // of anything else that is counted the most.
+                    let down = match self.sorted.get(block) {
+                        Some((by, down)) if *by == n => !down,
+                        _ => draw::is_of_figures(table, n) && !draw::is_spent(table, n),
+                    };
+                    self.sorted.insert(block.to_owned(), (n, down));
+                    cx.notify();
+                }
                 _ => {
                     self.open.remove(block);
                     self.steps.insert(block.to_owned(), (n, Instant::now()));
@@ -451,15 +519,48 @@ impl MadeView {
         }
     }
 
+    fn address_of(&self, page: Option<u16>) -> Option<String> {
+        let source = self.sources.get(usize::from(page?).checked_sub(1)?)?;
+        Some(source.url.as_ref()?.to_string())
+    }
+
+    /// The rows of a table as they are wanted. Those that say nothing in that
+    /// column stand last, whichever way round.
+    fn ordered(&self, table: &blocks::Table, by: Option<(usize, bool)>) -> Vec<usize> {
+        let mut all: Vec<usize> = (0..table.rows.len()).collect();
+        let Some((column, down)) = by else {
+            return all;
+        };
+        let said = |at: usize| match column.checked_sub(1) {
+            None => table.rows[at].name.clone(),
+            Some(cell) => {
+                let cell = table.rows[at].cells.get(cell);
+                let cell = cell.map(|cell| self.board().value(cell, None, None));
+                cell.and_then(|cell| cell.text().map(str::to_owned))
+                    .unwrap_or_default()
+            }
+        };
+        let keys: Vec<_> = all.iter().map(|at| said(*at)).collect();
+        all.sort_by(|a, b| {
+            let (a, b) = (&keys[*a], &keys[*b]);
+            let order = blocks::in_order(a, b);
+            let order = if down { order.reverse() } else { order };
+            a.is_empty().cmp(&b.is_empty()).then(order)
+        });
+        all
+    }
+
     /// Where one reads more of the thing at `n` of a block.
     fn address(&self, at: usize, n: usize) -> Option<String> {
         let made = self.made.get(at)?;
-        let page = |page: Option<u16>| {
-            let source = self.sources.get(usize::from(page?).checked_sub(1)?)?;
-            Some(source.url.as_ref()?.to_string())
-        };
+        let page = |page: Option<u16>| self.address_of(page);
         match &made.what {
             What::Journey(journey) => page(journey.ways.get(n)?.page),
+            What::Table(table) => page(table.rows.get(n)?.page),
+            What::Due(due) => page(due.then.get(n.checked_sub(usize::from(!due.open))?)?.page),
+            What::Films(_) | What::Pictures(_) => {
+                Some(self.board().shown(made)?.get(n)?.url.clone())
+            }
             What::Days(days) => {
                 let stop = days.days.iter().flat_map(|d| &d.stops).nth(n)?;
                 page(stop.page)
@@ -489,13 +590,19 @@ impl MadeView {
         ends
     }
 
-    /// How far to the right each of them reaches, whatever stands over it or
-    /// under it, and how large it is drawn. What they say stands over all.
-    pub(in crate::shell) fn parts(&self) -> Vec<(f32, f32)> {
-        let by = |i: usize| self.made.get(i).map_or(1., |made| self.by(made));
-        let parts = self.laid.iter().enumerate();
-        let parts = parts.filter_map(|(i, r)| Some((r.as_ref()?.end().x, by(i))));
-        std::iter::once((CROWN, 1.)).chain(parts).collect()
+    /// Where each of them ends, whatever stands over it or under it, and how
+    /// large its words are beside the smallest there are. What they say stands
+    /// over all, and what is moved by hand comes after what it moves.
+    pub(in crate::shell) fn parts(&self) -> Vec<(Point, f32)> {
+        let part = |(made, r): (&Made, &Option<Rect>)| Some((r.as_ref()?.end(), self.by(made)));
+        let all = || self.made.iter().zip(&self.laid);
+        let moved = |(made, _): &(&Made, &Option<Rect>)| !matches!(made.what, What::Control(_));
+        let parts = all().filter(moved).filter_map(part);
+        let parts = parts.chain(all().filter(|of| !moved(of)).filter_map(part));
+        let says = f32::from(text::lead().size) / f32::from(text::small().size);
+        std::iter::once((Point::new(CROWN, 0.), says))
+            .chain(parts)
+            .collect()
     }
 
     /// Something in it is on its way, so it has to be drawn again.
@@ -503,6 +610,7 @@ impl MadeView {
         self.looks.arriving()
             || self.grounds.arriving()
             || self.came.values().any(|at| at.elapsed() < motion::open())
+            || self.ended.is_some_and(|at| at.elapsed() < motion::open())
             || self.steps.values().any(|(_, at)| at.elapsed() < follows())
     }
 }
@@ -550,10 +658,17 @@ impl Render for MadeView {
         if self.moves() && !look.reduce_motion {
             window.request_animation_frame();
         }
-        let lines = self.lines(s, look.link, cx);
+        let crown = self.crown(s);
+        // What was kept for words that never came closes once.
+        let closes = self.ended.map_or(0., |at| {
+            let part = rises(at.elapsed(), look.reduce_motion);
+            (Crown::height() - crown.own(cx)) * (1. - part)
+        });
+        let lines = cables(self.lines(s, look.link, cx), s);
+        let under = div().absolute().size_full().top(s.at(closes));
         let mut kids: Vec<AnyElement> = vec![
-            cables(lines, s).into_any_element(),
-            self.crown(s).into_any_element(),
+            under.child(lines).into_any_element(),
+            crown.into_any_element(),
         ];
         for at in 0..self.made.len() {
             let Some(place) = self.laid[at] else {
@@ -574,7 +689,7 @@ impl Render for MadeView {
                     .id(("made", at))
                     .absolute()
                     .left(s.at(place.origin.x))
-                    .top(s.at(place.origin.y + rise))
+                    .top(s.at(place.origin.y + closes + rise))
                     .opacity(part)
                     .child(drawn)
                     .into_any_element(),
@@ -592,7 +707,7 @@ impl Render for MadeView {
                 div()
                     .absolute()
                     .left(s.at(place.origin.x))
-                    .top(s.at(place.origin.y))
+                    .top(s.at(place.origin.y + closes))
                     .opacity(there)
                     .child(part)
                     .into_any_element(),

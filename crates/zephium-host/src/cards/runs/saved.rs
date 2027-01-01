@@ -19,6 +19,7 @@ pub(super) fn file(kept: &Path, kind: &str, of: &str) -> PathBuf {
 pub(super) fn told(found: &Found) -> Value {
     let passages = found.passages.iter().map(|p| json!([p.heading, p.text]));
     json!({"title": found.title, "dated": found.dated, "picture": found.picture,
+        "shown": found.shown,
         "passages": passages.collect::<Vec<_>>()})
 }
 

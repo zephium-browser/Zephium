@@ -22,16 +22,17 @@ impl Box {
 #[derive(Clone, Debug, Default)]
 pub struct Line {
     pub points: Vec<At>,
-    /// The middle of what is said on it.
+    /// The middle of what is said on it, and how wide that may be.
     pub says: At,
+    pub room: f32,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Laid {
     pub parts: Vec<Box>,
     pub lines: Vec<Line>,
-    /// Around what belongs together, by the groups.
-    pub groups: Vec<Option<Box>>,
+    /// Around what belongs together, each with the group it is of.
+    pub groups: Vec<(usize, Box)>,
     pub wide: f32,
     pub high: f32,
 }
@@ -43,12 +44,13 @@ pub struct Given<'a> {
     pub ways: &'a [(usize, usize, f32)],
     /// The group each part is in.
     pub group: &'a [Option<usize>],
-    pub groups: usize,
     pub wide: f32,
 }
 
 const PART: (f32, f32) = (132., 184.);
 const WAY: (f32, f32) = (52., 168.);
+/// As much of a line is seen on either side of what is said on it.
+const CLEAR: f32 = 12.;
 /// Between two parts over each other.
 const NEAR: f32 = 22.;
 /// One line of several beside each other, and the room around them.
@@ -114,35 +116,53 @@ pub fn lay(given: &Given) -> Laid {
         return Laid::default();
     }
     let back = backs(count, &ways);
-    let rank = ranks(count, &ways, &back);
-    let steps = rank.iter().max().map_or(1, |r| r + 1);
+    let mut rank = ranks(count, &ways, &back);
+    // What is longer than the width goes on in a row below, from the left.
+    let fits = (given.wide - 2. * IN + WAY.0) / (PART.0 + WAY.0);
+    let fits = (fits.floor() as usize).max(2);
+    let all = rank.iter().max().map_or(1, |r| r + 1);
+    // Rows alike in length: seven are four and three, and not six and one.
+    let long = all.div_ceil(all.div_ceil(fits));
+    let row: Vec<usize> = rank.iter().map(|r| r / long).collect();
+    rank.iter_mut().for_each(|r| *r %= long);
+    let steps = all.min(long);
 
-    // A lane for each group and one for those in none, in the order they come.
-    let mut lanes: Vec<Option<usize>> = vec![];
-    for g in given.group {
-        if !lanes.contains(g) {
-            lanes.push(*g);
+    // In each row a lane for each group and one for those in none, in the
+    // order they come.
+    let mut lanes: Vec<(usize, Option<usize>)> = vec![];
+    let of: Vec<_> = row
+        .iter()
+        .copied()
+        .zip(given.group.iter().copied())
+        .collect();
+    for lane in &of {
+        if !lanes.contains(lane) {
+            lanes.push(*lane);
         }
     }
-    let lane: Vec<usize> = given
-        .group
-        .iter()
-        .map(|g| lanes.iter().position(|l| l == g).unwrap_or(0))
-        .collect();
+    lanes.sort_by_key(|(row, _)| *row);
+    let lane = of.iter().map(|l| lanes.iter().position(|is| is == l));
+    let lane: Vec<usize> = lane.map(Option::unwrap_or_default).collect();
 
     // How wide a part and the way between two steps are.
     let mut said = vec![0f32; steps.max(2) - 1];
     for (i, (a, b, wide)) in ways.iter().enumerate() {
-        if !back[i] && rank[*b] == rank[*a] + 1 {
-            said[rank[*a]] = said[rank[*a]].max(*wide + 30.);
+        // What is too long for any way is not said on it.
+        let wide = Some(*wide + 30.).filter(|wide| *wide <= WAY.1);
+        if !back[i] && row[*a] == row[*b] && rank[*b] == rank[*a] + 1 {
+            said[rank[*a]] = said[rank[*a]].max(wide.unwrap_or_default());
         }
     }
-    let gaps: Vec<f32> = said
-        .iter()
-        .take(steps - 1)
-        .map(|s| s.clamp(WAY.0, WAY.1))
-        .collect();
     let inner = given.wide - 2. * IN;
+    let gaps = said.iter().take(steps - 1).map(|s| s.clamp(WAY.0, WAY.1));
+    let gaps: Vec<f32> = gaps.collect();
+    // The parts come first where there is not room for all that is said.
+    let least = WAY.0 * gaps.len() as f32;
+    let more = gaps.iter().sum::<f32>() - least;
+    let most = (inner - PART.0 * steps as f32 - least).max(0.);
+    let part_of = if more > most { most / more } else { 1. };
+    let gap = |gap: &f32| WAY.0 + (gap - WAY.0) * part_of;
+    let gaps: Vec<f32> = gaps.iter().map(gap).collect();
     let part = ((inner - gaps.iter().sum::<f32>()) / steps as f32)
         .clamp(PART.0, PART.1)
         .floor();
@@ -181,7 +201,10 @@ pub fn lay(given: &Given) -> Laid {
 
     // Lines that do not go straight to the next step run in a channel: over
     // the first lane, between two, or under the last.
-    let is_near = |i: usize| !back[i] && rank[ways[i].1] == rank[ways[i].0] + 1;
+    let is_near = |i: usize| {
+        let (a, b) = (ways[i].0, ways[i].1);
+        !back[i] && row[a] == row[b] && rank[b] == rank[a] + 1
+    };
     let mut tracks: Vec<Vec<(usize, usize)>> = vec![vec![]; lanes.len() + 1];
     let mut runs: Vec<Option<(usize, usize)>> = vec![None; ways.len()];
     let mut far: Vec<usize> = (0..ways.len()).filter(|i| !is_near(*i)).collect();
@@ -251,13 +274,13 @@ pub fn lay(given: &Given) -> Laid {
     }
 
     let mut parts = vec![Box::default(); count];
-    let mut groups: Vec<Option<Box>> = vec![None; given.groups];
+    let mut groups: Vec<(usize, Box)> = vec![];
     let mut tops = vec![0.; lanes.len() + 1];
     let mut y = 0.;
     for (l, row) in cells.iter().enumerate() {
         tops[l] = y;
         y += channel(l);
-        let is_group = lanes[l].is_some();
+        let is_group = lanes[l].1.is_some();
         let (above, below) = if is_group { (NAME, IN) } else { (0., 0.) };
         let stack = |cell: &Vec<usize>| {
             let high: f32 = cell.iter().map(|i| given.high[*i]).sum();
@@ -277,7 +300,7 @@ pub fn lay(given: &Given) -> Laid {
                 at += h + NEAR;
             }
         }
-        if let Some(g) = lanes[l].filter(|g| *g < groups.len()) {
+        if let Some(g) = lanes[l].1 {
             let of: Vec<_> = row
                 .iter()
                 .enumerate()
@@ -285,12 +308,13 @@ pub fn lay(given: &Given) -> Laid {
                 .map(|(s, _)| s)
                 .collect();
             if let (Some(first), Some(last)) = (of.first(), of.last()) {
-                groups[g] = Some(Box {
+                let around = Box {
                     x: x[*first] - IN,
                     y,
                     w: x[*last] + part - x[*first] + 2. * IN,
                     h: above + high + below,
-                });
+                };
+                groups.push((g, around));
             }
         }
         y += above + high + below;
@@ -357,11 +381,13 @@ pub fn lay(given: &Given) -> Laid {
                 Line {
                     points,
                     says: ((out + home) / 2., y),
+                    room: (out - home).abs() - 2. * CLEAR,
                 }
             }
             None if (from.1 - to.1).abs() < 1. => Line {
                 points: vec![from, to],
                 says: ((from.0 + to.0) / 2., from.1),
+                room: to.0 - from.0 - 2. * CLEAR,
             },
             None => {
                 // Each turns at a place of its own, near where it leaves.
@@ -376,6 +402,7 @@ pub fn lay(given: &Given) -> Laid {
                 Line {
                     points: vec![from, (turn, from.1), (turn, to.1), to],
                     says: (says, to.1),
+                    room: room - CLEAR,
                 }
             }
         }
@@ -419,7 +446,6 @@ mod tests {
             high: &high,
             ways: &ways,
             group: &group,
-            groups: 1,
             wide: 1100.,
         });
         assert!(laid.wide <= 1100.);
@@ -432,7 +458,7 @@ mod tests {
                 );
             }
         }
-        let group = laid.groups[0].clone().unwrap();
+        let group = laid.groups[0].1.clone();
         for n in [0, 2, 4, 5] {
             let p = &laid.parts[n];
             let apart = p.y + p.h <= group.y
@@ -459,9 +485,29 @@ mod tests {
             high: &[48.; 5],
             ways: &ways,
             group: &[None; 5],
-            groups: 0,
             wide: 900.,
         });
+        for (i, line) in laid.lines.iter().enumerate() {
+            for (n, part) in laid.parts.iter().enumerate() {
+                let own = ways[i].0 == n || ways[i].1 == n;
+                assert!(own || !crosses(line, part), "{i} through {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_way_goes_on_below_and_stays_within_its_width() {
+        let ways: Vec<_> = (0..6).map(|n| (n, n + 1, 240.)).collect();
+        let laid = lay(&Given {
+            high: &[64.; 7],
+            ways: &ways,
+            group: &[None, None, Some(0), Some(0), Some(0), None, None],
+            wide: 1040.,
+        });
+        assert!(laid.wide <= 1040., "{}", laid.wide);
+        assert!(laid.parts[4].y > laid.parts[3].y && laid.parts[4].x < laid.parts[3].x);
+        // The group goes on there too, so it stands in both rows.
+        assert_eq!(laid.groups.len(), 2);
         for (i, line) in laid.lines.iter().enumerate() {
             for (n, part) in laid.parts.iter().enumerate() {
                 let own = ways[i].0 == n || ways[i].1 == n;
@@ -476,7 +522,6 @@ mod tests {
             high: &[],
             ways: &[],
             group: &[],
-            groups: 0,
             wide: 500.,
         });
         assert_eq!(none.high, 0.);
@@ -485,7 +530,6 @@ mod tests {
             high: &[40., 40.],
             ways: &round,
             group: &[None, None],
-            groups: 0,
             wide: 300.,
         });
         assert_eq!(laid.parts.len(), 2);

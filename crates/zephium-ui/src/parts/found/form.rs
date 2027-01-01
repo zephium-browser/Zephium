@@ -241,6 +241,55 @@ impl Press {
     }
 }
 
+/// What opens the rest of a table, in the middle under its rows.
+#[derive(Clone, IntoElement)]
+pub struct Fold {
+    pub words: SharedString,
+    pub open: bool,
+    pub shelf: Shelf,
+    pub wide: f32,
+    pub scale: Scale,
+}
+
+impl Fold {
+    pub const HEIGHT: f32 = 44.;
+}
+
+impl RenderOnce for Fold {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let s = self.scale;
+        let ink = match self.shelf.over || self.shelf.focused {
+            true => look.ink.primary,
+            false => look.ink.tertiary,
+        };
+        let sign = if self.open { Sign::Up } else { Sign::Down };
+        let words = div().step(s.step(text::body())).text_color(ink);
+        // The line goes as far as those of the table over it.
+        let line = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(s.at(4.))
+            .border_t(crate::tokens::line::edge())
+            .border_color(look.guide)
+            .child(words.child(self.words))
+            .child(Glyph::new(sign).size(s.at(16.)).color(ink));
+        // Its words alone answer to being pointed at.
+        let shelf = Shelf {
+            over: false,
+            open: false,
+            ..self.shelf
+        };
+        ground(shelf, &look, s)
+            .w(s.at(self.wide))
+            .h(s.at(Self::HEIGHT))
+            .px(s.at(PAD))
+            .child(line)
+    }
+}
+
 impl RenderOnce for Press {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = cx.look();
@@ -657,9 +706,9 @@ impl Line {
     const SEEN: (f32, f32) = (76., 50.);
     /// The least of one that shows a picture.
     const PICTURED: f32 = Self::SEEN.1 + 2. * Self::ROOM;
-    /// How much of a line whose it is may take from the title.
-    const BESIDE: f32 = 0.36;
-    const BETWEEN: f32 = 16.;
+    /// How much of a line whose it is may take from what is said there.
+    const WHOSE: f32 = 0.5;
+    const BETWEEN: f32 = 10.;
 
     fn room(&self, cx: &App) -> f32 {
         let end = match self.end.is_empty() {
@@ -677,27 +726,24 @@ impl Line {
         self.wide - mark - end - seen
     }
 
-    /// Whose it is, where that stands beside the title, and what this leaves.
-    fn beside(&self, room: f32, cx: &App) -> (SharedString, f32) {
-        if self.said.is_empty() || self.story {
-            return (SharedString::default(), room);
+    /// Whose it is, where what is said there goes on beside it, and the room
+    /// that leaves for it.
+    fn whose(&self, room: f32, cx: &App) -> Option<(SharedString, f32)> {
+        if self.said.is_empty() || self.by.is_empty() || self.story || self.says > 1 {
+            return None;
         }
         let by: Vec<&str> = self.by.iter().map(AsRef::as_ref).collect();
-        let by = fit_line(&by, text::small(), room * Self::BESIDE, cx);
-        let wide = match by.is_empty() {
-            true => 0.,
-            false => width(&by, text::small(), cx) + Self::BETWEEN,
-        };
-        (by, room - wide)
+        let by = fit_line(&by, text::small(), room * Self::WHOSE, cx);
+        let left = room - width(&by, text::small(), cx) - Self::BETWEEN;
+        Some((by, left))
     }
 
     pub fn height(&self, cx: &App) -> f32 {
         let room = self.room(cx);
-        let (beside, left) = self.beside(room, cx);
-        let title = fit(&self.title, text::label(), left, self.most, cx);
-        let title = lines(&title, text::label(), left, self.most, cx);
-        let by = usize::from(!self.by.is_empty() && beside.is_empty());
-        let said = match self.said.is_empty() {
+        let title = fit(&self.title, text::label(), room, self.most, cx);
+        let title = lines(&title, text::label(), room, self.most, cx);
+        let by = usize::from(!self.by.is_empty());
+        let said = match self.said.is_empty() || self.whose(room, cx).is_some() {
             true => 0,
             false => {
                 let said = fit(&self.said, text::small(), room, self.says, cx);
@@ -717,15 +763,16 @@ impl RenderOnce for Line {
         let look = cx.look();
         let s = self.scale;
         let room = self.room(cx);
-        let (beside, left) = self.beside(room, cx);
-        let title = fit(&self.title, text::label(), left, self.most, cx);
+        let title = fit(&self.title, text::label(), room, self.most, cx);
+        let whose = self.whose(room, cx);
+        let left = whose.as_ref().map_or(room, |(_, left)| *left);
         let said = match self.said.is_empty() {
             true => SharedString::default(),
-            false => fit(&self.said, text::small(), room, self.says, cx),
+            false => fit(&self.said, text::small(), left, self.says, cx),
         };
-        let by: Vec<&str> = match beside.is_empty() {
-            true => self.by.iter().map(AsRef::as_ref).collect(),
-            false => Vec::new(),
+        let by: Vec<&str> = match &whose {
+            None => self.by.iter().map(AsRef::as_ref).collect(),
+            Some(_) => Vec::new(),
         };
         let own = self.icon.clone().filter(|_| self.story);
         let own = own.map(|icon| site_mark(Some(icon), Seen::MARK, &look, s));
@@ -757,20 +804,18 @@ impl RenderOnce for Line {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(match beside.is_empty() {
-                        true => say(title, text::label(), self.most, look.ink.primary, s),
-                        false => div()
-                            .flex()
-                            .items_baseline()
-                            .justify_between()
-                            .child(
-                                say(title, text::label(), self.most, look.ink.primary, s)
-                                    .max_w(s.at(left)),
-                            )
-                            .child(say(beside, text::small(), 1, look.ink.tertiary, s).flex_none()),
-                    })
-                    .when(!said.is_empty(), |el| {
-                        el.child(say(said, text::small(), self.says, look.ink.secondary, s))
+                    .child(say(title, text::label(), self.most, look.ink.primary, s))
+                    .map(|el| {
+                        let Some((by, _)) = whose else {
+                            return el.when(!said.is_empty(), |el| {
+                                let ink = look.ink.secondary;
+                                el.child(say(said, text::small(), self.says, ink, s))
+                            });
+                        };
+                        let by = say(by, text::small(), 1, look.ink.secondary, s).flex_none();
+                        let said = say(said, text::small(), 1, look.ink.tertiary, s);
+                        let line = div().flex().items_baseline().gap(s.at(Self::BETWEEN));
+                        el.child(line.child(by).child(said.flex_1().min_w_0()))
                     })
                     .when(!by.is_empty(), |el| {
                         let by = say(by, text::small(), 1, look.ink.tertiary, s);

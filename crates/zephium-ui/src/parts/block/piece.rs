@@ -12,6 +12,8 @@ pub struct Piece {
     /// What it is here for: "Graphics card".
     pub role: SharedString,
     pub name: Val,
+    /// The number of its model.
+    pub code: SharedString,
     /// Why this one, in a line or two.
     pub why: SharedString,
     pub price: Val,
@@ -63,6 +65,7 @@ impl Piece {
         } else {
             34.
         };
+        let name = name + code_high(&self.code);
         EDGE + self.seen() + 12. + role + name + why + foot + 12.
     }
 
@@ -87,7 +90,8 @@ impl Piece {
                 .child(Glyph::new(sign).size(s.at(14.)).color(look.ink.secondary));
             let deed = Deed::Swap { part: self.id, by };
             let id = ("swap", self.id * 2 + usize::from(by > 0));
-            pressed(id, el, deed, &self.does)
+            let name = if by > 0 { "Next one" } else { "The one before" };
+            pressed(id, name, el, deed, &self.does, look)
         };
         let told = say(
             format!("{} of {of}", at + 1),
@@ -189,6 +193,7 @@ impl RenderOnce for Piece {
                         el.child(role.mb(s.at(2.)))
                     })
                     .child(name)
+                    .children(code(&self.code, &look, s))
                     .when(!why.is_empty(), |el| {
                         let why = say(why, text::small(), WHY, look.ink.secondary, s);
                         el.child(why.mt(s.at(4.)))
@@ -200,6 +205,7 @@ impl RenderOnce for Piece {
             .h(s.at(self.high))
             .flex_none()
             .child(tile);
-        pressed(("piece", self.id), tile, Deed::Open(self.id), &self.does)
+        let (id, deed) = (("piece", self.id), Deed::Open(self.id));
+        pressed(id, self.name.said(), tile, deed, &self.does, &look)
     }
 }

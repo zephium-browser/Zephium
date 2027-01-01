@@ -4,6 +4,7 @@
 //! follows from them come from the app, so each of them is as good as the
 //! last one, whoever put it up: our agent, one from outside, a person.
 
+mod aloud;
 mod asked;
 #[cfg(test)]
 mod tests;
@@ -14,12 +15,14 @@ mod words;
 mod work;
 mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
-pub use value::{figure, key, priced, Number, Value, THEIRS};
-pub use want::{about, Got, Want};
+pub(in crate::workspace) use value::says_nothing;
+pub use value::{figure, in_order, key, lasts, priced, Number, Value, THEIRS};
+pub use want::{about, called, is_sign, ranks, same_model, Clip, Got, Sight, Want};
 pub(crate) use words::written;
-pub use work::{Amount, Board, Cell, Held, Kit, Line, Place, Row};
-pub(in crate::workspace) use worth::month_meant;
+pub use work::{distance, Amount, Board, Cell, Courses, Held, Kit, Line, Place, Row};
+pub(in crate::workspace) use worth::short;
 pub use worth::{begin, Planned};
+pub(in crate::workspace) use worth::{month_meant, spelled, Calls};
 
 use super::answer::{Citation, Op};
 use super::formula::{self, ONE};
@@ -42,6 +45,21 @@ pub struct Made {
     pub what: What,
 }
 
+impl Made {
+    /// The map the app puts beside a part with places in it.
+    pub(in crate::workspace) fn map_of(id: &str) -> Self {
+        Self {
+            id: "map_of_the_days".into(),
+            title: String::new(),
+            of: id.to_owned(),
+            what: What::Map(Map {
+                shows: vec![id.to_owned()],
+                items: vec![],
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "block", rename_all = "snake_case")]
 pub enum What {
@@ -60,6 +78,11 @@ pub enum What {
     FindOut(FindOut),
     Steps(Steps),
     Letter(Letter),
+    Films(Show),
+    Pictures(Show),
+    Curve(Curve),
+    Table(Table),
+    Due(Due),
 }
 
 impl What {
@@ -81,6 +104,11 @@ impl What {
             Self::FindOut(_) => "find_out",
             Self::Steps(_) => "steps",
             Self::Letter(_) => "letter",
+            Self::Films(_) => "films",
+            Self::Pictures(_) => "pictures",
+            Self::Curve(_) => "curve",
+            Self::Table(_) => "table",
+            Self::Due(_) => "due",
         }
     }
 }
@@ -188,6 +216,13 @@ pub struct Set {
     pub checks: Vec<Check>,
 }
 
+/// Something one has to see. The app finds what shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Show {
+    pub about: String,
+}
+
 /// Something that has to hold for the whole.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -227,6 +262,31 @@ pub struct Then {
     pub to: String,
 }
 
+impl Then {
+    /// The month it is in, where it is one.
+    fn month(&self) -> Option<&'static str> {
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let of = |day: &str| -> Option<usize> { day.get(5..7)?.parse().ok() };
+        let from = of(&self.from)?;
+        let same = self.to.is_empty() || of(&self.to) == Some(from);
+        let month = from.checked_sub(1).filter(|_| same)?;
+        MONTHS.get(month).copied()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Compare {
@@ -241,6 +301,9 @@ pub struct Compare {
     pub per: String,
     #[serde(flatten)]
     pub then: Then,
+    /// Where they have to get to from each of them, as they call it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reach: String,
     /// They stand on the canvas from before, so nobody has to see them again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub known: bool,
@@ -260,8 +323,21 @@ pub struct Choose {
     pub per: String,
     #[serde(flatten)]
     pub then: Then,
+    /// Where they have to get to from each of them, as they call it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reach: String,
     #[serde(skip_serializing_if = "is_first")]
     pub taken: usize,
+}
+
+impl Compare {
+    /// Which one to take is worked out from what they set.
+    pub(in crate::workspace) fn follows(&self) -> bool {
+        let take = self.take.trim();
+        ["most ", "least "]
+            .iter()
+            .any(|order| take.starts_with(order))
+    }
 }
 
 impl Choose {
@@ -307,6 +383,7 @@ impl Choose {
             by,
             per: self.per,
             then: self.then,
+            reach: self.reach,
             ..Compare::default()
         }
     }
@@ -342,6 +419,55 @@ pub struct Chart {
     pub line_says: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub better: Option<Better>,
+}
+
+/// How amounts go from step to step. Each step is worked out from the one
+/// before, or a page gives them all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Curve {
+    pub lines: Vec<Course>,
+    /// How many steps there are after the first.
+    pub upto: u16,
+    /// What one of them is called: "Month".
+    pub step: String,
+    /// What each is called, where they are no numbers: "2020".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Course {
+    pub name: String,
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub start: Value,
+    /// What it is a step later, with `was` for what it was and `at` for the
+    /// number of the step.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub each: Value,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+/// Many of a kind with the same few things said of each, to find one in or
+/// to put in another order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Table {
+    pub columns: Vec<String>,
+    pub rows: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub name: String,
+    pub cells: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
 }
 
 /// Something a person can move. All of its numbers are in millionths.
@@ -447,6 +573,9 @@ pub struct Stop {
     pub page: Option<Citation>,
     #[serde(skip_serializing_if = "Value::is_empty")]
     pub price: Value,
+    /// When one gets in on that day.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub open: Value,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub near: String,
     /// It is a place or a thing of its own that can be shown.
@@ -562,6 +691,75 @@ pub struct FindOut {
     pub said: Vec<usize>,
 }
 
+/// When something is due, and what follows if nothing comes: days that all
+/// count from one. That one they set themselves where they never said it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Due {
+    /// What happens on the day they count from: "You moved out".
+    pub says: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub on: String,
+    /// Nobody said that day, so it can be set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// It is still to come.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ahead: bool,
+    pub then: Vec<Falls>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Falls {
+    pub months: u16,
+    pub days: u16,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+const FIRST_DAY: jiff::civil::Date = jiff::civil::date(1970, 1, 1);
+
+impl Due {
+    /// How far the day can be set, behind today and ahead of it.
+    pub fn range(&self, today: jiff::civil::Date) -> [i64; 2] {
+        let now = Self::number(today);
+        match self.ahead {
+            true => [now - 31, now + 184],
+            false => [now - 184, now + 31],
+        }
+    }
+
+    /// A day as the number it is set by.
+    pub fn number(day: jiff::civil::Date) -> i64 {
+        let since = FIRST_DAY.until(day).unwrap_or_default();
+        since.get_days().into()
+    }
+
+    pub fn first(&self) -> Option<jiff::civil::Date> {
+        self.on.parse().ok()
+    }
+
+    fn set(&mut self, to: i64) -> Option<()> {
+        let to = i32::try_from(to).ok().filter(|_| self.open)?;
+        let day = FIRST_DAY.checked_add(jiff::Span::new().try_days(to).ok()?);
+        self.on = day.ok()?.to_string();
+        Some(())
+    }
+
+    /// The day something falls on.
+    pub fn day(&self, falls: &Falls) -> Option<jiff::civil::Date> {
+        let after = jiff::Span::new().try_months(falls.months).ok()?;
+        let month = self.first()?.checked_add(after).ok()?;
+        month
+            .checked_add(jiff::Span::new().try_days(falls.days).ok()?)
+            .ok()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Letter {
@@ -603,7 +801,7 @@ pub struct Steps {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Turn {
-    /// In millionths.
+    /// In millionths, or a day by its number.
     Set(i64),
     Swap {
         item: usize,
@@ -637,7 +835,7 @@ impl Item {
         std::iter::once(self).chain(&self.others)
     }
 
-    fn all_mut(&mut self, each: &mut dyn FnMut(&mut Self)) {
+    pub(in crate::workspace) fn all_mut(&mut self, each: &mut dyn FnMut(&mut Self)) {
         each(self);
         self.others.iter_mut().for_each(each);
     }
@@ -669,6 +867,26 @@ impl Stop {
 }
 
 impl Made {
+    /// The place they have to get to from each of these. One with a figure in
+    /// it is an address, and that is told to nobody.
+    pub fn reach(&self) -> Option<Item> {
+        let (What::Choose(Choose { reach, items, .. })
+        | What::Compare(Compare { reach, items, .. })) = &self.what
+        else {
+            return None;
+        };
+        let is_place = !reach.is_empty() && !reach.bytes().any(|b| b.is_ascii_digit());
+        is_place.then(|| Item {
+            name: reach.clone(),
+            kind: Some(Kind::Place),
+            near: items
+                .first()
+                .map(|item| item.near.clone())
+                .unwrap_or_default(),
+            ..Item::default()
+        })
+    }
+
     pub fn items(&self) -> &[Item] {
         match &self.what {
             What::Thing(one) => std::slice::from_ref(&one.item),
@@ -680,7 +898,7 @@ impl Made {
         }
     }
 
-    fn items_mut(&mut self) -> &mut [Item] {
+    pub(in crate::workspace) fn items_mut(&mut self) -> &mut [Item] {
         match &mut self.what {
             What::Thing(one) => std::slice::from_mut(&mut one.item),
             What::Set(set) | What::Costs(set) => &mut set.items,
@@ -691,35 +909,44 @@ impl Made {
         }
     }
 
-    /// Every sum and condition in it.
-    fn sums(&self) -> Vec<&str> {
-        fn add<'a>(out: &mut Vec<&'a str>, value: &'a Value) {
-            if let Value::Sum { sum, .. } = value {
-                out.push(sum);
-            }
-        }
+    /// Every value in it.
+    fn values(&self) -> Vec<&Value> {
         let mut out = vec![];
         for item in self.items().iter().flat_map(Item::all) {
-            add(&mut out, &item.price);
-            add(&mut out, &item.count);
-            item.facts.iter().for_each(|(_, v)| add(&mut out, v));
+            out.extend([&item.price, &item.count]);
+            out.extend(item.facts.iter().map(|(_, value)| value));
         }
         match &self.what {
-            What::Set(set) | What::Costs(set) => {
-                add(&mut out, &set.limit);
-                out.extend(set.checks.iter().map(|c| c.holds.as_str()));
-            }
-            What::Compare(compare) => compare.by.iter().for_each(|m| add(&mut out, &m.value)),
+            What::Set(set) | What::Costs(set) => out.push(&set.limit),
+            What::Compare(compare) => out.extend(compare.by.iter().map(|m| &m.value)),
             What::Chart(chart) => {
-                add(&mut out, &chart.line);
-                chart.rows.iter().for_each(|r| add(&mut out, &r.value));
+                out.push(&chart.line);
+                out.extend(chart.rows.iter().map(|r| &r.value));
             }
-            What::Journey(journey) => journey.ways.iter().for_each(|w| add(&mut out, &w.price)),
+            What::Curve(curve) => {
+                let lines = curve.lines.iter();
+                out.extend(lines.flat_map(|l| [&l.start, &l.each].into_iter().chain(&l.points)));
+            }
+            What::Table(table) => out.extend(table.rows.iter().flat_map(|row| &row.cells)),
+            What::Journey(journey) => out.extend(journey.ways.iter().map(|w| &w.price)),
             What::Days(days) => {
                 let stops = days.days.iter().flat_map(|d| &d.stops);
-                stops.for_each(|s| add(&mut out, &s.price));
+                out.extend(stops.map(|s| &s.price));
             }
             _ => {}
+        }
+        out
+    }
+
+    /// Every sum and condition in it.
+    fn sums(&self) -> Vec<&str> {
+        let values = self.values().into_iter().filter_map(|value| match value {
+            Value::Sum { sum, .. } => Some(sum.as_str()),
+            Value::Said { .. } => None,
+        });
+        let mut out: Vec<_> = values.collect();
+        if let What::Set(set) | What::Costs(set) = &self.what {
+            out.extend(set.checks.iter().map(|c| c.holds.as_str()));
         }
         out
     }
@@ -737,6 +964,7 @@ impl Made {
     pub fn turn(&mut self, turn: &Turn) -> Option<()> {
         match (&mut self.what, turn) {
             (What::Control(control), Turn::Set(to)) => control.set(*to),
+            (What::Due(due), Turn::Set(to)) => due.set(*to)?,
             (What::Set(_) | What::Costs(_), Turn::Swap { item, now }) => {
                 let item = self.items_mut().get_mut(*item)?;
                 (*now <= item.others.len()).then(|| item.now = *now)?;
@@ -816,6 +1044,11 @@ impl<'a> Evidence<'a> {
         self.sources.get(usize::from(n).checked_sub(1)?)
     }
 
+    /// The page that a place or a thing has of itself, if it was found.
+    fn own(&self, name: &str) -> Option<Citation> {
+        Citation::try_from(own_site(self.sources, name)? + 1).ok()
+    }
+
     fn note(&self, note: String) {
         let mut notes = self.notes.borrow_mut();
         if notes.len() < 12 && !notes.contains(&note) {
@@ -826,4 +1059,31 @@ impl<'a> Evidence<'a> {
     pub fn notes(self) -> Vec<String> {
         self.notes.into_inner()
     }
+}
+
+/// Which of these pages a place or a thing has of itself: the one whose
+/// address is called like it.
+pub(in crate::workspace) fn own_site(sources: &[Source], name: &str) -> Option<usize> {
+    /// A shorter one is called like a town, or like anything.
+    const LEAST: usize = 6;
+    // What it is may stand before what it is called, as in "Restaurant Green
+    // Door". One word alone at the end may be the town.
+    let words: Vec<_> = name.split_whitespace().collect();
+    let ends =
+        (1..words.len().saturating_sub(1)).map(|from| worth::spelled(&words[from..].concat()));
+    let ends: Vec<_> = ends.collect();
+    let name = worth::spelled(name);
+    let is_own = |source: &Source| {
+        let (url, _) = source.page.as_ref()?;
+        let host = url::Url::parse(url).ok()?.host_str()?.to_owned();
+        let called = host.split('.').rev().skip(1).map(worth::spelled);
+        let called = called.max_by_key(String::len)?;
+        let (short, long) = match called.len() < name.len() {
+            true => (called.as_str(), name.as_str()),
+            false => (name.as_str(), called.as_str()),
+        };
+        let starts = short.len() * 2 >= long.len() && long.starts_with(short);
+        (short.len() >= LEAST && (starts || ends.contains(&called))).then_some(())
+    };
+    sources.iter().position(|source| is_own(source).is_some())
 }
