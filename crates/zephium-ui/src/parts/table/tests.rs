@@ -280,7 +280,7 @@ fn delete_empties_the_choice_and_never_the_card(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("a b backspace enter");
     assert_eq!(open.removed.get(), 0);
     // Names stay when rows are emptied with them.
-    cx.simulate_keystrokes("cmd-a delete");
+    cx.simulate_keystrokes("secondary-a delete");
     #[cfg(not(target_os = "macos"))]
     cx.simulate_keystrokes("ctrl-a delete");
     let data = open.data(cx);
@@ -377,7 +377,7 @@ fn a_paste_is_held_to_what_a_table_may_be(cx: &mut TestAppContext) {
     let long = "y\n".repeat(MOST_ROWS + 50);
     open.does(cx, |table, window, cx| table.paste_text(&long, window, cx));
     assert_eq!(open.data(cx).rows.len(), MOST_ROWS);
-    cx.simulate_keystrokes("cmd-down tab");
+    cx.simulate_keystrokes("secondary-down tab");
     let big = "é".repeat(MOST_CELL);
     open.does(cx, |table, window, cx| table.paste_text(&big, window, cx));
     let data = open.data(cx);
@@ -639,7 +639,7 @@ fn only_the_rows_in_sight_are_built_and_each_is_named(cx: &mut TestAppContext) {
     assert!(shown.contains("Name, row 1: item 0"));
     assert!(!shown.contains("item 1000"));
     assert!(shown.matches("\"Cell\"").count() < 200);
-    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_keystrokes("secondary-down");
     let shown = tree(cx);
     assert!(
         shown.contains("item 1999"),
