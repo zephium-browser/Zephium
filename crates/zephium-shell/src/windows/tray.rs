@@ -82,6 +82,9 @@ impl Tray {
                 let _ = DestroyWindow(hwnd);
                 return None;
             }
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+            let listening = !super::day::asked() && AddClipboardFormatListener(hwnd).is_ok();
+            #[cfg(not(all(debug_assertions, feature = "check-app", feature = "measure")))]
             let listening = AddClipboardFormatListener(hwnd).is_ok();
             Some(Self {
                 hwnd,

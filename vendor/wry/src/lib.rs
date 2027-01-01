@@ -2355,6 +2355,7 @@ pub(crate) struct PlatformSpecificWebViewAttributes {
     >,
   >,
   composition_host: Option<Rc<dyn WebView2CompositionHost>>,
+  defer_controller_hide: Option<fn(&ICoreWebView2Controller, bool) -> bool>,
   controller_initialization_hook: Option<
     std::sync::Arc<
       dyn Fn(&ICoreWebView2Environment, &ICoreWebView2) -> windows_core::Result<()> + 'static,
@@ -2397,6 +2398,7 @@ impl Default for PlatformSpecificWebViewAttributes {
       browser_extensions_enabled: false,
       browser_extension_startup_gate: None,
       composition_host: None,
+      defer_controller_hide: None,
       controller_initialization_hook: None,
       extension_path: None,
       environment: None,
@@ -2415,6 +2417,9 @@ impl Default for PlatformSpecificWebViewAttributes {
 
 #[cfg(windows)]
 pub trait WebViewBuilderExtWindows {
+  /// Pass the result of visual concealment. Return true to finish the hide later.
+  fn with_deferred_controller_hide(self, defer: fn(&ICoreWebView2Controller, bool) -> bool) -> Self;
+
   /// Use a composition controller with the supplied visual host. Requires
   /// build_as_child, initially hidden and unfocused, without IPC or a Wry drop handler.
   fn with_composition_host(self, host: Rc<dyn WebView2CompositionHost>) -> Self;
@@ -2621,6 +2626,14 @@ pub trait WebViewBuilderExtWindows {
 
 #[cfg(windows)]
 impl WebViewBuilderExtWindows for WebViewBuilder<'_> {
+  fn with_deferred_controller_hide(
+    mut self,
+    defer: fn(&ICoreWebView2Controller, bool) -> bool,
+  ) -> Self {
+    self.platform_specific.defer_controller_hide = Some(defer);
+    self
+  }
+
   fn with_composition_host(mut self, host: Rc<dyn WebView2CompositionHost>) -> Self {
     self.platform_specific.composition_host = Some(host);
     self

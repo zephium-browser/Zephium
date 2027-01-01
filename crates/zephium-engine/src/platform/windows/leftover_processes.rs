@@ -652,11 +652,14 @@ mod tests {
             open_exact(record, PROCESS_QUERY_LIMITED_INFORMATION),
             Opened::Gone
         ));
-        assert!(WindowsLeftoverProcesses::terminate_group(
+        // Other tests can have live children of this process. Check what
+        // was authorized before the separate proof that no children remain.
+        let waiting = WindowsLeftoverProcesses::request_group_end(
             record,
-            Instant::now(),
-            || panic!("wrong process")
-        ));
+            Instant::now() + Duration::from_millis(EXIT_WAIT_MS.into()),
+            || panic!("wrong process"),
+        );
+        assert!(waiting.is_some_and(|handles| handles.is_empty()));
     }
 
     #[test]

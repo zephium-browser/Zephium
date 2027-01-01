@@ -505,6 +505,11 @@ fn draw(
 }
 
 impl DirectXComposition {
+    #[cfg(feature = "test-support")]
+    pub(crate) fn overlay_count(&self) -> usize {
+        self.overlays.len()
+    }
+
     fn visual(&self, id: CompositionSurfaceId) -> Result<&IDCompositionVisual> {
         self.tree
             .as_ref()

@@ -595,6 +595,13 @@ impl TextSystem {
         }
     }
 
+    #[cfg(all(windows, feature = "profiler"))]
+    pub(crate) fn draw_cache_counts(&self) -> (usize, usize) {
+        let bounds = self.raster_bounds.read().len();
+        let wrappers = self.wrapper_pool.lock().values().map(Vec::len).sum();
+        (bounds, wrappers)
+    }
+
     /// Get the rasterized size and location of a specific, rendered glyph.
     pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         if let Some(bounds) = self.raster_bounds.read().get(params) {

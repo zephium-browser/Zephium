@@ -1622,6 +1622,10 @@ impl EngineHost {
             }
             return;
         }
+        #[cfg(windows)]
+        if let Some(view) = &resource.view {
+            view.progress_work_idle();
+        }
         resource.progress_navigation(self.erasure_tombstones.contains(&resource.profile()));
         resource.progress_history_back(self.erasure_tombstones.contains(&resource.profile()));
         resource.progress_human(self.erasure_tombstones.contains(&resource.profile()));
@@ -1947,7 +1951,7 @@ impl EngineHost {
                 if resource
                     .view
                     .as_ref()
-                    .is_none_or(|view| !view.work_native_activity_drained())
+                    .is_none_or(|view| !view.work_lease_drained())
                     || resource.frame_in_flight.load(Ordering::Acquire)
                 {
                     return;
