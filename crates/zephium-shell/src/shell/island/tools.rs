@@ -188,6 +188,9 @@ impl Shell {
             item("farther", "Farther", |this, cx| this.zoom_by(0.8, cx))
                 .keys(self.shortcut("zoom.out")),
             item("natural", "100%", |this, cx| {
+                if this.whole.read(cx).is_open() {
+                    return this.leave_covers(this.whole.read(cx).seen(), cx);
+                }
                 this.canvas.update(cx, |canvas, cx| {
                     canvas.glide(Camera::new(canvas.camera().center, 1.), cx)
                 })

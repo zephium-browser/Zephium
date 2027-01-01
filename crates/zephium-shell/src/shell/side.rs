@@ -42,7 +42,7 @@ use super::places::{PlaceIntent, TaskRow, TaskState};
 use super::tools::SideLayer;
 use super::{creature, Chrome, Place, Shell};
 use crate::model::{self as m, CardId, CardKind, ResourceId, WorkspaceId};
-use zephium_host::contract::WorkspaceRow;
+use zephium_host::contract::{Content, WorkspaceRow};
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
@@ -98,11 +98,16 @@ pub struct SideState {
     pub(super) list: ScrollHandle,
     /// What was last scrolled into view, so the person can scroll away.
     revealed: Rc<std::cell::Cell<Option<RowKey>>>,
+    /// The note named like its workspace, as it was read, and what it says
+    /// first.
+    namesake: (Namesake, Option<gpui::Task<()>>),
     /// A workspace to rename once the window has moved into it.
     rename_on_arrival: Option<WorkspaceId>,
     /// The apps' icons, each made once from its picture.
     icons: RefCell<crate::media::Cache<ResourceId, (Arc<RenderImage>, AppIcon), { 1 << 20 }>>,
 }
+
+type Namesake = (Option<(CardId, i64)>, Option<SharedString>);
 
 impl SideState {
     /// Something from it is in the hand.
@@ -166,6 +171,7 @@ impl SideState {
             cursor: None,
             list: ScrollHandle::default(),
             revealed: Default::default(),
+            namesake: Default::default(),
             rename_on_arrival: None,
 
             icons: RefCell::default(),
@@ -415,6 +421,12 @@ impl Shell {
                 }
                 let mut row = self.card_row(card);
                 row.moves = true;
+                // The workspace has its name already.
+                if row.name.trim() == canvas.workspace.name.trim()
+                    && let Some(says) = self.note_says(card)
+                {
+                    row.name = says;
+                }
                 if let Some(told) = self.working.rows.get(&id) {
                     row.kind = "coding agent";
                     row.name = told.name.clone();
@@ -435,6 +447,43 @@ impl Shell {
                 Some(row)
             })
             .collect()
+    }
+
+    /// What a note says after its name, where that is the name of the
+    /// workspace.
+    fn note_says(&self, card: &m::Card) -> Option<SharedString> {
+        let (of, says) = &self.side.namesake.0;
+        says.clone()
+            .filter(|_| *of == Some((card.id, card.changed)))
+    }
+
+    /// Reads that, once for as long as the note stays as it is.
+    pub(super) fn read_namesake(&mut self, cx: &mut Context<Self>) {
+        let name = self.store.state.canvas.workspace.name.trim();
+        let mut notes = self.cards().iter();
+        let note = notes.find(|card| {
+            matches!(card.kind, CardKind::Note(_)) && !name.is_empty() && card.title.trim() == name
+        });
+        let of = note.map(|card| (card.id, card.changed));
+        if self.side.namesake.0 .0 == of {
+            return;
+        }
+        let works = of.map(|(card, _)| {
+            let read = self.store.link.content(card);
+            cx.spawn(async move |this, cx| {
+                let Ok(Content::Note(text)) = read.await else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    let known = &mut this.side.namesake.0;
+                    if known.0 == of {
+                        known.1 = super::whole::first_line_of(&text);
+                        cx.notify();
+                    }
+                });
+            })
+        });
+        self.side.namesake = ((of, None), works);
     }
 
     pub(super) fn card_row(&self, card: &m::Card) -> SidebarRow {

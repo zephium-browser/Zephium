@@ -554,8 +554,14 @@ impl Shell {
         if self.place != Place::Canvas {
             return;
         }
+        if self.whole.read(cx).is_open() {
+            if factor > 1. {
+                self.leave_covers(self.whole.read(cx).seen(), cx);
+            }
+            return;
+        }
         let to = self.canvas.read(cx).heading().zoom() * factor;
-        if factor < 1. && to < self.least_read() && self.show_far(cx) {
+        if factor < 1. && to < self.least_read() && self.show_far(self.reduce(), cx) {
             return;
         }
         self.canvas.update(cx, |c, cx| {
@@ -573,6 +579,7 @@ impl Shell {
     }
 
     pub(super) fn go_to(&mut self, id: CardId, cx: &mut Context<Self>) {
+        self.wake(id, cx);
         self.canvas.update(cx, |canvas, _| canvas.touch());
         // A search is read from its first line.
         if self.store.subject(id).is_some() {
@@ -590,6 +597,7 @@ impl Shell {
 
     /// A new card came: the view moves only as far as it must to show it.
     pub(super) fn bring_into_view(&mut self, id: CardId, cx: &mut Context<Self>) {
+        self.wake(id, cx);
         let Some((card, _)) = self.surroundings(id) else {
             return;
         };

@@ -28,6 +28,8 @@ pub struct Measured {
     pub part: Option<f32>,
     /// None of the others is better.
     pub best: bool,
+    /// The sign of the page that says so.
+    pub from: Icon,
 }
 
 #[derive(Clone, Default)]

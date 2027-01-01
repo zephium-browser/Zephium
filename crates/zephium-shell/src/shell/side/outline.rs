@@ -204,6 +204,7 @@ pub(super) fn distinguish(rows: &mut [SidebarRow], workspaces: &[WorkspaceRow]) 
 fn workspaces_called_the_same_are_told_apart_by_their_pages_and_never_counted() {
     let day = 86_400_000;
     let workspace = |pages: &[&str], opened_ms: i64| WorkspaceRow {
+        found: None,
         page: None,
         site: Some("example.com".into()),
         pages: pages.iter().map(|&page| page.into()).collect(),

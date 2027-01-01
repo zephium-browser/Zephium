@@ -136,7 +136,7 @@ impl Shell {
                 };
                 Some(stand.view(self.area(), |_| air))
             }
-            Asked::Answer => Some(self.view_of_answer(self.answer_bounds(cx)?, cx)),
+            Asked::Answer => self.view_of_answer(&self.answer_layer, cx),
         }
     }
 

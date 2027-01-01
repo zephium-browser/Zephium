@@ -9,7 +9,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, point, px, size as area, AnyElement, App, Bounds, Context, Entity, InteractiveElement,
     IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
-    Window,
+    Task, Window,
 };
 use zephium_ui::movement::{Opening, Spring};
 use zephium_ui::parts::capsule::Capsule;
@@ -81,9 +81,16 @@ pub struct CapsuleState {
     pub(super) face: Option<Entity<creature::Creature>>,
     /// A finished run whose answer the person has had before them.
     pub had: Option<u64>,
+    /// The run that was seen at work here. What came of it is news for a
+    /// moment, and then it is told at the head of the workspace.
+    news: Option<u64>,
+    told: Option<Task<()>>,
     /// Where it stands in the window.
     pub(super) bounds: Option<Bounds<Pixels>>,
 }
+
+/// So long something that came is news.
+const NEWS: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl Shell {
     /// Shows someone speaking, or no longer.
@@ -220,7 +227,7 @@ impl Shell {
         if quiet {
             return (Over::Nothing, None);
         }
-        if matches!(line, RunLine::Done { id, .. } if self.capsule.had == Some(id)) {
+        if matches!(line, RunLine::Done { id, .. } if !self.is_news(id)) {
             return (Over::Nothing, None);
         }
         if self.capsule.open && line.opens() {
@@ -235,6 +242,44 @@ impl Shell {
         (Over::Line(line.word()), Some(row))
     }
 
+    /// Whether what came of this one is still told here.
+    pub(super) fn is_news(&self, id: u64) -> bool {
+        self.capsule.news == Some(id) && self.capsule.had != Some(id)
+    }
+
+    fn follow_news(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.running.as_ref().map(|run| run.view.id) else {
+            return;
+        };
+        match self.run_line() {
+            Some(RunLine::Done { .. }) => {
+                if !self.is_news(id) || self.capsule.told.is_some() {
+                    return;
+                }
+                let window = self.window;
+                self.capsule.told = Some(cx.spawn(async move |this, cx| loop {
+                    cx.background_executor().timer(NEWS).await;
+                    let over = this.update(cx, |this, cx| {
+                        // Nobody saw it, or they have it in their hands.
+                        let is_here = cfg!(test) || cx.active_window() == Some(window);
+                        let over = is_here && !this.capsule.open;
+                        if over && this.capsule.news == Some(id) {
+                            this.capsule.news = None;
+                            cx.notify();
+                        }
+                        over
+                    });
+                    if over.unwrap_or(true) {
+                        break;
+                    }
+                }));
+            }
+            Some(RunLine::Failed { .. } | RunLine::Stopped { .. } | RunLine::NotSetUp { .. })
+            | None => {}
+            Some(_) => (self.capsule.news, self.capsule.told) = (Some(id), None),
+        }
+    }
+
     /// Draws it into a place `well` large, and says what it covers. Where the
     /// canvas's tools are, it takes them into its own piece.
     pub(super) fn render_capsule(
@@ -246,6 +291,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
         self.keep_listening(cx);
+        self.follow_news(cx);
         let speaks = self.voice_apart().is_some();
         let hidden = self.places.open.is_some() && self.focus_status().is_none();
         // Full hands press what they do not mean to.

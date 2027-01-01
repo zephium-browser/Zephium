@@ -257,6 +257,7 @@ impl Window {
                 app_views: profile.app_views.clone(),
                 temporary: profile.temporary(),
                 export_store: Arc::downgrade(&profile.store),
+                aside: super::library::Aside::here(),
                 downloaded: Arc::downgrade(&profile.downloads),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),
@@ -598,7 +599,7 @@ impl Worker {
                         | Ask::RestoreWorkspace(_)
                         | Ask::DropInto(..)
                         | Ask::TakeIn(..)
-                        | Ask::Edit(Intent::Move { .. })
+                        | Ask::Edit(Intent::Move { .. } | Intent::Gather { .. })
                 );
                 let edit = match ask {
                     Ask::Edit(Intent::Open {
@@ -798,6 +799,7 @@ impl Worker {
                     | Ask::Today(_) => return Err(Error::Invalid),
                 };
                 let making = matches!(edit, CanvasEdit::App(AppAction::Make(_)));
+                let takes_back = matches!(edit, CanvasEdit::Undo);
                 let showing = match &edit {
                     CanvasEdit::App(AppAction::Show(id) | AppAction::Home(id)) => Some(*id),
                     _ => None,
@@ -820,9 +822,20 @@ impl Worker {
                         None
                     }
                 });
-                // Recover a missed projection without replaying a committed edit.
-                if self.patch(state, op).await.is_err() || (menu && self.menu(state).await.is_err())
+                // What made the workspace in front was taken back, so there is
+                // none any more.
+                let here = scope.workspace.map(Change::Workspace);
+                let is_unmade = takes_back
+                    && here.is_some_and(|here| op.changes.contains(&here))
+                    && self.load(scope).await.is_err();
+                if is_unmade {
+                    self.switch(state, scope.space, Intent::Today, committed)
+                        .await?;
+                    done.workspace = state.canvas.scope.workspace;
+                } else if self.patch(state, op).await.is_err()
+                    || (menu && self.menu(state).await.is_err())
                 {
+                    // Recover a missed projection without replaying a committed edit.
                     *state = self.load(state.canvas.scope).await?;
                 }
                 if making {

@@ -487,6 +487,7 @@ impl MadeView {
                             note: own(&cell.value),
                             part: cell.part,
                             best: cell.best,
+                            ..Measured::default()
                         })
                         .collect(),
                 });

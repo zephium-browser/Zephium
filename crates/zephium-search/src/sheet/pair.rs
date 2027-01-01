@@ -39,14 +39,23 @@ pub struct Told {
     pub whose: Option<String>,
 }
 
-const LOWEST: &str = "Lowest price";
 const SHOPS: &str = "In shops";
 /// So many shops of each are named.
 const NAMED: usize = 3;
 /// More rows than this are a table, and nobody reads them.
 const ROWS: usize = 9;
 
+impl Held {
+    /// It is what they cost.
+    pub fn is_price(&self) -> bool {
+        self.name == Pair::LOWEST
+    }
+}
+
 impl Pair {
+    /// What the row of what they cost is called.
+    pub const LOWEST: &str = "Lowest price";
+
     pub fn of(a: &Sheet, b: &Sheet) -> Self {
         let mut pair = Self::default();
         let known = [told(a), told(b)];
@@ -59,7 +68,7 @@ impl Pair {
                 continue;
             }
             if in_two_currencies(&one.value, &other.value) {
-                if name == LOWEST {
+                if name == Self::LOWEST {
                     pair.prices = [one, other].map(|told| Some(told.value.clone()));
                 }
                 continue;
@@ -150,7 +159,7 @@ fn sold(sheet: &Sheet) -> Vec<(String, Told)> {
     if let Some((page, ..)) = least {
         let price = page.price.as_deref().unwrap_or_default();
         let price = price.split(" to ").next().unwrap_or_default();
-        push(LOWEST, price.to_owned(), page, true);
+        push(Pair::LOWEST, price.to_owned(), page, true);
     }
     let rated = sheet.pages.iter().filter(|page| !page.is_story);
     let rated = rated.filter_map(|page| Some((page, page.rating.as_ref()?)));

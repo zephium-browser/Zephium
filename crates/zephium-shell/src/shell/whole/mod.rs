@@ -4,17 +4,15 @@
 
 mod before;
 mod earlier;
-mod gather;
+pub(super) mod gather;
 
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, px, size, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PinchEvent, Render,
-    Role, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    WeakEntity, Window,
+    Role, ScrollEvent, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use zephium_canvas::model::covers::{self, Page};
 use zephium_canvas::model::{Camera, Id, Point, Rect};
@@ -24,10 +22,12 @@ use zephium_ui::parts::cover::{shape, words_high, Cover, Inside};
 use zephium_ui::tokens::{space, ActiveLook as _};
 
 use self::before::{Before, Laid};
-use self::gather::{Read, Subject};
+use self::gather::READ;
 use super::{camera, Place, Shell};
+use crate::model::CardId;
 
 pub(super) use self::earlier::Past;
+pub(super) use self::gather::{first_line_of, plain_words, Reads, Subject};
 
 /// The canvas is seen as it is where that can still be read, and from
 /// further away where a person arranged it: they know it by its places.
@@ -37,8 +37,6 @@ const ARRANGED: f32 = 0.2;
 const BEYOND: f32 = 120.;
 /// So far two fingers go apart until they mean the cover under them.
 const APART: f32 = 0.14;
-/// So many of them are kept read.
-const READ: usize = 48;
 /// The one that is looked at goes the whole way. The others come in where they
 /// lie once it is there, from so far away.
 const FROM: f32 = 0.92;
@@ -62,8 +60,7 @@ pub(super) struct WholeLayer {
     corner: Point,
     foot: f32,
     scroll: f32,
-    read: HashMap<Id, Read>,
-    reads: HashMap<Id, Task<()>>,
+    reads: Reads,
     way: Opening,
     /// For what stands elsewhere and says how near one is.
     pub open: Entity<bool>,
@@ -97,8 +94,7 @@ impl WholeLayer {
             corner: Point::default(),
             foot: 0.,
             scroll: 0.,
-            read: HashMap::new(),
-            reads: HashMap::new(),
+            reads: Reads::default(),
             way: Opening::rise(),
             open: cx.new(|_| false),
             here: None,
@@ -117,6 +113,11 @@ impl WholeLayer {
 
     fn is_out(&self) -> bool {
         self.way.heads_open()
+    }
+
+    /// The one that is looked at.
+    pub fn seen(&self) -> Option<Id> {
+        self.subjects.get(self.here?).map(|subject| subject.id)
     }
 
     /// Some of it is seen.
@@ -184,14 +185,19 @@ impl WholeLayer {
         self.scroll = to.clamp(0., self.most());
     }
 
-    fn at(&self, at: gpui::Point<gpui::Pixels>, cx: &App) -> Option<usize> {
+    /// The one nearest to there.
+    fn near(&self, at: gpui::Point<gpui::Pixels>, cx: &App) -> Option<usize> {
         let view = self.frame.read(cx).1.origin;
         let at = Point::new(f32::from(at.x), f32::from(at.y)) - view - self.corner;
         let at = at + Point::new(0., self.scroll);
-        self.laid.iter().position(|r| {
-            let (off, high) = (at - r.origin, r.size.y + self.page.words);
-            (0. ..r.size.x).contains(&off.x) && (0. ..high).contains(&off.y)
-        })
+        let off = |r: &Rect| {
+            let past = |at: f32, from: f32, to: f32| (from - at).max(at - to).max(0.);
+            let down = past(at.y, r.origin.y, r.end().y + self.page.words);
+            past(at.x, r.origin.x, r.end().x).hypot(down)
+        };
+        let all = self.laid.iter().enumerate();
+        let near = all.min_by(|a, b| off(a.1).total_cmp(&off(b.1)));
+        near.map(|(n, _)| n)
     }
 
     fn scrolled(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -211,7 +217,7 @@ impl WholeLayer {
     fn pinch(&mut self, by: f32, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.pinched = (self.pinched + by).max(0.);
         if self.pinched > APART && self.is_out() {
-            let under = self.at(at, cx);
+            let under = self.near(at, cx);
             self.leave(under, cx);
         }
     }
@@ -222,9 +228,10 @@ impl WholeLayer {
         let shell = self.shell.clone();
         cx.defer(move |cx| {
             let _ = shell.update(cx, |shell, cx| {
-                shell
-                    .canvas
-                    .update(cx, |canvas, cx| canvas.set_camera(far, cx));
+                if shell.whole.read(cx).is_open() {
+                    let canvas = &shell.canvas;
+                    canvas.update(cx, |canvas, cx| canvas.set_camera(far, cx));
+                }
             });
         });
     }
@@ -283,34 +290,24 @@ impl WholeLayer {
     /// Reads what is seen now and was not read yet.
     fn read_seen(&mut self, seen: &[usize], window: &Window, cx: &mut Context<Self>) {
         let scale = window.scale_factor();
-        // A long way through the days leaves nothing of them behind.
-        if self.read.len() > READ && !seen.is_empty() {
+        if self.reads.is_full() && !seen.is_empty() {
             let near = seen[0].saturating_sub(READ / 4)..seen[seen.len() - 1] + READ / 4;
             let near = &self.subjects[near.start..near.end.min(self.subjects.len())];
-            let near: HashSet<Id> = near.iter().map(|subject| subject.id).collect();
-            self.read.retain(|id, _| near.contains(id));
-            self.reads.retain(|id, _| near.contains(id));
+            self.reads.keep(near.iter().map(|subject| subject.id));
         }
         for n in seen {
             let Some(subject) = self.subjects.get(*n).cloned() else {
                 continue;
             };
-            let id = subject.id;
-            if self.reads.contains_key(&id) {
-                continue;
-            }
             let side = (self.laid[*n].size.x * scale).min(960.) as u32;
-            let shell = self.shell.clone();
-            let reads = cx.spawn(async move |this, cx| {
-                let read = shell.update(cx, |s, cx| s.read_subject(&subject, side, cx));
-                let Ok(read) = read else { return };
-                let read = read.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.read.insert(id, read);
-                    cx.notify();
-                });
-            });
-            self.reads.insert(id, reads);
+            Reads::read(
+                self,
+                |this| &mut this.reads,
+                &self.shell.clone(),
+                subject,
+                side,
+                cx,
+            );
         }
     }
 
@@ -320,54 +317,8 @@ impl WholeLayer {
         self.laid.clear();
         self.days.clear();
         self.stands = false;
-        self.reads.clear();
-        self.read.clear();
+        self.reads = Reads::default();
         self.here = None;
-    }
-
-    /// What one sees of it, and what is said under that. A question that
-    /// waits comes before everything that was said.
-    fn inside(&self, subject: &Subject) -> (Inside, SharedString) {
-        let read = self.read.get(&subject.id);
-        let asks = read.and_then(|read| read.asks.clone());
-        let words = read.and_then(|read| read.words.clone());
-        let words = words.or_else(|| subject.words.clone());
-        let pictures = match read {
-            Some(read) => read.pictures.clone(),
-            None => subject.there.clone().into_iter().collect(),
-        };
-        if !pictures.is_empty() {
-            let first = |words: SharedString| -> SharedString {
-                words.lines().next().unwrap_or_default().to_owned().into()
-            };
-            let said = asks.or_else(|| subject.state.clone());
-            let said = said.or_else(|| words.map(first));
-            return (
-                Inside::Pictures(pictures),
-                said.unwrap_or_else(|| subject.said.clone()),
-            );
-        }
-        let state = subject.state.clone();
-        let table = read.and_then(|read| read.table.clone());
-        if let Some(table) = table.filter(|_| asks.is_none()) {
-            return (
-                Inside::Table(table),
-                state.unwrap_or_else(|| "A table".into()),
-            );
-        }
-        let inside = match (asks.or(words), read) {
-            (Some(words), _) => Inside::Words(words),
-            // What was asked says more than that nothing came of it.
-            (None, _) if subject.asked => Inside::Words(subject.name.clone()),
-            (None, Some(_)) if !subject.names.is_empty() => Inside::Names(subject.names.clone()),
-            // Only a page nobody has seen yet goes by a sign.
-            (None, Some(_)) => match subject.marks.first() {
-                Some(mark) => Inside::Mark(Some(mark.clone())),
-                None => Inside::Words(subject.name.clone()),
-            },
-            (None, None) => Inside::Waits,
-        };
-        (inside, state.unwrap_or_else(|| subject.said.clone()))
     }
 }
 
@@ -421,7 +372,7 @@ impl Render for WholeLayer {
             };
             let late = ((part - OTHERS) / (1. - OTHERS)).clamp(0., 1.);
             let seen = if goes { (part / SEEN).min(1.) } else { late };
-            let (inside, said) = self.inside(subject);
+            let (inside, said) = self.reads.inside(subject);
             let waits = matches!(inside, Inside::Waits) && part < 1.;
             let seen = if waits { 0. } else { seen };
             let is_here = self.here == Some(n);
@@ -481,7 +432,7 @@ impl Render for WholeLayer {
     }
 }
 
-fn between(from: Rect, to: Rect, part: f32) -> Rect {
+pub(super) fn between(from: Rect, to: Rect, part: f32) -> Rect {
     let at = |a: f32, b: f32| a + (b - a) * part;
     Rect::new(
         at(from.origin.x, to.origin.x),
@@ -492,6 +443,21 @@ fn between(from: Rect, to: Rect, part: f32) -> Rect {
 }
 
 impl Shell {
+    /// A page was seen without anything over it, and its subject is too.
+    pub(in crate::shell) fn cover_again(&mut self, card: CardId, cx: &mut Context<Self>) {
+        if !self.whole.read(cx).is_out() {
+            return;
+        }
+        let Some(row) = self.card_row_of(card) else {
+            return;
+        };
+        self.follow_covers(cx);
+        self.whole.update(cx, |layer, cx| {
+            layer.reads.again(row);
+            cx.notify();
+        });
+    }
+
     /// All of the canvas: as it stands there where that can still be read, and
     /// otherwise every subject as a cover. Pressed again, one is back.
     pub(super) fn show_all(&mut self, cx: &mut Context<Self>) {
@@ -511,7 +477,7 @@ impl Shell {
         };
         let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
         if to.zoom() < self.least_read() {
-            return self.show_covers(to, cx);
+            return self.show_covers(to, self.reduce(), cx);
         }
         self.canvas.update(cx, |canvas, cx| canvas.glide(to, cx));
     }
@@ -526,8 +492,8 @@ impl Shell {
         }
     }
 
-    /// Whoever goes away from the canvas by hand comes to the covers, as soon
-    /// as nothing of it can be read. Escape leads back to where they began.
+    /// As soon as nothing of the canvas can be read, it is seen as its covers,
+    /// whatever led so far away. Escape leads back to where that began.
     pub(super) fn follow_zoom(&mut self, cx: &mut Context<Self>) {
         let canvas = self.canvas.read(cx);
         let now = canvas.camera();
@@ -535,18 +501,14 @@ impl Shell {
         if now.zoom() >= was || self.rows.began.is_none() {
             self.rows.began = Some(now);
         }
-        let by_hand = canvas.touched() && !canvas.travelling() && now.zoom() < was;
-        if by_hand && now.zoom() < self.least_read() {
-            self.show_far(cx);
+        if !canvas.travelling() && now.zoom() < self.least_read() {
+            self.show_far(self.reduce(), cx);
         }
     }
 
-    /// The covers, where there is more than one subject.
-    pub(super) fn show_far(&mut self, cx: &mut Context<Self>) -> bool {
-        let is_open = self.whole.read(cx).is_out();
-        // On Today one goes on to the days before it.
-        let few = self.rows.order.len() < 2 && self.days_before().is_empty();
-        if self.place != Place::Canvas || is_open || few {
+    /// The covers, where there is something.
+    pub(super) fn show_far(&mut self, at_once: bool, cx: &mut Context<Self>) -> bool {
+        if self.place != Place::Canvas || self.whole.read(cx).is_out() {
             return false;
         }
         let Some(all) = self.all_of_it() else {
@@ -554,7 +516,7 @@ impl Shell {
         };
         let to = camera::fit(all.expand(Point::new(32., 32.)), self.area(), 0.05, 1.);
         let back = self.rows.began.take();
-        self.show_covers(to, cx);
+        self.show_covers(to, at_once, cx);
         if let Some(back) = back {
             self.whole.update(cx, |layer, _| layer.back = back);
         }
@@ -569,11 +531,11 @@ impl Shell {
         }
     }
 
-    pub(super) fn show_covers(&mut self, far: Camera, cx: &mut Context<Self>) {
+    pub(super) fn show_covers(&mut self, far: Camera, at_once: bool, cx: &mut Context<Self>) {
         let back = self.canvas.read(cx).heading();
         let (subjects, days) = self.covers(cx);
         let was = self.thing_seen(back).and_then(|id| self.row_with(id));
-        let (area, reduce) = (self.area(), self.reduce());
+        let area = self.area();
         let past = self.past.is_some();
         let focus = self.whole.update(cx, |layer, cx| {
             layer.let_go();
@@ -586,7 +548,7 @@ impl Shell {
             // Of another day, what came last says most of where they were.
             let last = layer.subjects.len().saturating_sub(1);
             layer.show(here.unwrap_or(if past { last } else { 0 }), true);
-            layer.turn(true, reduce, cx);
+            layer.turn(true, at_once, cx);
             layer.focus.clone()
         });
         let window = self.window;
@@ -605,9 +567,13 @@ impl Shell {
             return;
         }
         self.past = None;
+        if let Some(row) = to {
+            self.wake_row(row, cx);
+        }
         let row = to.and_then(|id| self.rows.laid.row(id).copied());
-        let back = self.whole.read(cx).back;
-        let to = row.as_ref().map_or(back, |row| self.view_of_row(row));
+        let back = self.back_from_covers(cx);
+        let to = row.as_ref();
+        let to = to.map_or(back, |row| self.view_of_row(row, cx));
         let goes = row.map(|row| row.id);
         let goes = goes.or_else(|| self.row_with(self.thing_seen(back)?));
         self.whole.update(cx, |layer, _| layer.goes = goes);
@@ -623,7 +589,27 @@ impl Shell {
         });
     }
 
+    /// Where one is without the covers: where one came from, or at what was
+    /// worked on last if nothing could be read from there either.
+    fn back_from_covers(&self, cx: &gpui::App) -> Camera {
+        let back = self.whole.read(cx).back;
+        if back.zoom() >= self.least_read() {
+            return back;
+        }
+        let last = self
+            .worked_last(cx)
+            .and_then(|id| self.view_at_thing(id, cx));
+        last.unwrap_or_else(|| self.overview(READS))
+    }
+
     pub(super) fn close_covers(&mut self, at_once: bool, cx: &mut Context<Self>) {
+        // The canvas is never left where it rests under them.
+        let is_far = self.canvas.read(cx).camera().zoom() < self.least_read();
+        if self.whole.read(cx).is_open() && is_far {
+            let back = self.back_from_covers(cx);
+            self.canvas
+                .update(cx, |canvas, cx| canvas.set_camera(back, cx));
+        }
         self.whole
             .update(cx, |layer, cx| layer.turn(false, at_once, cx));
         cx.notify();

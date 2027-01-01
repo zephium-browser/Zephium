@@ -139,7 +139,9 @@ pub(super) fn conflicts(
         | PlaceTalk(id)
         | SetRun { run: id, .. } => changed(format!("task:{id}")),
         Correct(id, _) | Forget(id) => changed(format!("knowledge:{id}")),
-        SaveSpace(_)
+        // It takes what is in those rows by then.
+        Gather { .. }
+        | SaveSpace(_)
         | UndoRemoveSpace
         | Today
         | Enter

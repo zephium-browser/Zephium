@@ -1358,8 +1358,13 @@ pub async fn run<H: Capture>(
     scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
-        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live") {
-            check.live(&asked).await?;
+        let only = std::env::var("ZEPHIUM_CHECK_ONLY").unwrap_or_default();
+        if ["live", "again"].contains(&&*only) {
+            let part = match &*only {
+                "live" => check.live(&asked).await,
+                _ => check.again(&asked).await,
+            };
+            part?;
             println!("PASS journey complete");
             return Ok(());
         }
@@ -1442,11 +1447,12 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand"),
+        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand" | "kept"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
+            "kept" => check.kept_goes().await,
             "card" => check.card().await,
             "stand" => check.stand().await,
             "morning" => check.morning().await,
@@ -1476,6 +1482,11 @@ pub async fn run<H: Capture>(
         }
         println!("PASS journey complete");
         return Ok(());
+    }
+    // A name nobody answers to is not the whole journey: that one takes the
+    // front, and presses things only a person may answer for.
+    if let Ok(only) = std::env::var("ZEPHIUM_CHECK_ONLY") {
+        anyhow::bail!("no part is called {only}");
     }
     if scene!(needs_you, check.needs_you()).is_err() {
         record("needs you interrupted", false);

@@ -34,7 +34,7 @@ pub use form::{
     day_line, Chip, Crest, Fold, Goods, Limb, Line, Loud, Named, Part, Passage, Press, Price,
     Quote, Rate, Seen, SetPage, Social, Standing, Standings, Tile, Words,
 };
-pub use held::{below, cell, Held, HeldName, DRAWN};
+pub use held::{below, cell, HeldName, DRAWN};
 pub use order::Order;
 pub use picks::{Pick, Size};
 pub use picture::{ground_for, Pane, Still, Top};

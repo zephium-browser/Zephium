@@ -246,4 +246,45 @@ impl<H: Capture> Check<'_, H> {
         self.key("escape")?;
         Ok(())
     }
+
+    /// A bookmark goes and comes back: first one whose page was opened and is
+    /// closed, then one of a page that stood nowhere but there.
+    pub(super) async fn kept_goes(&mut self) -> Result<()> {
+        self.host()?.borrow_mut().hold_active();
+        let opened = format!("{}long", self.url);
+        let page = self.enter(&opened).await?;
+        self.pause(3000).await;
+        self.back().await?;
+        for (url, page) in [(opened, Some(page)), (format!("{}never", self.url), None)] {
+            let is_kept = |s: &Shell| s.kept_page(&url).is_some();
+            let add = zephium_host::bookmarks::BookmarkAsk::Add {
+                parent: None,
+                title: "A long walk".into(),
+                url: url.clone(),
+            };
+            self.update(|s, _, cx| {
+                s.browse(zephium_host::contract::Ask::Bookmarks(add), cx);
+            })?;
+            ensure!(self.wait("kept", is_kept).await?);
+            if let Some(page) = page {
+                self.update(|s, _, _| s.enqueue(m::Ask::Remove(vec![page])))?;
+                ensure!(
+                    self.wait("its page closed", |s| s.card(page).is_none())
+                        .await?
+                );
+            }
+            self.update(|s, _, cx| {
+                if let Some(node) = s.kept_page(&url) {
+                    s.let_kept_go(node, cx);
+                }
+            })?;
+            ensure!(self.wait("removed", |s| !is_kept(s)).await?);
+            self.pause(1500).await;
+            self.picture("kept-removed", None).await?;
+            record("the app goes on", true);
+            self.update(|s, w, cx| s.press_said(w, cx))?;
+            ensure!(self.wait("brought back", is_kept).await?);
+        }
+        Ok(())
+    }
 }

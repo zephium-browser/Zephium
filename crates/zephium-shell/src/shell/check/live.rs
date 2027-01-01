@@ -167,6 +167,92 @@ impl<H: Capture> Check<'_, H> {
         self.picture(&format!("live-{n:02}-n-pages"), None).await
     }
 
+    /// A search that is there again after the app was closed, without being
+    /// asked again. In between the same is looked for in a private window, and
+    /// another one is left the moment it is found.
+    pub(super) async fn again(&mut self, asked: &str) -> Result<()> {
+        self.host()?.borrow_mut().hold_active();
+        let stage = std::env::var("ZEPHIUM_CHECK_AGAIN").unwrap_or_default();
+        let told = self.out.with_file_name("found.txt");
+        let mut asked = asked.split('|');
+        let (one, other) = (asked.next().unwrap_or_default(), asked.next());
+        match &*stage {
+            "first" => {
+                self.finds(one).await?;
+                // The last of its pictures come after the words.
+                let (titles, pictures) = self.shows("live-01-d-found", 6000).await?;
+                record("something was found", !titles.is_empty());
+                std::fs::write(told, format!("{pictures}\n{titles}"))?;
+                let before = self.windows();
+                self.update(|_, w, cx| w.dispatch_action(Box::new(actions::PrivateWindow), cx))?;
+                let private = self.arrives("a private window", before).await?;
+                let mut cx = private.0.update(self.cx, |_, w, cx| w.to_async(cx))?;
+                let mut private = self.within(&private, &mut cx).await?;
+                private.finds(one).await?;
+                let (titles, _) = private.shows("live-02-d-private", 6000).await?;
+                record("the same was found there", !titles.is_empty());
+            }
+            "left" => {
+                self.finds(other.unwrap_or(one)).await?;
+                let (titles, _) = self.shows("live-01-d-found", 0).await?;
+                record("something was found", !titles.is_empty());
+                std::fs::write(told, format!("0\n{titles}"))?;
+            }
+            _ => {
+                let was = std::fs::read_to_string(&told)?;
+                let (had, was) = was.split_once('\n').context("nothing was found before")?;
+                let has = |s: &Shell, cx: &gpui::App| {
+                    let layer = s.search.read(cx);
+                    let there = layer.subject().is_some_and(|all| !all.hits().is_empty());
+                    there && !layer.reading() && !layer.unseen()
+                };
+                let start = Instant::now();
+                let there = self.until(20, has).await;
+                println!("SEARCH_MS 1 shown {}", start.elapsed().as_millis());
+                let (titles, pictures) = self.shows("live-01-d-found", 1200).await?;
+                record("what was found is there", there && titles == was);
+                record("its pictures are there", pictures > 0 || had == "0");
+                let asks = self.update(|s, _, _| s.store.link.feeds().searches.borrow().len())?;
+                record("nothing was asked again", asks == 0);
+            }
+        }
+        Ok(())
+    }
+
+    async fn finds(&mut self, words: &str) -> Result<()> {
+        let mut came = self.look_up(1, words).await?;
+        if matches!(came, Met::Consent | Met::OwnPage) {
+            self.pause(1500).await;
+            ensure!(reject_all(), "the engine's page is not there");
+            self.until(20, |s, _| s.place == Place::Canvas).await;
+            came = self.came_of(1, Instant::now()).await?;
+        }
+        println!("SEEN search {came:?}");
+        ensure!(came == Met::Results, "nothing was found");
+        Ok(())
+    }
+
+    /// The first titles of what was found, and how many pictures it has, a
+    /// while later.
+    async fn shows(&mut self, name: &str, later: u64) -> Result<(String, usize)> {
+        self.pause(later).await;
+        let (titles, pictures) = self.update(|s, _, cx| {
+            let layer = s.search.read(cx);
+            let hits = layer.subject().map(|all| all.hits()).unwrap_or_default();
+            let titles = hits.iter().map(|hit| hit.first.item.title.as_str());
+            // Its films are not kept, and come after the first pages.
+            let titles = titles.take(3).collect::<Vec<_>>().join("\n");
+            let pictures = layer.lend().map(|lent| lent.pictures());
+            let pictures = pictures.map_or(0, |all| crate::shell::search::how_many_show(&all));
+            (titles, pictures)
+        })?;
+        println!("SEEN {pictures} pictures");
+        if later > 0 {
+            self.picture(name, None).await?;
+        }
+        Ok((titles, pictures))
+    }
+
     async fn came_of(&mut self, n: usize, start: Instant) -> Result<Met> {
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {

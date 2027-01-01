@@ -617,8 +617,11 @@ pub(super) fn together(shots: &mut Shots) -> anyhow::Result<()> {
         let far = crate::shell::camera::fit(all, s.area(), 0.05, 1.);
         s.canvas.update(cx, |c, cx| c.set_camera(far, cx));
         let canvas = s.canvas.read(cx);
-        at.map(|at| {
-            let at = canvas.camera().screen(at.center(), canvas.viewport());
+        [first, second].map(|id| {
+            let layers = s.searches.iter().map(|stander| stander.layer.read(cx));
+            let mut names = layers.filter(|layer| layer.card() == Some(id));
+            let name = names.find_map(|layer| layer.a_name()).expect("it is there");
+            let at = canvas.camera().screen(name, canvas.viewport());
             gpui::point(gpui::px(at.x), gpui::px(at.y))
         })
     })?;

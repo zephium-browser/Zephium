@@ -1,16 +1,16 @@
 //! Where everything of a search stands: its answer, its pictures, its pages and
 //! what else there is beside them. All of it is measured from its corner.
 
+mod columns;
 mod fit;
 pub mod form;
-mod pair;
 mod steps;
 mod stills;
 pub mod wall;
 
 use crate::{Point, Rect};
+pub use columns::Columns;
 pub use fit::{fit, Fit};
-pub use pair::{pair, pair_in, Columns, Halves, PairPlace, PairPlan};
 pub use steps::{steps, Cells, StepsPlan, UNDER};
 pub use stills::{stills, stills_high};
 
@@ -271,6 +271,11 @@ pub fn band(ratios: &[f32], width: f32, most: usize) -> Vec<Rect> {
         y += height + NEAR;
     }
     out
+}
+
+/// What can be done with two that stand together, in lines under them.
+pub fn under_both(widths: &[f32], y: f32, end: f32) -> Vec<Rect> {
+    line(widths, -PAD, y, end, 4., FOOT)
 }
 
 fn line(widths: &[f32], x: f32, y: f32, end: f32, gap: f32, high: f32) -> Vec<Rect> {

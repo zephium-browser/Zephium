@@ -1,22 +1,29 @@
-//! Two searches held against each other: the second of them shows both, each in
-//! a column of its own, with what is known of both in rows across them. The
+//! Two searches held against each other: the second of them shows both, with
+//! the same questions between them and what is known of each. The
 //! first stays where it stands. They stay together until they are taken apart,
 //! and the second can be looked at alone and gone back from.
 
-use super::place::{Below, AIR};
+use super::place::Below;
 use super::*;
 use gpui::prelude::FluentBuilder as _;
-use gpui::{div, px, AnyElement, App, IntoElement as _, ParentElement as _, Pixels, Styled as _};
+use gpui::{div, AnyElement, IntoElement as _, ParentElement as _, Pixels, Styled as _};
 use url::Url;
-use zephium_canvas::model::search::{self as model, PairPlace, PairPlan, SheetPlace};
+use zephium_canvas::model::search::{self as model, SheetPlace};
 use zephium_host::cards::runs::regional;
 use zephium_search::{without_length, Pair, Request};
-use zephium_ui::parts::found::{Head, Held, HeldName, Pane, Scale, Shelf, Told, Whose};
+use zephium_ui::parts::block::{Duel, Held, Measure, Measured, Val};
+use zephium_ui::parts::found::{Head, Scale, Shelf, Still};
 use zephium_ui::parts::Typed as _;
-use zephium_ui::tokens::{line, radius, space, text, Depth, Look};
+use zephium_ui::tokens::{line, radius, size, space, text, Depth, Look};
 
-/// The most pictures of each. In half the width more are too small to see.
-const SHOTS: usize = 4;
+/// From what folds both away to the two of them, and from there to what can be
+/// done with them.
+const UNDER: f32 = 18.;
+const FOOT_AIR: f32 = 14.;
+/// So many pictures of each are asked for. One of them may not come.
+const SHOTS: usize = 2;
+/// So many rows wait for what is known of the second.
+const WAITS: usize = 4;
 
 /// The search this one stands beside.
 pub(super) struct Other {
@@ -70,42 +77,75 @@ impl EventEmitter<Compare> for SearchLayer {}
 pub struct Unlike;
 impl EventEmitter<Unlike> for SearchLayer {}
 
-/// What stands in the two columns.
+/// What is known of both, and where it stands.
 #[derive(Default)]
 pub(super) struct Halves {
-    pub place: PairPlace,
     pub pair: Pair,
-    /// The pictures of each, by their place in its sheet.
-    pub shots: [Vec<usize>; 2],
-    /// Their addresses, and the shape each was given.
-    pub order: [Vec<(Url, f32)>; 2],
-    /// One that has none shows what it is as shops do.
-    pub sold: [Option<zephium_search::Picture>; 2],
+    /// What each is seen by.
+    seen: [Option<zephium_search::Picture>; 2],
+    lines: Vec<Line>,
+    /// What folds both away, and where the two stand.
+    name: Rect,
+    all: Rect,
+    sides: [Rect; 2],
+    cells: Vec<[Rect; 2]>,
+}
+
+/// One thing that is known of both.
+struct Line {
+    name: String,
+    of: [Value; 2],
+    /// It is read first.
+    loud: bool,
+}
+
+#[derive(Default)]
+struct Value {
+    says: String,
+    /// The page it is from, and whose that is.
+    page: Option<Url>,
+    whose: Option<String>,
+    best: bool,
 }
 
 impl Halves {
-    /// Both have as many pictures: a hole beside one looks broken.
-    fn level(&mut self, sold: [Option<zephium_search::Picture>; 2]) {
-        if self.shots.iter().any(Vec::is_empty) {
-            self.shots = Default::default();
-            self.order = Default::default();
-            self.sold = sold;
-        }
-        if self.sold.iter().any(Option::is_none) {
-            self.sold = Default::default();
-        }
-        let shots = self.shots[0].len().min(self.shots[1].len());
-        self.shots.iter_mut().for_each(|one| one.truncate(shots));
-        for (order, shots) in self.order.iter_mut().zip(&self.shots) {
-            order.truncate(shots.len());
-        }
+    pub(super) fn shows(&self, url: &Url) -> bool {
+        self.seen.iter().flatten().any(|seen| seen.url == *url)
     }
+}
 
-    /// The rows with both values: where they differ, and then what is the
-    /// same for both.
-    fn rows(&self) -> usize {
-        self.pair.rows.len() + self.pair.both.len()
-    }
+/// What they cost, where they differ, and then what is the same for both.
+fn lines_of(pair: &Pair) -> Vec<Line> {
+    let value = |says: &String| Value {
+        says: says.clone(),
+        ..Value::default()
+    };
+    let price = match &pair.prices {
+        [Some(one), Some(other)] => Some(Line {
+            name: Pair::LOWEST.to_owned(),
+            of: [value(one), value(other)],
+            loud: true,
+        }),
+        _ => None,
+    };
+    let rows = pair.rows.iter().map(|row| Line {
+        name: row.name.clone(),
+        of: std::array::from_fn(|i| Value {
+            page: row.values[i].of.clone(),
+            whose: row.values[i].whose.clone(),
+            best: row.share.is_some_and(|share| share[i] > share[1 - i]),
+            ..value(&row.values[i].value)
+        }),
+        loud: row.is_price(),
+    });
+    let same = pair.both.iter().map(|(name, says)| Line {
+        name: name.clone(),
+        of: [value(says), value(says)],
+        loud: false,
+    });
+    let mut all: Vec<_> = price.into_iter().chain(rows).chain(same).collect();
+    all.sort_by_key(|line| !line.loud);
+    all
 }
 
 /// The marks of the sites a sheet names, and its small pictures.
@@ -142,10 +182,12 @@ fn pictures(sheet: &Sheet) -> indexmap::IndexSet<Url> {
 /// What is around a search that would take the one in the hand, and begins
 /// this far down in the canvas.
 pub(super) fn taking(top: Pixels, look: &Look) -> AnyElement {
+    // Over it, as the one in the hand lies on it, but never under the bar.
     let below = crate::shell::head::bar() + space::s12();
+    let over = -(size::control_m() + space::s4());
     let says = div()
         .absolute()
-        .top((below - top).max(space::s12()))
+        .top((below - top).max(over))
         .left(space::s12())
         .px(space::s12())
         .py(space::s6())
@@ -161,7 +203,8 @@ pub(super) fn taking(top: Pixels, look: &Look) -> AnyElement {
         .rounded(radius::card())
         .border(line::focus())
         .border_color(look.focus)
-        .child(says)
+        // The one in the hand lies on all this, and would hide the words.
+        .child(gpui::deferred(says))
         .into_any_element()
 }
 
@@ -338,16 +381,12 @@ impl SearchLayer {
         self.reads.forget(own.into_iter(), cx);
     }
 
-    /// Asks for the pictures of both, each as large as it is seen here.
+    /// Asks for what each of the two is seen by.
     pub(super) fn ask_for_both(&mut self, cx: &mut Context<Self>) {
         for sheet in [0, 1].map(|i| self.half(i).cloned()).into_iter().flatten() {
-            self.load_shots(&sheet, 2 * SHOTS, cx);
-            if sheet.shots.is_empty() {
-                let pages = sheet.wares.iter().chain(&sheet.pages);
-                let pages = pages.filter(|page| page.price.is_some());
-                for picture in pages.filter_map(|page| page.picture.as_ref()) {
-                    self.load(&picture.url, 256, cx);
-                }
+            self.load_shots(&sheet, SHOTS, cx);
+            for picture in Self::in_shops(&sheet).take(SHOTS) {
+                self.load(&picture.url, super::reads::LARGE, cx);
             }
         }
     }
@@ -370,125 +409,122 @@ impl SearchLayer {
 
     /// Where both stand, and what is around them.
     pub(super) fn lay_both(&mut self, cx: &mut Context<Self>) -> Option<SheetPlace> {
-        let sheets = [self.half(0).cloned(), self.half(1).cloned()];
-        let late = self.is_late();
-        let mut halves = Halves {
-            order: self.laid.halves.take().unwrap_or_default().order,
+        let sheets = [0, 1].map(|i| self.half(i).cloned());
+        let pair = match &sheets {
+            [Some(one), Some(other)] => Pair::of(one, other),
+            _ => Pair::default(),
+        };
+        let seen = sheets.each_ref();
+        let seen = seen.map(|sheet| self.seen_by(sheet.as_ref()?));
+        self.laid.kept = (seen.iter().flatten()).map(|p| p.url.clone()).collect();
+        self.laid.awaited = false;
+        self.laid.halves = Some(Halves {
+            lines: lines_of(&pair),
+            pair,
+            seen,
             ..Halves::default()
+        });
+        let (still, one) = (Shelf::default(), Scale(1.));
+        let duel = self.duel_of_both(false, one)?;
+        let wide = duel.wide;
+        let name = self.names(still, one)?.height(wide, cx);
+        let name = Rect::new(0., 0., wide, name);
+        let all = Rect::new(0., name.end().y + UNDER, wide, duel.height(cx));
+        let rect = |at: gpui::Bounds<f32>| {
+            let (from, size) = (at.origin, at.size);
+            Rect::new(from.x, all.origin.y + from.y, size.width, size.height)
         };
-        let mut awaited = false;
-        for (i, sheet) in sheets.iter().enumerate() {
-            let Some(sheet) = sheet else {
-                awaited = true;
-                continue;
-            };
-            let mut places = self.settle(sheet, &halves.order[i], false, late);
-            awaited |= places.awaited;
-            places.band.truncate(SHOTS);
-            places.order.truncate(SHOTS);
-            halves.shots[i] = places.band;
-            halves.order[i] = places.order;
-            if halves.shots[i].is_empty() {
-                halves.sold[i] = self.in_shops(sheet);
-            }
-        }
-        if let [Some(a), Some(b)] = &sheets {
-            halves.pair = Pair::of(a, b);
-            if !awaited {
-                halves.level([self.in_shops(a), self.in_shops(b)]);
-            }
-        }
-        let sold = halves.sold.iter().flatten().map(|picture| &picture.url);
-        let kept = halves.order.iter().flatten().map(|(url, _)| url);
-        self.laid.kept = kept.chain(sold).cloned().collect();
-        self.laid.awaited = awaited;
-        self.laid.halves = Some(halves);
-        let high = self.room.y - AIR;
-        let mut stands: Option<(bool, PairPlace)> = None;
-        for before in self.breadth.ways() {
-            self.laid.before = *before;
-            let place = model::pair_in(self.plan_both(cx)?, high);
-            let better =
-                |(_, other): &(bool, PairPlace)| other.size.y > high && place.size.y < other.size.y;
-            if stands.as_ref().is_none_or(better) {
-                stands = Some((*before, place));
-            }
-        }
-        let (before, place) = stands?;
-        self.laid.before = before;
-        let around = SheetPlace {
-            name: place.name,
-            foot: place.foot.clone(),
-            size: place.size,
+        let (sides, cells) = duel.places(cx);
+        let feet = self.laid.below.iter();
+        let feet = feet.map(|below| self.foot(*below, still, one).width(cx));
+        let feet: Vec<f32> = feet.collect();
+        let foot = model::under_both(&feet, all.end().y + FOOT_AIR, wide);
+        let end = foot.last().map_or(all.end().y, |at| at.end().y);
+        let halves = self.laid.halves.as_mut()?;
+        (halves.name, halves.all) = (name, all);
+        halves.sides = sides.map(rect);
+        halves.cells = cells.into_iter().map(|both| both.map(rect)).collect();
+        Some(SheetPlace {
+            name,
+            foot,
+            size: Point::new(wide, end),
             ..SheetPlace::default()
-        };
-        self.laid.halves.as_mut()?.place = place;
-        Some(around)
+        })
     }
 
-    /// The picture of a thing as shops show it, from what the engine knows of
-    /// it or from the first page that sells it. One on its way has its place.
-    fn in_shops(&self, sheet: &Sheet) -> Option<zephium_search::Picture> {
+    /// As it is sold, or else as it is known.
+    fn seen_by(&self, sheet: &Sheet) -> Option<zephium_search::Picture> {
+        let all = Self::in_shops(sheet);
+        let known = sheet.shots.iter().map(|shot| &shot.picture);
+        let all = all.chain(known).filter(|p| self.reads.may_come(&p.url));
+        // One that is there says more than a better one that is not.
+        let there = |p: &&zephium_search::Picture| self.reads.still(&p.url).is_some();
+        let first = all.clone().next();
+        all.clone().find(there).or(first).cloned()
+    }
+
+    /// The pictures of a thing as shops show it, from what the engine knows of
+    /// it or from the pages that sell it.
+    fn in_shops(sheet: &Sheet) -> impl Iterator<Item = &zephium_search::Picture> + Clone {
         let pages = sheet.wares.iter().chain(&sheet.pages);
         let sold = pages.filter(|page| page.price.is_some() && !page.is_story);
-        let mut pictures = sold.filter_map(|page| page.picture.as_ref());
-        pictures
-            .find(|picture| !self.reads.is_lost(&picture.url))
-            .cloned()
+        sold.filter_map(|page| page.picture.as_ref())
     }
 
-    /// Where its two columns are.
-    fn columns(&self) -> model::Halves {
-        self.breadth.halves(self.laid.before)
-    }
-
-    fn plan_both(&self, cx: &App) -> Option<PairPlan> {
-        let (one, still) = (Scale(1.), Shelf::default());
+    /// Both, with what is known of them between them. Until the second is there
+    /// its place waits for it.
+    fn duel_of_both(&self, dark: bool, scale: Scale) -> Option<Duel> {
         let halves = self.laid.halves.as_ref()?;
-        let wide = self.columns().wide;
-        let head = |i| {
-            self.half_head(i, still, one)
-                .map_or(0., |head| head.height(wide, cx))
+        let both = self.both()?;
+        let mut of = [0, 1].map(|i| Held {
+            name: both[i].thing(),
+            why: self.half_says(i).into(),
+            picture: match (&halves.seen[i], self.half(i)) {
+                (None, None) => Still::Coming,
+                (None, _) => Still::None,
+                (seen, _) => match self.goods(seen.as_ref(), dark) {
+                    Still::None => Still::Coming,
+                    there => there,
+                },
+            },
+            ..Held::default()
+        });
+        // A hole beside a picture says that something is missing.
+        if of.iter().any(|held| held.picture.is_none()) {
+            of.iter_mut().for_each(|held| held.picture = Still::None);
+        }
+        let waits = [0, 1].iter().any(|i| self.half(*i).is_none());
+        let coming = Measured {
+            value: Val::Coming,
+            ..Measured::default()
         };
-        let words = |i| {
-            self.half_words(i, one)
-                .map_or(0., |told| told.height(wide, cx))
-        };
-        let large = |i: usize| {
-            let sheet = self.half(i);
-            let is_large = |n: &&usize| {
-                let shot = sheet.and_then(|sheet| sheet.shots.get(**n));
-                shot.is_some_and(|shot| !shot.is_small())
-            };
-            halves.shots[i].iter().take_while(is_large).count()
-        };
-        let shapes = |i: usize| halves.order[i].iter().map(|(_, shape)| *shape).collect();
-        let high = |row: usize| {
-            let value = |i| self.held(row, i, still, one);
-            let values = [value(0), value(1)].into_iter().flatten();
-            values.map(|held| held.height(cx)).fold(0., f32::max)
-        };
-        Some(PairPlan {
-            breadth: self.breadth,
-            before: self.laid.before,
-            low: 0.,
-            name: self
-                .names(still, one)
-                .map_or(0., |head| head.height(self.columns().names, cx)),
-            heads: [head(0), head(1)],
-            shots: [shapes(0), shapes(1)],
-            large: [large(0), large(1)],
-            sold: halves.sold.iter().any(Option::is_some),
-            awaited: self.laid.awaited,
-            rows: (0..halves.rows()).map(high).collect(),
-            names: vec![HeldName::height(); halves.rows()],
-            words: [words(0), words(1)],
-            foot: self
-                .laid
-                .below
-                .iter()
-                .map(|below| self.foot(*below, still, one).width(cx))
+        let waits = (0..WAITS).filter(|_| waits).map(|_| Measure {
+            cells: vec![coming.clone(); 2],
+            ..Measure::default()
+        });
+        let lines = halves.lines.iter().map(|line| Measure {
+            name: line.name.clone().into(),
+            cells: (line.of.iter())
+                .map(|value| Measured {
+                    value: regional(&value.says).into(),
+                    best: value.best,
+                    from: (value.page.as_ref())
+                        .and_then(|page| self.site_icon(page, None))
+                        .map(|icon| self.icons.tune(icon, dark)),
+                    ..Measured::default()
+                })
                 .collect(),
+            loud: line.loud,
+        });
+        Some(Duel {
+            name: SharedString::default(),
+            of,
+            by: lines.chain(waits).collect(),
+            per: SharedString::default(),
+            taken: None,
+            does: None,
+            wide: self.breadth.whole.min(Duel::WIDE),
+            scale,
         })
     }
 
@@ -496,116 +532,40 @@ impl SearchLayer {
     pub(super) fn names(&self, shelf: Shelf, scale: Scale) -> Option<Head> {
         let mut head = self.bare_head(shelf, scale)?;
         head.name = "Compared".into();
-        head.wide = self.columns().names;
+        // Each of the two has its own.
+        head.time = SharedString::default();
+        head.wide = self.breadth.whole.min(Duel::WIDE);
         Some(head)
     }
 
-    fn half_head(&self, i: usize, shelf: Shelf, scale: Scale) -> Option<Head> {
-        let both = self.both()?;
-        let mut head = Head {
-            name: both[i].thing(),
-            grand: true,
-            next: both[1 - i].thing(),
-            time: SharedString::default(),
-            wide: self.columns().wide,
-            leads: true,
-            ..self.bare_head(shelf, scale)?
-        };
+    /// What is told of one of them: the short answer to it, or what it is.
+    fn half_says(&self, i: usize) -> String {
         let Some(sheet) = self.half(i) else {
-            head.state = self.state().into();
-            return Some(head);
+            return self.state().to_string();
         };
-        head.icon = self.own_icon(sheet);
-        head.about = without_length(sheet.about.as_deref().unwrap_or_default()).into();
-        let halves = self.laid.halves.as_ref();
-        if let Some(price) = halves.and_then(|halves| halves.pair.prices[i].as_deref()) {
-            let price = format!("From {}", regional(price));
-            head.about = match head.about.is_empty() {
-                true => price.into(),
-                false => format!("{} · {price}", head.about).into(),
-            };
-        }
-        let said = sheet.said.as_ref().filter(|said| !said.said.is_empty());
-        if let Some(said) = said {
-            head.said = Some((said.asked.clone().into(), said.said.clone().into()));
-            head.about = said.note.clone().into();
-            head.grand = false;
-        }
-        Some(head)
-    }
-
-    fn half_words(&self, i: usize, scale: Scale) -> Option<Told> {
-        let words = self.half(i)?.words.clone()?;
-        Some(Told {
-            words: words.into(),
-            whose: None,
-            grand: false,
-            wide: self.columns().wide,
-            shelf: Shelf::default(),
-            scale,
-        })
-    }
-
-    /// What a row says of one of them.
-    fn held(&self, row: usize, i: usize, shelf: Shelf, scale: Scale) -> Option<Held> {
-        let halves = self.laid.halves.as_ref()?;
-        let wide = self.columns().wide;
-        let pair = &halves.pair;
-        let Some(differs) = pair.rows.get(row) else {
-            let (_, value) = pair.both.get(row - pair.rows.len())?;
-            return Some(Held {
-                value: match i {
-                    0 => regional(value).into(),
-                    _ => "The same".into(),
-                },
-                amount: false,
-                share: None,
-                same: i > 0,
-                whose: None,
-                wide,
-                shelf,
-                scale,
-            });
-        };
-        let told = &differs.values[i];
-        Some(Held {
-            value: regional(&told.value).into(),
-            amount: differs.amounts,
-            share: differs.share.map(|share| share[i]),
-            same: false,
-            // The name of the row is that of the site where it is of one.
-            whose: told
-                .whose
-                .as_ref()
-                .zip(told.of.as_ref())
-                .map(|(name, url)| Whose {
-                    name: name.clone().into(),
-                    icon: self.site_icon(url, None),
-                }),
-            wide,
-            shelf,
-            scale,
-        })
+        let said = sheet.said.as_ref().map(|said| said.said.clone());
+        let about = without_length(sheet.about.as_deref().unwrap_or_default());
+        let all = [said, sheet.words.clone(), Some(about)];
+        let mut all = all.into_iter().flatten();
+        all.find(|says| !says.is_empty()).unwrap_or_default()
     }
 
     /// The page that says it.
     pub(super) fn held_page(&self, row: usize, i: usize) -> Option<(CardId, &Url, SharedString)> {
-        let halves = self.laid.halves.as_ref()?;
-        let held = halves.pair.rows.get(row)?;
+        let line = self.laid.halves.as_ref()?.lines.get(row)?;
         let card = self.both()?[i].card()?;
-        Some((card, held.values[i].of.as_ref()?, held.name.clone().into()))
+        Some((card, line.of[i].page.as_ref()?, line.name.clone().into()))
     }
 
     pub(super) fn name_both(&self) -> Vec<(Spot, u64, Rect)> {
         let (Some(halves), Some(both)) = (&self.laid.halves, self.both()) else {
             return Vec::new();
         };
-        let place = &halves.place;
         // Each comes out of its own line, and goes back there.
         let keys = both.map(place::row_key);
-        let mut out = vec![(Spot::Name, key("both") ^ keys[0] ^ keys[1], place.name)];
-        out.extend((0..2).map(|i| (Spot::Half(i), keys[i], place.sides[i])));
-        for (row, (_, _, values)) in place.rows.iter().enumerate() {
+        let mut out = vec![(Spot::Name, key("both") ^ keys[0] ^ keys[1], halves.name)];
+        out.extend((0..2).map(|i| (Spot::Half(i), keys[i], halves.sides[i])));
+        for (row, values) in halves.cells.iter().enumerate() {
             for (i, at) in values.iter().enumerate() {
                 if let Some((_, url, name)) = self.held_page(row, i) {
                     let id = keys[i] ^ key(url.as_str()).rotate_left(9) ^ key(&name);
@@ -616,7 +576,8 @@ impl SearchLayer {
         out
     }
 
-    /// One of the two with its pictures, or a value that leads to its page.
+    /// What is pressed of them: one of the two, or a value that leads to its
+    /// page.
     pub(super) fn half_face(
         &self,
         spot: Spot,
@@ -624,97 +585,40 @@ impl SearchLayer {
         scale: Scale,
         look: &Look,
     ) -> Option<(AnyElement, SharedString)> {
-        let tuned = |icon| self.icons.tune(icon, look.is_dark());
-        let i = match spot {
+        let corner = scale.of(radius::groove());
+        let face = div()
+            .relative()
+            .size_full()
+            .rounded(corner)
+            .when(shelf.over, |el| el.bg(look.fill.quiet))
+            .when(shelf.focused, |el| {
+                el.child(zephium_ui::material::focus_ring(corner, look))
+            });
+        match spot {
             Spot::Name => {
                 let head = self.names(shelf, scale)?;
                 let [one, other] = self.both()?.map(Row::thing);
                 let name = format!("{one} and {other}");
-                return Some((head.into_any_element(), name.into()));
+                Some((head.into_any_element(), name.into()))
             }
+            Spot::Half(i) => Some((face.into_any_element(), self.both()?[i].thing())),
             Spot::Held(row, i) => {
-                let mut held = self.held(row, i, shelf, scale)?;
-                if let Some(whose) = &mut held.whose {
-                    whose.icon = whose.icon.take().map(tuned);
-                }
-                let (_, _, name) = self.held_page(row, i)?;
-                let name = format!("{name}, {}", held.value);
-                return Some((held.into_any_element(), name.into()));
+                let (_, url, name) = self.held_page(row, i)?;
+                let value = &self.laid.halves.as_ref()?.lines.get(row)?.of[i];
+                let site = (value.whose.clone())
+                    .or_else(|| crate::media::site_name(url.as_str()))
+                    .unwrap_or_default();
+                let name = format!("{name}, {}, {site}", regional(&value.says));
+                Some((face.into_any_element(), name.into()))
             }
-            Spot::Half(i) => i,
-            _ => return None,
-        };
-        let mut head = self.half_head(i, shelf, scale)?;
-        head.icon = head.icon.map(tuned);
-        let name = head.name.clone();
-        let halves = self.laid.halves.as_ref()?;
-        let (place, side) = (&halves.place, halves.place.sides[i]);
-        let sheet = self.half(i);
-        let large = halves.shots[i].iter();
-        let large = large.map(|n| sheet?.shots.get(*n).map(|shot| &shot.picture));
-        let sold = halves.sold[i].iter().map(Some);
-        let shots = large.chain(sold).zip(&place.shots[i]);
-        let shots = shots.filter_map(|(picture, at)| {
-            let at = at.translated(Point::default() - side.origin);
-            let pane = Pane {
-                still: self.picture(Some(picture?)),
-                corner: radius::groove(),
-                scale,
-            };
-            let there = div()
-                .absolute()
-                .left(px(at.origin.x * scale.0))
-                .top(px(at.origin.y * scale.0))
-                .w(px(at.size.x * scale.0))
-                .h(px(at.size.y * scale.0));
-            Some(there.child(pane))
-        });
-        let head_high = place.heads[i].size.y;
-        let face = div()
-            .relative()
-            .size_full()
-            .child(div().h(px(head_high * scale.0)).child(head))
-            .children(shots)
-            .when(shelf.focused, |el| {
-                el.child(zephium_ui::material::focus_ring(
-                    scale.of(radius::groove()),
-                    look,
-                ))
-            });
-        Some((face.into_any_element(), name))
+            _ => None,
+        }
     }
 
-    /// What stands there and leads nowhere.
-    pub(super) fn both_things(&self, scale: Scale) -> Vec<(Rect, AnyElement)> {
-        let Some(halves) = &self.laid.halves else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let all = self.columns();
-        let names = halves.pair.rows.iter().map(|row| &row.name);
-        let names = names.chain(halves.pair.both.iter().map(|(name, _)| name));
-        for ((row, name), (whole, _, values)) in names.enumerate().zip(&halves.place.rows) {
-            let name = HeldName {
-                name: name.clone().into(),
-                wide: all.names,
-                over: !all.before,
-                scale,
-            };
-            out.push((*whole, name.into_any_element()));
-            for (i, at) in values.iter().enumerate() {
-                if self.held_page(row, i).is_none()
-                    && let Some(held) = self.held(row, i, Shelf::default(), scale)
-                {
-                    out.push((*at, held.into_any_element()));
-                }
-            }
-        }
-        for (i, at) in halves.place.words.iter().enumerate() {
-            if let Some(told) = self.half_words(i, scale) {
-                out.push((*at, told.into_any_element()));
-            }
-        }
-        out
+    /// Both of them, under what can be pressed.
+    pub(super) fn both_things(&self, dark: bool, scale: Scale) -> Option<(Rect, AnyElement)> {
+        let all = self.laid.halves.as_ref()?.all;
+        Some((all, self.duel_of_both(dark, scale)?.into_any_element()))
     }
 
     /// Holds on to the pictures that are drawn.
@@ -722,41 +626,42 @@ impl SearchLayer {
         let Some(halves) = &self.laid.halves else {
             return;
         };
-        let shots = halves.order.iter().flatten().map(|(url, _)| url.clone());
-        let shots: Vec<Url> = shots.collect();
+        let seen = halves.seen.iter().flatten().map(|seen| seen.url.clone());
+        let seen: Vec<Url> = seen.collect();
         // What each shows alone is there when it is looked at alone.
         let sheets = [0, 1].map(|i| self.half(i).cloned());
         let sheets = sheets.iter().flatten();
-        for url in sheets.flat_map(|sheet| small(sheet)).chain(&shots) {
+        for url in sheets.flat_map(|sheet| small(sheet)).chain(&seen) {
             self.reads.show(url);
         }
     }
 }
 
 #[test]
-fn neither_side_has_a_hole_where_the_other_has_a_picture() {
-    let picture = |id: &str| zephium_search::Picture {
-        url: Url::parse(&format!("https://pictures.test/{id}")).unwrap(),
-        width: None,
-        height: None,
-        shape: None,
+fn what_they_cost_is_read_first_and_what_is_the_same_last() {
+    let row = |name: &str, one: &str, other: &str, share| {
+        let mut row = zephium_search::Held {
+            name: name.to_owned(),
+            values: Default::default(),
+            amounts: true,
+            share,
+        };
+        row.values[0].value = one.to_owned();
+        row.values[1].value = other.to_owned();
+        row
     };
-    let shot = |id: &str| (picture(id).url, 1.);
-    let mut halves = Halves {
-        shots: [vec![0, 1, 2], vec![0]],
-        order: [vec![shot("a"), shot("b"), shot("c")], vec![shot("d")]],
-        ..Halves::default()
+    let pair = Pair {
+        both: vec![("Made in".into(), "Japan".into())],
+        rows: vec![
+            row("Rating", "4.5", "4.1", Some([0.9, 0.82])),
+            row(Pair::LOWEST, "$300", "$250", None),
+        ],
+        prices: Default::default(),
     };
-    halves.level([Some(picture("sold")), None]);
-    assert_eq!(halves.shots, [vec![0], vec![0]]);
-    assert_eq!(halves.order[0].len(), 1);
-    assert!(halves.sold.iter().all(Option::is_none));
-
-    halves.shots[1].clear();
-    halves.level([Some(picture("one")), Some(picture("other"))]);
-    assert!(halves.shots.iter().all(Vec::is_empty));
-    assert!(halves.sold.iter().all(Option::is_some));
-
-    halves.level([Some(picture("one")), None]);
-    assert!(halves.sold.iter().all(Option::is_none));
+    let lines = lines_of(&pair);
+    let names: Vec<_> = lines.iter().map(|line| &*line.name).collect();
+    assert_eq!(names, [Pair::LOWEST, "Rating", "Made in"]);
+    assert!(lines[0].loud && !lines[0].of[1].best);
+    assert_eq!([0, 1].map(|i| lines[1].of[i].best), [true, false]);
+    assert_eq!(lines[2].of[1].says, "Japan");
 }

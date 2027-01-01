@@ -124,6 +124,14 @@ impl Shell {
     }
 }
 
+fn no_wider(image: image::RgbaImage, most: u32) -> image::RgbaImage {
+    let (wide, high) = image.dimensions();
+    match wide > most {
+        true => image::imageops::thumbnail(&image, most, (high * most / wide).max(1)),
+        false => image,
+    }
+}
+
 impl Shell {
     pub(super) fn leave_library(&mut self, cx: &mut Context<Self>) {
         let library = &mut self.everyday.library;
@@ -187,15 +195,33 @@ impl Shell {
                 let high = high.min(wide * 5 / 8).max(1);
                 image = image::imageops::crop_imm(&image, 0, 0, wide, high).to_image();
                 // No larger than it is drawn: a wall shows many at once.
-                let most = if small { SMALL } else { LARGE };
-                if wide > most {
-                    let high = high * most / wide;
-                    image = image::imageops::thumbnail(&image, most, high.max(1));
-                }
+                let image = no_wider(image, if small { SMALL } else { LARGE });
                 Seen::Picture(Arc::new(crate::media::render(image)))
             }
         };
         self.seen_as((SharedString::from(url.to_owned()), small), read, cx)
+            .picture()
+    }
+
+    /// The first picture of what was searched for.
+    pub(in crate::shell) fn found_picture(
+        &mut self,
+        card: CardId,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        let read = move |s: &Self| {
+            let read = s.store.link.found_pictures(card);
+            async move {
+                match read.await.into_iter().next() {
+                    Some((.., image)) => {
+                        let image = crate::media::render(no_wider(image, SMALL));
+                        Seen::Picture(Arc::new(image))
+                    }
+                    None => Seen::None,
+                }
+            }
+        };
+        self.seen_as((format!("found {card}").into(), true), read, cx)
             .picture()
     }
 
@@ -283,7 +309,7 @@ impl Shell {
             release(cx),
         );
         let forget = self.store.link.forget_site_pictures(site);
-        cx.background_executor().spawn(forget).detach();
+        cx.spawn(async move |_, _| forget.await).detach();
     }
 
     /// A page of the workspace was drawn, and this is its picture.
@@ -327,6 +353,7 @@ impl Shell {
             if kept.await {
                 let _ = this.update(cx, |this, cx| {
                     this.forget_picture_of(&key, cx);
+                    this.cover_again(id, cx);
                 });
             }
         })

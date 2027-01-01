@@ -3,7 +3,7 @@
 //! the keys for back and forward, or from the sidebar.
 
 use gpui::{Context, SharedString, Window};
-use zephium_canvas::model::{Point, Rect};
+use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Reach;
 use zephium_core::tasks::Date;
 
@@ -11,10 +11,53 @@ use super::places::words;
 use super::{Place, Shell};
 use crate::model::WorkspaceId;
 
+/// Whoever was away for so long comes back to the day it is.
+const AWAY: i64 = 30 * 60_000;
 /// So much of the view another day comes in from the side.
 const ASIDE: f32 = 0.6;
 
+/// How the day in front came there, and when somebody was last at it.
+#[derive(Default)]
+pub(super) struct Day {
+    was_today: bool,
+    seen: i64,
+    view: Camera,
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
 impl Shell {
+    /// Another canvas is in front.
+    pub(super) fn came_to_day(&mut self) {
+        (self.day.was_today, self.day.seen) = (self.is_today(), now());
+    }
+
+    /// Somebody is here: the view goes somewhere, or the window comes and goes.
+    pub(super) fn is_at_day(&mut self, view: Option<Camera>) {
+        if view.is_none_or(|view| view != self.day.view) {
+            self.day.view = view.unwrap_or(self.day.view);
+            self.day.seen = now();
+        }
+    }
+
+    /// Who comes back after midnight finds the day it is, and not the evening
+    /// before. While they are still at that, it stays.
+    pub(super) fn begin_day(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let writes = self.field.open || self.writes_note(window, cx);
+        if let Some(today) = self.day_begins(now()).filter(|_| !writes) {
+            self.switch_workspace(today, window, cx);
+        }
+    }
+
+    fn day_begins(&self, now: i64) -> Option<WorkspaceId> {
+        let (today, _) = self.day_now()?;
+        let left = self.place == Place::Canvas && self.places.open.is_none();
+        let is_over = self.day.was_today && self.day_here().is_some() && !self.is_today();
+        (left && is_over && now - self.day.seen >= AWAY).then_some(today)
+    }
+
     /// The day the canvas in front is of. A private window has none: nothing
     /// in it is there tomorrow.
     pub(super) fn day_here(&self) -> Option<Date> {
@@ -142,6 +185,37 @@ mod tests {
     use super::*;
     use crate::shell::bench::run;
     use zephium_core::product::PastDay;
+
+    #[test]
+    fn a_new_day_begins_for_who_was_away_and_not_under_their_hand() -> anyhow::Result<()> {
+        run(|b| {
+            b.update(|s, _, cx| {
+                let (evening, day) = s.day_now().expect("the bench opens on Today");
+                s.came_to_day();
+                let seen = s.day.seen;
+                assert_eq!(s.day_begins(seen + AWAY), None, "it is still that day");
+                // Midnight.
+                let state = std::sync::Arc::make_mut(&mut s.store.state);
+                let places = std::sync::Arc::make_mut(&mut state.places);
+                let mut active = places.active.clone();
+                let morning = WorkspaceId::from(77);
+                let row = active.iter_mut().find(|row| row.id == evening).unwrap();
+                (row.id, row.day) = (morning, day.add_days(1));
+                places.active = active;
+                assert!(!s.is_today());
+                assert_eq!(s.day_begins(seen + AWAY - 1), None, "they are still at it");
+                assert_eq!(s.day_begins(seen + AWAY), Some(morning));
+                // The view went somewhere a moment ago.
+                let view = s.canvas.read(cx).camera();
+                s.is_at_day(Some(Camera::new(view.center + Point::new(9., 0.), 1.)));
+                s.day.seen = seen + AWAY;
+                assert_eq!(s.day_begins(seen + AWAY + 1), None);
+                // Who went back to a day to read it stays there.
+                s.day.was_today = false;
+                assert_eq!(s.day_begins(seen + 9 * AWAY), None);
+            })
+        })
+    }
 
     #[test]
     fn one_goes_from_a_day_to_the_ones_that_hold_something() -> anyhow::Result<()> {
