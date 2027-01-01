@@ -33,6 +33,11 @@ impl HasWindowHandle for Ready {
 }
 
 impl Ready {
+    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+    pub(super) fn icon_visible(&self) -> bool {
+        self.tray.visible()
+    }
+
     pub(super) fn owner(&self) -> isize {
         self.tray.hwnd.0 as isize
     }
@@ -121,6 +126,10 @@ impl Session {
 
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub(super) fn checking() -> Option<String> {
+    #[cfg(feature = "measure")]
+    if super::day::asked() {
+        return Some("day".into());
+    }
     (zephium_shell::check::windows::asked() && flags().any(|a| a == "--temporary"))
         .then(|| std::env::var("ZEPHIUM_CHECK_PART").ok())
         .flatten()

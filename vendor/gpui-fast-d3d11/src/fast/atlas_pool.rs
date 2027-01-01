@@ -335,7 +335,7 @@ impl AtlasPool {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn retained_bytes(&self) -> (usize, usize) {
         let cache = self.cache.lock();
         let pages = cache

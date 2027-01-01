@@ -62,6 +62,9 @@ const MAX_NATIVE_RETRIES: u8 = 2;
 
 type PhysicalRect = (i32, i32, i32, i32);
 
+#[cfg(all(debug_assertions, feature = "measure"))]
+type LastShow = Rc<Cell<Option<&'static str>>>;
+
 /// Native state that has actually been applied. Each field is independent so
 /// a failed COM call is retried without replaying successful calls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,6 +139,8 @@ fn placement_delta(
 }
 
 struct HostView {
+    #[cfg(all(debug_assertions, feature = "measure"))]
+    last_show: LastShow,
     container: Option<HWND>,
     visual: Option<Weak<dyn wry::WebView2CompositionHost>>,
     controller: ICoreWebView2Controller,
@@ -745,6 +750,43 @@ impl Stage {
             .map_or(true, |state| state.visible.contains(&id))
     }
 
+    pub(crate) fn allows_suspend(&self, id: ItemId) -> bool {
+        self.state.try_borrow().is_ok_and(|state| {
+            !state.visible.contains(&id)
+                && !state.visibility_uncertain.contains(&id)
+                && !state.covered_departure.is_some_and(|(old, _, _)| old == id)
+        })
+    }
+
+    pub(crate) fn allows_hidden_wake(&self, id: ItemId) -> bool {
+        self.allows_suspend(id)
+            && self.state.try_borrow().is_ok_and(|state| {
+                state.views.get(&id).is_none_or(|view| {
+                    view.applied.get().window_visible == Some(false)
+                        && view.container.is_none_or(|child| {
+                            // SAFETY: this stage owns the child on the UI thread.
+                            !unsafe { IsWindowVisible(child) }.as_bool()
+                        })
+                })
+            })
+    }
+
+    // A temporary show can finish after a layout it pumped. Never let the
+    // cached placement suppress the correction in either direction.
+    pub(crate) fn after_wake(&self, id: ItemId, hidden: bool) {
+        let serial = {
+            let state = self.state.borrow();
+            let Some(view) = state.views.get(&id) else {
+                return;
+            };
+            if hidden && view.applied.get().controller_visible == Some(false) {
+                return;
+            }
+            view.serial
+        };
+        redrive_uncertain_visibility(&self.state, id, serial);
+    }
+
     pub(crate) fn prepare_tab_preview(&self, id: ItemId, departing: bool) -> bool {
         let Some((revision, needs_placement)) = self.state.try_borrow().ok().and_then(|state| {
             (!state.hidden && state.visible.contains(&id) && state.ready.contains(&id))
@@ -787,6 +829,7 @@ impl Stage {
         view: &wry::WebView,
         generation: Arc<AtomicBool>,
         presentation_permit: Arc<AtomicBool>,
+        #[cfg(all(debug_assertions, feature = "measure"))] last_show: LastShow,
     ) -> bool {
         let controller = view.controller();
         let visual = view.composition_host();
@@ -794,7 +837,12 @@ impl Stage {
         if let Some(child) = container {
             let _ = unsafe { ShowWindow(child, SW_HIDE) };
         }
-        let controller_hidden = unsafe { controller.SetIsVisible(false) }.is_ok();
+        let concealed = visual
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_none_or(|host| host.set_presented(false).is_ok());
+        let controller_hidden = super::preview::after_conceal(&controller, concealed)
+            || unsafe { controller.SetIsVisible(false) }.is_ok();
         let mut state = self.state.borrow_mut();
         state.ready.remove(&id);
         state.visibility_uncertain.remove(&id);
@@ -803,6 +851,8 @@ impl Stage {
         state.views.insert(
             id,
             HostView {
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                last_show,
                 container,
                 visual,
                 controller,
@@ -857,10 +907,14 @@ impl Stage {
             )
         };
         if let Some(view) = removed.as_ref().filter(|view| view.container.is_none()) {
-            if let Some(host) = view.visual.as_ref().and_then(Weak::upgrade) {
-                let _ = host.set_presented(false);
+            let concealed = view
+                .visual
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_none_or(|host| host.set_presented(false).is_ok());
+            if !super::preview::after_conceal(&view.controller, concealed) {
+                let _ = unsafe { view.controller.SetIsVisible(false) };
             }
-            let _ = unsafe { view.controller.SetIsVisible(false) };
         }
         if let Some(container) = removed.and_then(|view| view.container) {
             // Destroying the focused child HWND drops Win32 focus to NULL
@@ -1620,6 +1674,8 @@ fn schedule_sync(state: &Rc<RefCell<State>>) {
 }
 
 struct NativePlacement {
+    #[cfg(all(debug_assertions, feature = "measure"))]
+    last_show: LastShow,
     id: ItemId,
     serial: u64,
     revision: u64,
@@ -1684,8 +1740,16 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
                 continue;
             }
         }
-        let controller_failed = if applied.controller_visible != Some(false) {
-            let hidden = unsafe { hide.controller.SetIsVisible(false) }.is_ok();
+        let needs_hide = applied.controller_visible != Some(false)
+            || super::controller_visible(&hide.controller) == Some(true);
+        if !hide_is_current(state, hide.id, hide.serial, hide.revision) {
+            redrive_uncertain_visibility(state, hide.id, hide.serial);
+            continue;
+        }
+        let controller_failed = if needs_hide {
+            let concealed = applied.window_visible == Some(false);
+            let hidden = super::preview::after_conceal(&hide.controller, concealed)
+                || unsafe { hide.controller.SetIsVisible(false) }.is_ok();
             if !hide_is_current(state, hide.id, hide.serial, hide.revision) {
                 redrive_uncertain_visibility(state, hide.id, hide.serial);
                 continue;
@@ -1694,6 +1758,7 @@ fn hide_views(state: &Rc<RefCell<State>>, ids: &[ItemId]) {
                 applied.controller_visible = Some(false);
                 false
             } else {
+                applied.controller_visible = None;
                 true
             }
         } else {
@@ -2075,6 +2140,8 @@ fn sync(state: &Rc<RefCell<State>>) {
                     delta.controller_visibility = true;
                 }
                 (!delta.is_empty()).then(|| NativePlacement {
+                    #[cfg(all(debug_assertions, feature = "measure"))]
+                    last_show: view.last_show.clone(),
                     id,
                     serial: view.serial,
                     revision,
@@ -2203,6 +2270,8 @@ fn clip_to_stage(
 
 fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacement) {
     if !placement_is_current(state, placement) {
+        // The pass took the dirty set before placing its first page.
+        redrive_uncertain_visibility(state, placement.id, placement.serial);
         return;
     }
 
@@ -2214,8 +2283,19 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         let mut visible = false;
         let mut failed = false;
         if placement_may_reveal(state, placement) {
-            if let Some(host) = &visual {
+            if let Some(host) = &visual
+                && super::preview::prepare_show(&placement.controller)
+                && placement_may_reveal(state, placement)
+            {
+                super::preview::show(&placement.controller);
                 failed = unsafe { placement.controller.SetIsVisible(true) }.is_err();
+                if !failed {
+                    super::preview::shown(&placement.controller);
+                }
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                if !failed {
+                    placement.last_show.set(Some("stage-visual"));
+                }
                 if !failed && placement_may_reveal(state, placement) {
                     failed = host.set_presented(true).is_err();
                     visible = !failed && placement_may_reveal(state, placement);
@@ -2225,10 +2305,10 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             }
         }
         if !visible {
-            if let Some(host) = visual {
-                failed |= host.set_presented(false).is_err();
-            }
-            failed |= unsafe { placement.controller.SetIsVisible(false) }.is_err();
+            let concealed = visual.is_none_or(|host| host.set_presented(false).is_ok());
+            failed |= !concealed;
+            failed |= !super::preview::after_conceal(&placement.controller, concealed)
+                && unsafe { placement.controller.SetIsVisible(false) }.is_err();
         }
         applied.window_visible = Some(visible);
         applied.controller_visible = (!failed).then_some(visible);
@@ -2249,9 +2329,12 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             }
         }
         if presentation_revoked || placement.delta.controller_visibility {
-            if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
+            if super::preview::defer_hide(&placement.controller)
+                || unsafe { placement.controller.SetIsVisible(false) }.is_ok()
+            {
                 applied.controller_visible = Some(false);
             } else {
+                applied.controller_visible = None;
                 failed = true;
             }
             if !placement_is_current(state, placement) {
@@ -2281,6 +2364,12 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     let Some((x, y, width, height)) = placement.rect else {
         return;
     };
+    if super::preview::find(&placement.controller).is_some_and(|view| view.sleeping())
+        && !placement_may_reveal(state, placement)
+    {
+        conceal_superseded_placement(state, placement, applied);
+        return;
+    }
     if placement.delta.container_rect {
         if unsafe {
             SetWindowPos(
@@ -2366,6 +2455,8 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         }
     }
     if placement.delta.controller_size {
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        super::preview::measure_controller_write(&placement.controller, "Bounds");
         if unsafe {
             placement.controller.SetBounds(RECT {
                 left: 0,
@@ -2386,6 +2477,8 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         }
     }
     if placement.delta.notify_parent_position {
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        super::preview::measure_controller_write(&placement.controller, "ParentPosition");
         if unsafe { placement.controller.NotifyParentWindowPositionChanged() }.is_ok() {
             applied.notified_screen_origin = placement.screen_origin.map(|(parent_x, parent_y)| {
                 (parent_x.saturating_add(x), parent_y.saturating_add(y))
@@ -2403,9 +2496,19 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     // making content visible so a superseded placement cannot win the race.
     let geometry_ready = applied.container_rect == placement.rect
         && applied.controller_size == Some((width, height));
-    if geometry_ready && placement_may_reveal(state, placement) {
+    // A write pumped by preparation can supersede the pending value without
+    // changing the stage revision. The current placement still needs a retry.
+    let prepare_failed = geometry_ready
+        && placement.delta.controller_visibility
+        && placement_may_reveal(state, placement)
+        && !super::preview::prepare_show(&placement.controller);
+    if geometry_ready && !prepare_failed && placement_may_reveal(state, placement) {
         if placement.delta.controller_visibility {
+            super::preview::show(&placement.controller);
             if unsafe { placement.controller.SetIsVisible(true) }.is_ok() {
+                super::preview::shown(&placement.controller);
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                placement.last_show.set(Some("stage-child"));
                 applied.controller_visible = Some(true);
             } else {
                 failed = true;
@@ -2415,8 +2518,9 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             // SetIsVisible is a COM boundary and may pump a newer tab/split
             // update whose old leaf still has a valid navigation permit.
             // Revision and logical visibility therefore dominate the permit.
-            let _ = unsafe { placement.controller.SetIsVisible(false) };
-            applied.controller_visible = Some(false);
+            applied.controller_visible = (super::preview::defer_hide(&placement.controller)
+                || unsafe { placement.controller.SetIsVisible(false) }.is_ok())
+            .then_some(false);
             let _ = unsafe { ShowWindow(child, SW_HIDE) };
             applied.window_visible = Some(false);
         } else if applied.controller_visible == Some(true) && placement.delta.window_visibility {
@@ -2430,17 +2534,27 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             // call wins before the outer placement reaches the compositor.
             let _ = unsafe { ShowWindow(child, SW_HIDE) };
             applied.window_visible = Some(false);
-            if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
+            if super::preview::defer_hide(&placement.controller)
+                || unsafe { placement.controller.SetIsVisible(false) }.is_ok()
+            {
                 applied.controller_visible = Some(false);
+            } else {
+                applied.controller_visible = None;
+                failed = true;
             }
         }
     } else {
         let _ = unsafe { ShowWindow(child, SW_HIDE) };
         applied.window_visible = Some(false);
-        if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
+        if super::preview::defer_hide(&placement.controller)
+            || unsafe { placement.controller.SetIsVisible(false) }.is_ok()
+        {
             applied.controller_visible = Some(false);
+        } else {
+            applied.controller_visible = None;
+            failed = true;
         }
-        failed |= !geometry_ready;
+        failed |= !geometry_ready || prepare_failed;
     }
     finish_native_placement(state, placement, applied, failed);
 }
@@ -2459,7 +2573,9 @@ fn conceal_superseded_placement(
         let _ = unsafe { ShowWindow(child, SW_HIDE) };
     }
     applied.window_visible = Some(false);
-    if unsafe { placement.controller.SetIsVisible(false) }.is_ok() {
+    if super::preview::defer_hide(&placement.controller)
+        || unsafe { placement.controller.SetIsVisible(false) }.is_ok()
+    {
         applied.controller_visible = Some(false);
     }
     finish_native_placement(state, placement, applied, false);
@@ -2691,12 +2807,19 @@ mod tests {
         stage.state.borrow_mut().visible.insert(visible);
         assert!(stage.wants_visible(visible));
         assert!(!stage.wants_visible(background));
+        assert!(!stage.allows_suspend(visible));
+        assert!(stage.allows_suspend(background));
         let layout = stage.state.borrow_mut();
         assert!(stage.wants_visible(visible));
         assert!(stage.wants_visible(background));
+        assert!(!stage.allows_suspend(background));
         drop(layout);
         stage.state.borrow_mut().visible.clear();
         assert!(!stage.wants_visible(visible));
+        stage.state.borrow_mut().covered_departure = Some((visible, 1, super::Instant::now()));
+        assert!(!stage.allows_suspend(visible));
+        stage.state.borrow_mut().covered_departure = None;
+        assert!(stage.allows_suspend(visible));
     }
 
     #[test]

@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 check-app = []
+measure = []
 # Builds native, main-thread probe executables used only by platform CI. These
 # binaries are excluded from ordinary desktop builds unless explicitly enabled.
 native-isolation-probes = []

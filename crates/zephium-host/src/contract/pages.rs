@@ -400,6 +400,8 @@ struct PendingChild {
     early: Vec<EngineEvent>,
 }
 
+const CAPTURE_BYTES: usize = 12 << 20;
+
 pub struct MainThread {
     reading: HashMap<CardId, (u64, tokio::task::JoinHandle<()>)>,
     ready: HashMap<CardId, crate::documents::Opened>,
@@ -476,7 +478,7 @@ impl MainThread {
             request: 0,
             refresh: false,
             pictures,
-            picture_bytes: Arc::new(tokio::sync::Semaphore::new(12 << 20)),
+            picture_bytes: Arc::new(tokio::sync::Semaphore::new(CAPTURE_BYTES)),
         }
     }
 
@@ -504,6 +506,42 @@ impl MainThread {
     }
     pub fn has_page(&self, id: CardId) -> bool {
         self.pages.contains_key(&id)
+    }
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    pub fn measured_captures(&self) -> (usize, usize) {
+        (
+            self.pictures.len(),
+            CAPTURE_BYTES - self.picture_bytes.available_permits(),
+        )
+    }
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    pub fn measured_renderers(
+        &self,
+        cards: &[CardId],
+        done: impl FnOnce(Vec<(usize, u32)>) + 'static,
+    ) -> bool {
+        if self.sealed {
+            return false;
+        }
+        let pages: Vec<_> = cards
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                let page = self.pages.get(id)?;
+                (!self.core.anonymous(*id) && page.scope.profile == self.scope().profile)
+                    .then_some((index, page.item))
+            })
+            .collect();
+        self.engine
+            .measured_renderers(self.scope().profile, &pages, done)
+    }
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    pub fn measured_sleep(&self, id: CardId) -> Option<zephium_engine::MeasuredSleep> {
+        let page = self.pages.get(&id)?;
+        if self.sealed || self.core.anonymous(id) || page.scope.profile != self.scope().profile {
+            return None;
+        }
+        self.engine.measured_sleep(page.item)
     }
     pub fn owns_item(&self, item: ItemId) -> bool {
         self.items.contains_key(&item)

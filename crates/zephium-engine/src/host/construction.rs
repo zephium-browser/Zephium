@@ -2700,6 +2700,8 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         {
             use wry::WebViewBuilderExtWindows;
+            builder =
+                builder.with_deferred_controller_hide(crate::platform::imp::preview::after_conceal);
             let Ok(host) = self.chrome.host(id.get(), native_popup) else {
                 if report_failure {
                     event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -3302,6 +3304,8 @@ impl EngineHost {
                 }
             };
         #[cfg(target_os = "windows")]
+        let preview = crate::platform::imp::preview::Preview::attach(&view);
+        #[cfg(windows)]
         let process_failure_permit = crash_permit.clone();
         #[cfg(target_os = "windows")]
         let (responsiveness_permit, responsiveness_id, responsiveness_sink) =
@@ -3728,6 +3732,12 @@ impl EngineHost {
             suspend_deadline: None,
             #[cfg(target_os = "windows")]
             suspend_attempt: None,
+            #[cfg(windows)]
+            preview,
+            #[cfg(all(windows, debug_assertions, feature = "measure"))]
+            last_show: Rc::default(),
+            #[cfg(all(windows, debug_assertions, feature = "measure"))]
+            last_suspend: Cell::new(None),
             #[cfg(target_os = "windows")]
             results_capture: None,
             site_scope,

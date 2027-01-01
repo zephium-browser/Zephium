@@ -113,7 +113,7 @@ impl Slot {
 
     pub(super) fn answer(
         &self,
-        view: &wry::WebView,
+        resume: impl FnOnce(),
         nav: &NavigationEpochTracker,
         serial: u64,
         click: bool,
@@ -132,7 +132,7 @@ impl Slot {
                 // The shell requests the click before the restored window's
                 // first layout can wake this controller. Resume only the
                 // pressed document, then recheck after native message pumping.
-                crate::platform::imp::resume(view);
+                resume();
                 if !nav.is_current(entry.epoch) {
                     return;
                 }

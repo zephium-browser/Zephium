@@ -99,6 +99,14 @@ mod supported {
     }
     impl EngineHost {
         fn generic_visible(&self, id: ItemId) -> bool {
+            #[cfg(windows)]
+            if self
+                .views
+                .get(&id)
+                .is_some_and(|view| view.preview.sleeping())
+            {
+                return false;
+            }
             self.stages.values().any(|stage| stage.wants_visible(id))
         }
         pub(crate) fn refresh_generic_styles(&mut self, id: ItemId) {
@@ -155,6 +163,8 @@ mod supported {
             let pending = Mutex::new(Some(pull));
             // The platform call never blocks its native UI thread. It returns
             // a JSON string only when new bounded tokens exist, or cancellation.
+            #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+            view.preview.trace.write("Script.Pull");
             let _ =
                 crate::platform::cosmetic_pull::evaluate(&view.view, &expression, move |result| {
                     let Some(pull) = pending.lock().unwrap_or_else(|p| p.into_inner()).take()
@@ -223,6 +233,8 @@ mod supported {
                 return;
             };
             let pending = Mutex::new(Some(pull));
+            #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+            view.preview.trace.write("Script.Generic");
             let _ = view.evaluate_script_with_callback(&script, move |result| {
                 let Some(pull) = pending.lock().unwrap_or_else(|p| p.into_inner()).take() else {
                     return;

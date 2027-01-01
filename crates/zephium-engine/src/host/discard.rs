@@ -168,6 +168,8 @@ pub(super) struct SuspendAttempt {
     epoch: NavigationEpoch,
     deadline: std::time::Instant,
     started: std::sync::atomic::AtomicBool,
+    #[cfg(all(debug_assertions, feature = "measure"))]
+    was_visible: std::sync::atomic::AtomicBool,
     expired: std::sync::atomic::AtomicBool,
     cycle: u64,
 }
@@ -216,18 +218,75 @@ impl FinalDiscard {
 
 #[cfg(target_os = "windows")]
 const MAX_CONCURRENT_SUSPENDS: usize = 8;
-/// How long a page whose suspension was refused runs before it is asked once
-/// more. A busy page settles, or the pause shows it is genuinely in use.
-#[cfg(target_os = "windows")]
-const SUSPEND_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(target_os = "windows")]
 static SUSPEND_RETRY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// A refused view's one retry: its timer while waiting, none once used.
+/// Keep the pause while the next attempt is in flight.
 #[cfg(target_os = "windows")]
 pub(super) struct SuspendRetry {
     generation: u64,
+    epoch: Option<NavigationEpoch>,
+    pause: std::time::Duration,
     timer: Option<crate::platform::imp::ContentPolicyTimeout>,
+    native_refusal: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl SuspendRetry {
+    fn take_timer(&mut self, generation: u64) -> bool {
+        self.generation == generation && self.timer.take().is_some()
+    }
+
+    fn take_recovery(&mut self, epoch: NavigationEpoch) -> bool {
+        self.timer.is_none()
+            && self.epoch == Some(epoch)
+            && std::mem::take(&mut self.native_refusal)
+    }
+
+    fn next_pause(previous: Option<&Self>, epoch: Option<NavigationEpoch>) -> std::time::Duration {
+        use std::time::Duration;
+
+        match previous {
+            Some(retry) if retry.epoch == epoch => (retry.pause * 2).min(Duration::from_secs(300)),
+            _ => Duration::from_secs(30),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn keep_placed_asleep(hidden: bool, asleep: bool, requested: bool) -> bool {
+    hidden && (asleep || requested)
+}
+
+#[cfg(all(windows, debug_assertions, feature = "measure"))]
+impl EngineHost {
+    pub(super) fn measured_retry(&self, id: ItemId) -> Option<u64> {
+        let retry = self.suspend_retries.get(&id)?;
+        retry.timer.as_ref().map(|_| retry.pause.as_secs())
+    }
+
+    pub(super) fn measured_sleep(&self, id: ItemId) -> &'static str {
+        if !self.hidden.contains(&id) {
+            "shown"
+        } else if self.suspend_uncertain.contains(&id) {
+            "uncertain"
+        } else if self.suspending.contains(&id) {
+            "pending"
+        } else if self.dormant.contains(&id) {
+            "accepted"
+        } else if self.suspend_failed.contains(&id) {
+            match self.suspend_retries.get(&id) {
+                Some(retry) if retry.native_refusal && retry.timer.is_some() => "retry-native",
+                Some(retry) if retry.native_refusal => "refused-native",
+                Some(retry) if retry.timer.is_some() => "retry",
+                _ => "refused",
+            }
+        } else if self.desired_dormant.contains(&id) {
+            "queued"
+        } else {
+            "unrequested"
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1290,6 +1349,19 @@ impl EngineHost {
         );
     }
 
+    // A real stage reveal wakes the page. A placement alone must neither
+    // start a suspension nor wake a page the stage still holds hidden.
+    #[cfg(windows)]
+    pub(crate) fn keep_placed_asleep(&self, ids: &mut Vec<ItemId>, placed: Vec<ItemId>) {
+        ids.extend(placed.into_iter().filter(|id| {
+            keep_placed_asleep(
+                self.hidden.contains(id),
+                self.dormant.contains(id),
+                self.desired_dormant.contains(id),
+            )
+        }));
+    }
+
     /// Suspends hidden views: WebView2 `TrySuspend` on Windows, WebKit's
     /// suspend scheduling policy on macOS. Neither is reported as proof that
     /// a renderer stopped; macOS still runs audible or capturing pages.
@@ -1303,11 +1375,12 @@ impl EngineHost {
                 .collect();
             let wake: Vec<ItemId> = self.dormant.difference(&next).copied().collect();
             for id in wake {
-                if let Some(view) = self.views.get(&id) {
-                    crate::platform::imp::resume(view);
+                // A failed placement or unavailable wake timer leaves this
+                // controller asleep. Keep it eligible for the next wake pass.
+                if self.resume_view(id, "dormancy-ended") {
+                    self.dormant.remove(&id);
+                    self.refresh_missed_styles(id);
                 }
-                self.dormant.remove(&id);
-                self.refresh_missed_styles(id);
             }
             self.suspend_failed.retain(|id| next.contains(id));
             self.suspend_retries.retain(|id, _| next.contains(id));
@@ -1362,6 +1435,64 @@ impl EngineHost {
         for (view, key, _) in votes {
             crate::platform::imp::set_background_suspension(&view.view, groups[&key]);
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(super) fn resume_view(&self, id: ItemId, reason: &'static str) -> bool {
+        let Some(view) = self.views.get(&id) else {
+            return true;
+        };
+        let epoch = view.navigation.current();
+        if crate::platform::imp::suspended(view)
+            && !self.wake_hidden(id, reason, || view.navigation.current() == epoch, || {})
+        {
+            for stage in self.stages.values() {
+                stage.after_wake(id, false);
+            }
+            return false;
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    fn wake_hidden(
+        &self,
+        id: ItemId,
+        _reason: &'static str,
+        current: impl Fn() -> bool,
+        release: impl FnOnce() + 'static,
+    ) -> bool {
+        let Some(view) = self.views.get(&id) else {
+            return false;
+        };
+        let permit = view.event_permit.clone();
+        let started = view.preview.wake(
+            || {
+                self.hidden.contains(&id)
+                    && self
+                        .stages
+                        .values()
+                        .all(|stage| stage.allows_hidden_wake(id))
+                    && view.event_permit.active_token().is_some()
+                    && current()
+            },
+            move |hidden| {
+                release();
+                super::dispatch::best_effort_with(move |host| {
+                    let current = host.views.get(&id).map(|view| &view.event_permit);
+                    if suspend_result_matches(current, &permit) {
+                        for stage in host.stages.values() {
+                            stage.after_wake(id, hidden);
+                        }
+                    }
+                });
+            },
+        );
+        #[cfg(all(debug_assertions, feature = "measure"))]
+        if started {
+            view.last_show.set(Some(_reason));
+        }
+        started
     }
 
     #[cfg(target_os = "windows")]
@@ -1431,6 +1562,7 @@ impl EngineHost {
         id: ItemId,
         attempt: std::sync::Arc<SuspendAttempt>,
         safe: bool,
+        recover: bool,
     ) {
         if !self.suspend_attempt_matches(id, &attempt) {
             return;
@@ -1438,47 +1570,102 @@ impl EngineHost {
         if attempt.started.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let current = safe
-            && !attempt.expired.load(std::sync::atomic::Ordering::Acquire)
-            && std::time::Instant::now() < attempt.deadline
-            && self.desired_dormant.contains(&id)
-            && self.hidden.contains(&id)
-            && self.views.get(&id).is_some_and(|view| {
-                discard_probe_identity_matches(
-                    &view.event_permit,
-                    &view.navigation,
-                    &attempt.permit,
-                    &attempt.navigation,
-                    attempt.epoch,
-                )
-            })
-            && self.native_owned_state_allows_discard(id)
-            && self.windows_audio_idle(id);
-        if !current {
-            self.on_guarded_suspend_result(id, attempt, false);
+        let wanted_hidden = || {
+            !attempt.expired.load(Ordering::Acquire)
+                && std::time::Instant::now() < attempt.deadline
+                && self.desired_dormant.contains(&id)
+                && self.hidden.contains(&id)
+                && self.stages.values().all(|stage| stage.allows_suspend(id))
+                && self.suspend_attempt_matches(id, &attempt)
+                && self.views.get(&id).is_some_and(|view| {
+                    !view.preview.busy()
+                        && !view.results_capture.as_ref().is_some_and(|c| c.is_open())
+                        && discard_probe_identity_matches(
+                            &view.event_permit,
+                            &view.navigation,
+                            &attempt.permit,
+                            &attempt.navigation,
+                            attempt.epoch,
+                        )
+                })
+                && self.native_owned_state_allows_discard(id)
+        };
+        if !safe || !wanted_hidden() || !self.windows_audio_idle(id) {
+            self.on_guarded_suspend_result(id, attempt, None);
             return;
         }
-        if attempt
-            .started
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        if recover
+            && self.attempt_is_current(id, &attempt)
+            && let Some(mute) = self.views[&id]
+                .audio_observer
+                .as_ref()
+                .and_then(|audio| audio.mute_for_recovery())
+            && self.wake_hidden(
+                id,
+                "suspend-retry",
+                || self.windows_audio_idle(id) && wanted_hidden(),
+                move || drop(mute),
+            )
         {
+            // The wake owns the next turn. Repeat every check after the hide.
+            self.suspending.remove(&id);
+            if let Some(view) = self.views.get_mut(&id) {
+                view.suspend_attempt = None;
+                view.suspend_deadline.take();
+            }
+            self.pump_suspends();
             return;
         }
+        let Some((core, _shown)) = self
+            .views
+            .get(&id)
+            .and_then(|view| crate::platform::imp::prepare_suspend(view, wanted_hidden))
+        else {
+            self.on_guarded_suspend_result(id, attempt, None);
+            return;
+        };
+        if attempt.started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        #[cfg(all(debug_assertions, feature = "measure"))]
+        attempt.was_visible.store(_shown, Ordering::Release);
         let weak = std::sync::Arc::downgrade(&attempt);
-        let started = self.views.get(&id).is_some_and(|view| {
-            crate::platform::imp::try_suspend(view, move |suspended| {
-                if let Some(attempt) = weak.upgrade() {
-                    // Best effort: WebView2 resumes a suspended view itself
-                    // when it becomes visible, so a refused completion (queue
-                    // overload or shutdown) cannot strand a frozen page.
-                    let _ = with_suspend_result(id, move |host| {
-                        host.on_guarded_suspend_result(id, attempt, suspended)
+        let preview = std::rc::Rc::downgrade(&self.views[&id].preview);
+        let permit = attempt.permit.clone();
+        let started = crate::platform::imp::try_suspend(core, move |suspended| {
+            if let Some(view) = preview.upgrade() {
+                if suspended == Some(true) {
+                    view.suspended(move || {
+                        super::dispatch::best_effort_with(move |host| {
+                            let current = host
+                                .views
+                                .get(&id)
+                                .filter(|view| !view.preview.sleeping())
+                                .map(|view| &view.event_permit);
+                            if suspend_result_matches(current, &permit) {
+                                // A notification can wake a hidden controller
+                                // without any subsequent stage reveal.
+                                if host.dormant.remove(&id) && host.desired_dormant.contains(&id) {
+                                    host.pump_suspends();
+                                }
+                                host.refresh_missed_styles(id);
+                                host.refresh_generic_styles(id);
+                                host.resume_store_button_poll(id);
+                            }
+                        });
                     });
                 }
-            })
+                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                view.trace.suspend(suspended);
+            }
+            if let Some(attempt) = weak.upgrade() {
+                let _ = with_suspend_result(id, move |host| {
+                    host.on_guarded_suspend_result(id, attempt, suspended)
+                });
+            }
         });
         if !started {
-            self.on_guarded_suspend_result(id, attempt, false);
+            self.on_guarded_suspend_result(id, attempt, None);
         }
     }
 
@@ -1487,8 +1674,9 @@ impl EngineHost {
         &mut self,
         id: ItemId,
         attempt: std::sync::Arc<SuspendAttempt>,
-        suspended: bool,
+        answer: Option<bool>,
     ) {
+        let suspended = answer == Some(true);
         if !self.suspend_attempt_matches(id, &attempt) {
             return;
         }
@@ -1501,14 +1689,21 @@ impl EngineHost {
                 attempt.epoch,
             )
         });
+        let wanted_hidden =
+            current_document && self.desired_dormant.contains(&id) && self.hidden.contains(&id);
         let still_desired = !attempt.expired.load(std::sync::atomic::Ordering::Acquire)
             && std::time::Instant::now() < attempt.deadline
-            && current_document
-            && self.desired_dormant.contains(&id)
-            && self.hidden.contains(&id);
+            && wanted_hidden;
         self.suspending.remove(&id);
         self.suspend_uncertain.remove(&id);
         let timer = if let Some(view) = self.views.get_mut(&id) {
+            #[cfg(all(debug_assertions, feature = "measure"))]
+            if attempt.started.load(Ordering::Acquire) {
+                view.last_suspend.set(Some((
+                    attempt.was_visible.load(Ordering::Acquire),
+                    suspended,
+                )));
+            }
             view.suspend_attempt = None;
             view.suspend_deadline.take()
         } else {
@@ -1516,18 +1711,25 @@ impl EngineHost {
         };
         drop(timer);
         if suspended && still_desired {
+            self.suspend_retries.remove(&id);
             self.dormant.insert(id);
-        } else {
+        } else if !(suspended && wanted_hidden && self.dormant.contains(&id)) {
+            // A newer layout may already have confirmed native sleep after
+            // cancelling a reveal. An expired reply cannot undo that decision.
             if suspended {
                 // Even a late successful callback only belongs to this exact
                 // native view. Resume it if focus, document or desired state moved.
-                if let Some(view) = self.views.get(&id) {
-                    crate::platform::imp::resume(view);
+                if self.resume_view(id, "late-suspend") {
+                    self.dormant.remove(&id);
+                } else if self.hidden.contains(&id) && !self.desired_dormant.contains(&id) {
+                    self.dormant.insert(id);
                 }
-                self.dormant.remove(&id);
             }
             if self.desired_dormant.contains(&id) && self.attempt_is_current(id, &attempt) {
                 self.suspend_refused(id);
+                if let Some(retry) = self.suspend_retries.get_mut(&id) {
+                    retry.native_refusal = still_desired && answer == Some(false);
+                }
             }
         }
         self.refresh_missed_styles(id);
@@ -1541,68 +1743,75 @@ impl EngineHost {
         self.dormant_cycles.get(&id) == Some(&attempt.cycle)
     }
 
-    /// A refused suspension is asked once more after a pause; refused again,
-    /// the page runs until it is shown or no longer meant to sleep.
+    /// One timer per refused view. A late answer can arrive during the pause.
     #[cfg(target_os = "windows")]
     fn suspend_refused(&mut self, id: ItemId) {
         self.suspend_failed.insert(id);
-        match self
-            .suspend_retries
-            .get(&id)
-            .map(|retry| retry.timer.is_some())
-        {
-            None => {
-                let generation = SUSPEND_RETRY_GENERATION.fetch_add(1, Ordering::Relaxed);
-                let timer =
-                    crate::platform::imp::schedule_browser_timeout(SUSPEND_RETRY, move || {
-                        let _ =
-                            with_suspend_retry(id, move |host| host.retry_suspend(id, generation));
-                    });
-                self.suspend_retries
-                    .insert(id, SuspendRetry { generation, timer });
-            }
-            Some(true) => {}
-            Some(false) => {
-                eprintln!("suspend: refused after its retry; the page stays awake");
-                // The shell then stops asking, so its desired set says what
-                // is really suspended.
-                if let (Some(view), Some(partition)) =
-                    (self.views.get(&id), self.partitions.get(&id))
-                {
-                    view.event_permit.emit(
-                        &self.sink,
-                        EngineEvent::DormancyRefused {
-                            id,
-                            profile: partition.profile(),
-                            request: self.dormant_request,
-                        },
-                    );
-                }
-            }
+        let previous = self.suspend_retries.get(&id);
+        if previous.is_some_and(|retry| retry.timer.is_some()) {
+            return;
         }
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        let epoch = view.navigation.current();
+        let pause = SuspendRetry::next_pause(previous, epoch);
+        let generation = SUSPEND_RETRY_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let timer = crate::platform::imp::schedule_browser_timeout(pause, move || {
+            let _ = with_suspend_retry(id, move |host| host.retry_suspend(id, generation));
+        });
+        if timer.is_none()
+            && let Some(partition) = self.partitions.get(&id)
+        {
+            view.event_permit.emit(
+                &self.sink,
+                EngineEvent::DormancyRefused {
+                    id,
+                    profile: partition.profile(),
+                    request: self.dormant_request,
+                },
+            );
+        }
+        self.suspend_retries.insert(
+            id,
+            SuspendRetry {
+                generation,
+                epoch,
+                pause,
+                timer,
+                native_refusal: false,
+            },
+        );
     }
 
     #[cfg(target_os = "windows")]
     fn retry_suspend(&mut self, id: ItemId, generation: u64) {
         // A retry queued before the page was shown and refused anew is not
         // the one now waiting, and must not spend it.
-        if self
-            .suspend_retries
-            .get(&id)
-            .is_none_or(|retry| retry.generation != generation)
-        {
-            return;
-        }
-        // A timed-out attempt may still answer, and nothing starts over it:
-        // the retry is not spent without asking; that answer schedules it anew.
-        if self.suspend_uncertain.contains(&id) {
-            self.suspend_retries.remove(&id);
-            return;
-        }
         let Some(retry) = self.suspend_retries.get_mut(&id) else {
             return;
         };
-        retry.timer = None;
+        if !retry.take_timer(generation) {
+            return;
+        }
+        // Only the outstanding callback may start another pause.
+        if self.suspend_uncertain.contains(&id) {
+            return;
+        }
+        if !self.hidden.contains(&id) || !self.desired_dormant.contains(&id) {
+            self.suspend_retries.remove(&id);
+            self.suspend_failed.remove(&id);
+            return;
+        }
+        if self
+            .views
+            .get(&id)
+            .is_none_or(|view| view.navigation.current() != retry.epoch)
+        {
+            // A new document gets its own pause and preflight.
+            self.suspend_refused(id);
+            return;
+        }
         self.suspend_failed.remove(&id);
         self.pump_suspends();
     }
@@ -1618,6 +1827,14 @@ impl EngineHost {
                         && !self.suspending.contains(id)
                         && !self.suspend_failed.contains(id)
                         && !self.suspend_uncertain.contains(id)
+                        && !self.views.get(id).is_some_and(|view| {
+                            let id = **id;
+                            let concealed = self.hidden.contains(&id)
+                                && self.stages.values().all(|stage| stage.allows_suspend(id));
+                            view.preview.wait_to_suspend(concealed, move || {
+                                let _ = with_suspend_result(id, |host| host.pump_suspends());
+                            })
+                        })
                 })
                 .copied()
                 .min();
@@ -1635,6 +1852,8 @@ impl EngineHost {
                 navigation: view.navigation.clone(),
                 epoch,
                 started: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                was_visible: std::sync::atomic::AtomicBool::new(false),
                 expired: std::sync::atomic::AtomicBool::new(false),
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(2),
                 cycle: self.dormant_cycles.get(&id).copied().unwrap_or_default(),
@@ -1682,22 +1901,29 @@ impl EngineHost {
                 view.suspend_deadline = Some(timer);
             } else {
                 drop(timer);
-                self.on_guarded_suspend_result(id, attempt, false);
+                self.on_guarded_suspend_result(id, attempt, None);
                 continue;
             }
+            let recovery = self
+                .suspend_retries
+                .get_mut(&id)
+                .is_some_and(|retry| retry.take_recovery(epoch));
+            let query = if recovery {
+                super::scripts::SUSPEND_RECOVERY_QUERY_JS
+            } else {
+                super::scripts::SUSPEND_ACTIVITY_QUERY_JS
+            };
             let weak = std::sync::Arc::downgrade(&attempt);
             let started = self.views.get(&id).is_some_and(|view| {
-                view.evaluate_script_with_callback(
-                    super::scripts::SUSPEND_ACTIVITY_QUERY_JS,
-                    move |result| {
-                        if let Some(attempt) = weak.upgrade() {
-                            let safe = renderer_report_allows_discard(&result);
-                            let _ = with_suspend_result(id, move |host| {
-                                host.on_suspend_preflight(id, attempt, safe)
-                            });
-                        }
-                    },
-                )
+                view.evaluate_script_with_callback(query, move |result| {
+                    if let Some(attempt) = weak.upgrade() {
+                        let recover = recovery && result == "true";
+                        let safe = recover || renderer_report_allows_discard(&result);
+                        let _ = with_suspend_result(id, move |host| {
+                            host.on_suspend_preflight(id, attempt, safe, recover)
+                        });
+                    }
+                })
                 .is_ok()
             });
             if !started {
@@ -1750,6 +1976,75 @@ mod tests {
 
     use super::super::scripts::DISCARD_SAFETY_BOOTSTRAP_JS;
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_placement_only_preserves_existing_sleep_until_the_stage_reveals_it() {
+        assert!(keep_placed_asleep(true, true, false));
+        assert!(keep_placed_asleep(true, false, true));
+        assert!(!keep_placed_asleep(true, false, false));
+        assert!(!keep_placed_asleep(false, true, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_native_refusal_can_wake_the_same_document_once() {
+        let navigation = NavigationEpochTracker::new();
+        let first = navigation.begin("https://first.example/").unwrap();
+        let next = navigation.begin("https://next.example/").unwrap();
+        let mut retry = SuspendRetry {
+            generation: 1,
+            epoch: Some(first),
+            pause: std::time::Duration::from_secs(30),
+            timer: None,
+            native_refusal: false,
+        };
+        assert!(!retry.take_recovery(first));
+        retry.native_refusal = true;
+        assert!(!retry.take_recovery(next));
+        assert!(retry.take_recovery(first));
+        assert!(!retry.take_recovery(first));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_queued_retry_cannot_spend_a_later_timer_or_fire_twice() {
+        let pause = std::time::Duration::from_secs(30);
+        let mut retry = SuspendRetry {
+            generation: 2,
+            epoch: None,
+            pause,
+            timer: crate::platform::imp::schedule_browser_timeout(pause, || {}),
+            native_refusal: false,
+        };
+        assert!(!retry.take_timer(1));
+        assert!(retry.take_timer(2));
+        assert!(!retry.take_timer(2));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn refusals_back_off_only_for_the_same_document() {
+        let navigation = NavigationEpochTracker::new();
+        let first = navigation.begin("https://first.example/").unwrap();
+        let mut previous = None;
+        for seconds in [30, 60, 120, 240, 300, 300, 300] {
+            let pause = SuspendRetry::next_pause(previous.as_ref(), Some(first));
+            assert_eq!(pause, std::time::Duration::from_secs(seconds));
+            previous = Some(SuspendRetry {
+                generation: 1,
+                epoch: Some(first),
+                pause,
+                timer: None,
+                native_refusal: false,
+            });
+        }
+        let next = navigation.begin("https://second.example/").unwrap();
+        assert_eq!(
+            SuspendRetry::next_pause(previous.as_ref(), Some(next)),
+            std::time::Duration::from_secs(30)
+        );
+    }
 
     #[test]
     fn a_page_owns_its_share_of_every_renderer_it_uses() {

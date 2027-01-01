@@ -552,6 +552,8 @@ impl WebviewEngine {
                     clip,
                     #[cfg(target_os = "windows")]
                     view.workflow,
+                    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+                    &view.last_show,
                     Box::new(captured),
                 );
             },

@@ -255,6 +255,7 @@ impl WorkObservationPresentation {
             _backing: backing,
         }));
         // The controller stays visible under the human chrome; disabling its host prevents native input.
+        super::preview::show(&self.controller);
         // SAFETY: exact live handles and the retained controller are used on their owning UI thread.
         let active = unsafe { self.controller.SetIsVisible(true).is_ok() };
         if !active || !self.human_current_for_reveal() {
@@ -544,9 +545,13 @@ impl WorkHumanPresentation {
                         bottom: size.height,
                     })
                     .is_ok()
-                && self.controller.SetIsVisible(true).is_ok()
         };
         if !applied {
+            return false;
+        }
+        super::preview::show(&self.controller);
+        // SAFETY: the retained controller is on its owning thread.
+        if unsafe { self.controller.SetIsVisible(true) }.is_err() {
             return false;
         }
         // SAFETY: only the retained controller's child HWND is enabled and shown.

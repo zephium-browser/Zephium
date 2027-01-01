@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod clipboard;
+#[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+mod day;
 mod launch;
 mod links;
 #[cfg(windows)]
@@ -403,6 +405,10 @@ impl Desktop {
             desktop.install_ready(&core, cx);
         }
         cx.spawn(async move |_| left.await).detach();
+        #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+        if day::asked() {
+            day::start(&desktop, &product, cx)?;
+        }
         desktop.mount(&core, product, &mut Some(writer), interrupted, window, cx)?;
         let owner = desktop.clone();
         cx.spawn(async move |cx| {
@@ -497,6 +503,10 @@ impl Desktop {
         .detach();
         #[cfg(all(debug_assertions, feature = "check-app"))]
         if zephium_shell::check::windows::asked() {
+            #[cfg(feature = "measure")]
+            if day::asked() {
+                return Ok(());
+            }
             #[cfg(windows)]
             if let Some(part) = ready::checking() {
                 if part != "ready-probe" {
