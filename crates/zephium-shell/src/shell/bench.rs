@@ -137,7 +137,7 @@ impl Bench {
         Ok(card)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "life-check"))]
     /// The card of what a piece of work put up. It is only in this window.
     pub(super) fn parted(&mut self, of: CardId) -> anyhow::Result<CardId> {
         use std::sync::Arc;
