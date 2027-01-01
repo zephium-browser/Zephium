@@ -789,10 +789,14 @@ impl Search {
             false => self.looks.take(page.pictures(about)).await?,
         };
         let clip = |piece: zephium_search::Piece| {
-            let small = piece.picture.as_ref().map(|p| p.url.to_string());
-            let pictures: Vec<_> = { piece.full.map(String::from).into_iter() }
-                .chain(small)
-                .collect();
+            // What the page of results itself drew is gone with it, and the
+            // address of a film is none of its still.
+            let film = piece.clip.is_some().then(|| piece.url.as_ref()).flatten();
+            let still = film.and_then(zephium_search::still_of);
+            let small = piece.picture.as_ref().map(|p| &p.url);
+            let small = small.filter(|url| Some(*url) != piece.url.as_ref());
+            let all = [piece.full.as_ref(), still.as_ref(), small];
+            let pictures: Vec<_> = all.into_iter().flatten().map(ToString::to_string).collect();
             let size = piece.picture.and_then(|p| p.width.zip(p.height));
             let shape = size.and_then(|(wide, high)| (wide * 100).checked_div(high));
             let clip = piece.clip;
