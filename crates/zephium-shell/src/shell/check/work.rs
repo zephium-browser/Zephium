@@ -411,7 +411,8 @@ impl<H: Capture> Check<'_, H> {
     /// answer without asking for it: at its full size, or a little smaller
     /// where all of it is seen for that, down to its last row. It is smaller
     /// still, as far as its smallest words can be read, only where its
-    /// columns, or the question beside it, are wider than the canvas.
+    /// columns, or the question beside it, are wider than the canvas. What was
+    /// asked is seen before it, or named over it.
     async fn answer_shown(&mut self, name: &str, picture: &str) -> Result<()> {
         self.pause(1200).await;
         // Also where it is not as it should be: that is to be looked at.
@@ -444,9 +445,14 @@ impl<H: Capture> Check<'_, H> {
             // What was asked for is not cut through, wherever the rest stands.
             let main = at
                 .is_none_or(|at| at.origin.x + layer.main_wide() * zoom <= area.free.end().x + 1.);
-            let shown = s.answer_in_sight(cx) && main && (zoom >= 0.99 || whole && zoom >= least);
+            let near = zoom >= 0.99 || whole && zoom >= least;
+            // What they asked is there as well, or its name over the row.
+            let named = s.begun_before(camera, cx);
+            let named = across && beside.is_some() || named.iter().any(|row| row.seen >= 1.);
+            let shown = s.answer_in_sight(cx) && main && near && named;
             let (free, touched) = (area.free, canvas.touched());
-            let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
+            let how =
+                format!("zoom {zoom} at {at:?} in {free:?}, asked seen {named}, touched {touched}");
             (shown, how)
         })?;
         ensure!(record(name, shown), "{name}: {how}");
