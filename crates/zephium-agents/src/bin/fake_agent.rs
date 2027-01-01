@@ -42,6 +42,16 @@ fn main() {
         println!("{}", json!({"loggedIn":false}));
         return;
     }
+    if args == ["auth", "login"] {
+        // It takes a moment, as somebody has to do it.
+        std::thread::sleep(Duration::from_millis(300));
+        if path.with_extension("refuses").exists() {
+            process::exit(1);
+        }
+        let _ = fs::remove_file(path.with_extension("out"));
+        fs::write(path.with_extension("signed"), "").unwrap();
+        return;
+    }
     if args == ["login", "status"] {
         println!("Logged in");
         return;

@@ -23,6 +23,7 @@ mod parts;
 mod point;
 mod programs;
 mod section;
+mod sign_in;
 mod start;
 mod turns;
 mod visits;
@@ -38,6 +39,7 @@ pub(super) use model::Copy;
 pub(super) use model::{known, maker_of, spoken, Work};
 pub(super) use point::called;
 pub(super) use section::{room, SIDE};
+pub(super) use sign_in::SignsIn;
 pub(super) use start::Given;
 use start::{New, Starting};
 
@@ -68,6 +70,7 @@ struct Come {
     follows: bool,
     /// Nobody chose a model for it.
     plain: bool,
+    words: String,
     given: Vec<Given>,
 }
 
@@ -120,6 +123,8 @@ pub(super) struct Working {
     ways: Vec<(protocol::Provider, Ways)>,
     /// Those that are asked what they can do, and those that were.
     able: Vec<(protocol::Provider, coders::Asked)>,
+    /// The one they sign in for, until that is done.
+    signing: Option<(CardId, Task<()>)>,
     /// Those that began with the model their program takes by itself.
     plain: HashSet<zephium_core::product::ResourceId>,
     names: files::Names,
@@ -338,6 +343,14 @@ impl Shell {
                     false => self.open_words(window, cx),
                 }
             }
+            SessionIntent::Again(card) => {
+                self.choose_session(Some(*card), window, cx);
+                if !self.say_again(*card, cx) {
+                    self.open_words(window, cx);
+                }
+            }
+            SessionIntent::SignIn(card, true) => self.sign_in_to(*card, cx),
+            SessionIntent::SignIn(card, false) => self.sign_in_no_more(*card, cx),
             SessionIntent::Next(card, n, begins) => self.settle_held(*card, *n, *begins, cx),
         }
     }

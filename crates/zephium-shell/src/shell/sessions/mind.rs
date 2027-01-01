@@ -13,7 +13,7 @@ use zephium_ui::sign::Sign;
 use zephium_ui::tokens::size;
 
 use super::coders::Asked;
-use super::model::{behind, capital, fits, known, mode_name, model_name, USUAL};
+use super::model::{capital, fits, known, listed, mode_name, model_name};
 use super::*;
 use crate::shell::field::level;
 
@@ -43,11 +43,22 @@ pub(super) struct Choice {
     flyout: Option<Entity<Flyout>>,
     at: usize,
     by_keys: bool,
+    /// The programs whose older models are listed too.
+    older: Vec<agent::Provider>,
     scroll: gpui::ScrollHandle,
 }
 
-/// Somebody who could do it: a program, and one of its models.
-type Pick = (agent::Provider, Option<String>);
+/// What stands in a row.
+#[derive(Clone)]
+enum Pick {
+    /// Somebody who could do it: a program, and one of its models.
+    One(agent::Provider, Option<String>),
+    /// The rest of what this program has.
+    Older(agent::Provider),
+}
+
+/// The models of one program, and in how many rows they stand at first.
+type Listed = (kit::Group, Vec<Pick>, usize);
 /// What a press on one of them does.
 type At = Rc<dyn Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>)>;
 
@@ -105,13 +116,37 @@ pub(super) fn said_to(other: &agent::Provider, said: agent::ModeId) -> Option<ag
     }
 }
 
+impl Working {
+    /// How one of these will be set, as far as that is known: what it can be
+    /// told, its model and how thorough.
+    fn known_of(&self, who: &agent::Provider) -> (agent::Capabilities, SharedString, SharedString) {
+        let set = self.set_for(who);
+        let Ways { mut can, model, .. } = self.ways(who);
+        let model = set.model.or(model);
+        fits(&mut can, model.as_ref());
+        let model = model.map(|id| model_name(&can, &id)).unwrap_or_default();
+        let effort = set.effort.map(|e| capital(&e)).unwrap_or_default();
+        (can, model, effort)
+    }
+
+    /// The same for one that has not said it itself, or no longer does. It
+    /// begins with this.
+    pub(in crate::shell) fn will_be(&self, work: &mut Work, who: &agent::Provider) {
+        let (can, model, effort) = self.known_of(who);
+        (work.model, work.effort) = (model, effort);
+        work.can = agent::Capabilities {
+            models: can.models,
+            efforts: can.efforts,
+            modes: can.modes,
+            ..Default::default()
+        };
+    }
+}
+
 impl Shell {
     /// How the next one will be set, as far as that is known.
     pub(super) fn before_it_begins(&self, new: &New) -> Settings {
-        let set = self.working.set_for(&new.provider);
-        let Ways { mut can, model, .. } = self.working.ways(&new.provider);
-        let model = set.model.or(model);
-        fits(&mut can, model.as_ref());
+        let (mut can, model, effort) = self.working.known_of(&new.provider);
         let modes = new.modes().into_iter();
         can.modes = modes
             .map(|id| agent::Mode {
@@ -119,15 +154,13 @@ impl Shell {
                 id,
             })
             .collect();
-        let model = model.map(|id| model_name(&can, &id)).unwrap_or_default();
-        let effort = set.effort.map(|e| capital(&e));
         let mode = self.begins_as(new);
         let mode = mode.map(|m| mode_name(&can, &m.0));
         Settings {
             card: None,
             provider: Some(new.provider.clone()),
             model,
-            effort: effort.unwrap_or_default(),
+            effort,
             mode: mode.unwrap_or_default(),
             can,
             reads_little: agent::reads_little(&new.provider),
@@ -136,7 +169,7 @@ impl Shell {
 
     /// Who could do it, by the program they come with. One that runs stays
     /// with its own.
-    fn minds(&self, work: &Settings) -> Vec<(kit::Group, Vec<Pick>)> {
+    fn minds(&self, work: &Settings) -> Vec<Listed> {
         let own = work.provider.iter();
         let all: Vec<_> = match work.card {
             Some(_) => own.collect(),
@@ -161,33 +194,39 @@ impl Shell {
                 more: false,
             };
             let mut picks = vec![];
-            // One that only stands for another is called by its own name once
-            // it runs.
-            let is_it =
-                |m: &agent::ModelChoice| m.label == *work.model || behind(m) == Some(&*work.model);
-            let chosen = can.models.iter().position(is_it).filter(|_| mine);
-            let models = can.models.iter().enumerate();
-            let mut minds: Vec<_> = models
-                .map(|(n, m)| {
-                    picks.push((provider.clone(), Some(m.id.clone())));
-                    let about = m.about.trim().trim_end_matches('.');
-                    let (name, about) = match behind(m).filter(|_| m.id == USUAL) {
-                        Some(name) => (name, about.replacen(name, "Recommended", 1)),
-                        None => (&*m.label, about.to_owned()),
-                    };
-                    let about = Some(about).filter(|about| !about.is_empty());
-                    mind(name.to_owned(), about.map(Into::into), Some(n) == chosen)
-                })
-                .collect();
+            let mut minds = vec![];
+            let listed = listed(&can.models);
+            // One alone needs no row to unfold it.
+            let many = listed.iter().filter(|m| m.older).count() > 1;
+            let unfolds = self.working.choice.older.contains(provider);
+            let (mut folded, mut more) = (0, false);
+            for model in listed {
+                let chosen = mine && model.name == work.model;
+                let first = !many || !model.older || chosen;
+                folded += usize::from(first);
+                more |= !first;
+                if first || unfolds {
+                    picks.push(Pick::One(provider.clone(), Some(model.id)));
+                    minds.push(mind(model.name.into(), model.about, chosen));
+                }
+            }
+            if more && !unfolds {
+                picks.push(Pick::Older(provider.clone()));
+                minds.push(kit::Mind {
+                    more: true,
+                    ..mind("Older models".into(), None, false)
+                });
+            }
             if minds.is_empty() {
-                picks.push((provider.clone(), None));
+                picks.push(Pick::One(provider.clone(), None));
                 let about = match self.working.asked(provider) {
                     Some(Asked::Now) => "Looking which models it has",
                     _ => "With its usual model",
                 };
                 minds.push(mind(name.to_string(), Some(about.into()), mine));
             }
-            (kit::Group { name, minds }, picks)
+            let rows = (folded + usize::from(more)).max(1);
+            (kit::Group { name, minds }, picks, rows)
         });
         groups.collect()
     }
@@ -200,7 +239,7 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let mut all = vec![];
         let groups = self.minds(work);
-        let many: usize = groups.iter().map(|(_, picks)| picks.len()).sum();
+        let many: usize = groups.iter().map(|(_, picks, _)| picks.len()).sum();
         let last = work.can.efforts.len();
         if many > 1 || last > 1 {
             all.push(self.who_choice(work, groups, cx));
@@ -222,14 +261,15 @@ impl Shell {
             }))
         });
         all.extend(deep.map(IntoElement::into_any_element));
-        all.extend(self.may_choice(work, cx));
+        let fixed = || (!work.mode.is_empty()).then(|| may(0, &work.mode).into_any_element());
+        all.extend(self.may_choice(work, cx).or_else(fixed));
         all
     }
 
     fn who_choice(
         &mut self,
         work: &Settings,
-        groups: Vec<(kit::Group, Vec<Pick>)>,
+        groups: Vec<Listed>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let steps = Rc::new(work.can.efforts.clone());
@@ -241,8 +281,11 @@ impl Shell {
             (_, Some(at)) => Some(level(&steps[at])),
             (_, None) => Some(("As it sees fit", "As long as the work needs")),
         };
-        let (groups, picks): (Vec<_>, Vec<_>) = groups.into_iter().unzip();
         let titles = groups.len();
+        // It stays as high as it was, and the rest of them are scrolled to.
+        let rows = groups.iter().map(|(_, _, rows)| rows).sum();
+        let groups = groups.into_iter().map(|(group, picks, _)| (group, picks));
+        let (groups, picks): (Vec<_>, Vec<_>) = groups.unzip();
         let picks: Rc<Vec<Pick>> = Rc::new(picks.into_iter().flatten().collect());
         let choice = &mut self.working.choice;
         let flyout = choice
@@ -252,6 +295,7 @@ impl Shell {
         if !flyout.read(cx).is_open() {
             let chosen = groups.iter().flat_map(|g| &g.minds).position(|m| m.chosen);
             (choice.at, choice.by_keys) = (chosen.unwrap_or(0), false);
+            choice.older.clear();
         } else if self.working.new.is_some() {
             self.ask_all_able(cx);
         }
@@ -265,7 +309,7 @@ impl Shell {
             changed
         };
         let taken = picks.clone();
-        let high = Minds::height(deep.map(|_| steps.len()), titles, picks.len());
+        let high = Minds::height(deep.map(|_| steps.len()), titles, rows);
         let card = Minds {
             deep: deep.map(|(name, about)| kit::Deep {
                 name: name.into(),
@@ -318,6 +362,19 @@ impl Shell {
     }
 
     #[cfg(test)]
+    pub(in crate::shell) fn show_older(&mut self, of: agent::Provider, cx: &mut Context<Self>) {
+        self.working.choice.older.push(of);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn shut_minds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(flyout) = self.working.choice.flyout.clone() {
+            flyout.update(cx, |flyout, cx| flyout.close(window, cx));
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::shell) fn show_minds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(flyout) = self.working.choice.flyout.clone() {
             flyout.update(cx, |flyout, cx| flyout.open(window, cx));
@@ -353,7 +410,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn take_mind(&mut self, (to, model): Pick, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_mind(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let (to, model) = match pick {
+            Pick::One(to, model) => (to, model),
+            Pick::Older(of) => {
+                self.working.choice.older.push(of);
+                return cx.notify();
+            }
+        };
         if let Some(flyout) = self.working.choice.flyout.clone() {
             flyout.update(cx, |f, cx| f.close(window, cx));
         }

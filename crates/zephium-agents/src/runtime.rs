@@ -81,6 +81,9 @@ struct Probe {
     checked: tokio::time::Instant,
     location: Option<Located>,
 }
+/// So long a person has for signing in, with a second device at hand.
+const SIGN_IN: Duration = Duration::from_secs(10 * 60);
+
 pub(crate) struct Runtime {
     pub config: NativeConfig,
     closing: watch::Sender<bool>,
@@ -159,7 +162,7 @@ impl Runtime {
         }
         let result = tokio::select! {
             _=closing.changed()=>Err(Failure::Spawn),
-            result=tokio::time::timeout(Duration::from_secs(180),async {
+            result=tokio::time::timeout(SIGN_IN,async {
                 let loc=self.located(&p,false).await.ok_or(Failure::NotInstalled)?;
                 if loc.below_floor{return Err(Failure::BelowFloor)}
                 crate::login::sign_in(loc,url).await

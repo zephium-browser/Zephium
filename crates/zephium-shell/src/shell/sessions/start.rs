@@ -417,6 +417,7 @@ impl Shell {
                             before: key.card,
                             follows: true,
                             plain: false,
+                            words: String::new(),
                             given: vec![],
                         };
                         s.session_started(key, None, come, cx);

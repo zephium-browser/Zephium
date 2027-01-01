@@ -437,6 +437,15 @@ impl AgentLibrary {
             .ok_or(Error::Unavailable)?;
         Ok(Registration { host })
     }
+    /// Has a program sign its person in, once they said so. It opens a page
+    /// for that itself, or names the one that is to be opened.
+    pub async fn sign_in(
+        &self,
+        provider: agent::Provider,
+        page: tokio::sync::oneshot::Sender<String>,
+    ) -> Result<(), agent::Failure> {
+        self.0.sign_in(provider, page).await
+    }
     pub async fn providers(&self, refresh: bool) -> Vec<agent::ProviderStatus> {
         self.0.providers(refresh).await
     }
