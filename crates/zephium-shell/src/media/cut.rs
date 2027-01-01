@@ -63,17 +63,13 @@ fn eats(bare: &[bool], w: usize) -> bool {
     let h = bare.len() / w;
     let own = bare.iter().filter(|bare| !**bare).count();
     // From where to where the thing goes, along one row or column.
-    let span = |line: &mut dyn DoubleEndedIterator<Item = (usize, bool)>| {
-        let from = line.find(|(_, bare)| !bare).map(|(n, _)| n);
-        let to = line.rfind(|(_, bare)| !bare).map(|(n, _)| n);
-        from.map(|from| (from, to.unwrap_or(from)))
+    let span = |long: usize, is_bare: &dyn Fn(usize) -> bool| {
+        let from = (0..long).find(|n| !is_bare(*n))?;
+        Some((from, (0..long).rfind(|n| !is_bare(*n)).unwrap_or(from)))
     };
-    let rows: Vec<_> = (0..h)
-        .map(|y| span(&mut (0..w).map(|x| (x, bare[y * w + x]))))
-        .collect();
-    let columns: Vec<_> = (0..w)
-        .map(|x| span(&mut (0..h).map(|y| (y, bare[y * w + x]))))
-        .collect();
+    let rows = (0..h).map(|y| span(w, &|x| bare[y * w + x]));
+    let columns = (0..w).map(|x| span(h, &|y| bare[y * w + x]));
+    let (rows, columns): (Vec<_>, Vec<_>) = (rows.collect(), columns.collect());
     let is_in =
         |span: &Option<(usize, usize)>, n: usize| span.is_some_and(|(from, to)| from < n && n < to);
     let inside = bare.iter().enumerate().filter(|(i, bare)| {

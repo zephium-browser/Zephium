@@ -27,9 +27,9 @@ const MAX_OPENED: u8 = 8;
 /// So often it may do something once its time to look is over.
 const MAX_PUTS: u8 = 2;
 /// How often it may look further after the first pages, before a canvas.
-pub(super) const ROUNDS: u8 = 1;
+pub(super) const ROUNDS: u8 = 2;
 /// And what keeps them from acting on it: what there is, and what it costs.
-const REPAIRS: u8 = 2;
+const REPAIRS: u8 = 1;
 /// More words than this nobody reads on a canvas.
 const LONG: usize = 700;
 const TOO_LONG: &str = "They have a canvas before them and read no texts there. Put what you found up in the parts it is made for, all in this turn, and then write your one sentence. If they asked for a text itself, it is a letter.";
@@ -1679,6 +1679,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         for (i, block) in turn.waiting {
             self.carry(Tool::Publish { block }, &mut turn.replies[i])
                 .await?;
+        }
+        for reply in turn.replies.iter().filter(|reply| reply.error) {
+            self.trace(|| format!("refused: {}", reply.body));
         }
         self.looked += u8::from(turn.looks_on && turn.held.is_empty());
         self.finds &= !turn.looks_on;
