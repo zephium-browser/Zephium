@@ -33,6 +33,7 @@ mod material;
 mod overlay;
 mod pdf;
 mod pointer;
+pub use drag::{catch_drags, Catch};
 pub use find_focus::FindFocus;
 pub use material::{MaterialCard, MaterialLayer};
 pub use overlay::EdgeSlide;

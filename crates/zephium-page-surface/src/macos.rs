@@ -1,11 +1,14 @@
 #[path = "macos/accessibility.rs"]
 mod accessibility;
+#[path = "macos/catch.rs"]
+mod catch;
 #[path = "macos/hold.rs"]
 mod hold;
 #[path = "macos/veil.rs"]
 mod veil;
 use super::*;
 use anyhow::Context;
+pub use catch::{catch_drags, Catch};
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
 use objc2::{
     define_class, msg_send,
