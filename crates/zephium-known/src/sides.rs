@@ -162,7 +162,7 @@ impl Known {
         if names.iter().any(String::is_empty) {
             return None;
         }
-        let key = kept::key(&("sides/3", fold(&names[0]), fold(&names[1]), kind));
+        let key = kept::key(&("sides/4", fold(&names[0]), fold(&names[1]), kind));
         let now = self.now();
         if let Some((held, true)) = self.kept.get::<Option<Sides>>(&key, now) {
             return held;
@@ -900,17 +900,21 @@ fn said(value: &str) -> Vec<String> {
 }
 
 /// The numbers in `text` that are followed by one of these units, if only
-/// after another number: both of "128 or 256 GB" are of the unit.
+/// after another number: both of "128 or 256 GB" are of the unit. In "128 GB
+/// UFS 3.1, 256 GB" the version in the middle is not.
 fn figures(text: &str, units: &[&str]) -> Vec<f64> {
     let mut out = vec![];
     let mut open = vec![];
+    let mut named = false;
     for word in text.split([' ', '\u{a0}', '(', ')', '/', '+', '×']) {
+        let ends = word.ends_with([',', ';']);
         let word = word
             .trim_start_matches('~')
             .trim_end_matches([',', ';', '.', ':']);
         let end = word.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
         let (digits, unit) = word.split_at(end.unwrap_or(word.len()));
         match digits.replace(',', "").parse::<f64>() {
+            Ok(_) if named && digits.contains('.') && end.is_none() && ends => open.clear(),
             Ok(number) => open.push(number),
             Err(_) if !digits.is_empty() => open.clear(),
             Err(_) => {}
@@ -921,6 +925,7 @@ fn figures(text: &str, units: &[&str]) -> Vec<f64> {
         } else if !matches!(unit, "" | "or" | "and" | "to" | "–") {
             open.clear();
         }
+        named = digits.is_empty() && !matches!(unit, "" | "or" | "and" | "to" | "–");
     }
     out
 }
@@ -1316,6 +1321,11 @@ mod tests {
     fn a_figure_belongs_to_the_unit_behind_it() {
         for (text, units, all) in [
             ("128, 256 or 512 GB NVMe", "GB", vec![128., 256., 512.]),
+            (
+                "128 GB UFS 3.1, 256 GB UFS 4.0, 1 TB",
+                "GB",
+                vec![128., 256.],
+            ),
             ("3,692 mAh, 14.351 Wh", "mAh", vec![3692.]),
             (
                 "48 MP, f/1.6, 26 mm (wide), 12 MP, f/2.2",
