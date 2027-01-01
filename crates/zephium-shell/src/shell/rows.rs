@@ -87,6 +87,16 @@ fn row_id(group: GroupId) -> Id {
     Id::from_be_bytes(group.bytes())
 }
 
+/// Where a person put each thing, and the row it stands in.
+fn puts(order: &[Row]) -> HashMap<Id, (Option<Point>, Option<Point>)> {
+    let things = |row: &Row| {
+        let all = row.things.iter();
+        all.map(|thing| (thing.id, (row.put, thing.put)))
+            .collect::<Vec<_>>()
+    };
+    order.iter().flat_map(things).collect()
+}
+
 impl Shell {
     /// Where everything stands now. What draws itself is told, and the cards
     /// have their places from here.
@@ -95,7 +105,7 @@ impl Shell {
         let mut order = self.rows_now(cx);
         self.cover_aged(&mut order, cx);
         let laid = lay(&order);
-        let by = self.rearrange(&laid, cx);
+        let by = self.rearrange(&laid, &order, cx);
         self.place_layers(&laid, by, cx);
         let layers: Vec<_> = self.answer_layers().cloned().collect();
         let mut read = Vec::new();
@@ -166,8 +176,9 @@ impl Shell {
     }
 
     /// The cards that are there go to their new places. What is looked at
-    /// stays where it is seen, whatever became larger over it.
-    fn rearrange(&mut self, laid: &Laid, cx: &mut Context<Self>) -> Point {
+    /// stays where it is seen, whatever became larger over it. What a hand has
+    /// just moved went away on purpose, so the view does not follow it.
+    fn rearrange(&mut self, laid: &Laid, order: &[Row], cx: &mut Context<Self>) -> Point {
         let opens = std::mem::take(&mut self.rows.opens);
         let canvas = self.canvas.read(cx);
         let changed: Vec<(Id, Rect)> = (laid.things.iter())
@@ -180,7 +191,10 @@ impl Shell {
         let seen = canvas.heading().visible(canvas.viewport());
         let middle = seen.center();
         let before = self.rows.laid.things.iter();
-        let before = before.filter(|(id, at)| at.overlaps(seen) && laid.things.contains_key(id));
+        let (was, is) = (puts(&self.rows.order), puts(order));
+        let before = before.filter(|(id, at)| {
+            at.overlaps(seen) && laid.things.contains_key(id) && was.get(id) == is.get(id)
+        });
         let off = |at: &Rect| {
             let (x, y) = (
                 middle.x.clamp(at.origin.x, at.end().x) - middle.x,
@@ -736,6 +750,61 @@ pub(super) mod tests {
             opens(b, Origin::Result(kettle, 2))?;
             assert_eq!(stands(b, page), to);
             assert_eq!(b.read(|s| s.card(page).map(|c| c.bounds.rect())), Some(to));
+            Ok(())
+        })
+    }
+
+    /// Two that are carried onto a third give way to it, and the view stays
+    /// where it was, also when the step is taken back.
+    #[test]
+    fn the_view_does_not_follow_what_a_hand_moves() -> anyhow::Result<()> {
+        run(|b| {
+            let kettle = asks(b, "descale a kettle")?;
+            let pages = [1, 2, 3].map(|n| opens(b, Origin::Result(kettle, n)));
+            let pages = pages.into_iter().collect::<Result<Vec<_>, _>>()?;
+            let (wide, high) = (PAGE.wide, PAGE.high);
+            let place = |b: &mut Bench, moves: Vec<(Id, Rect)>| {
+                b.update(|s, w, cx| {
+                    let canvas = s.canvas.clone();
+                    s.canvas_intent(&canvas, &zephium_canvas::Intent::Place(moves), w, cx);
+                })
+            };
+            let apart = pages.iter().zip([0., 2., 4.]);
+            let apart = apart.map(|(page, n)| {
+                let at = Rect::new(-9000. + n * wide, 300., wide, high);
+                (canvas_id(*page), at)
+            });
+            place(b, apart.collect())?;
+            b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+            let middle = stands(b, pages[0]).center();
+            let view = |b: &mut Bench| {
+                let mut at = None;
+                b.update(|s, _, cx| at = Some(s.canvas.read(cx).heading()))?;
+                draw(b)?;
+                Ok::<_, anyhow::Error>(at.map(|at| (at.center, at.zoom())))
+            };
+            b.update(|s, _, cx| {
+                let to = Camera::new(middle, 0.2);
+                s.canvas.update(cx, |c, cx| c.set_camera(to, cx));
+            })?;
+            draw(b)?;
+            let before = view(b)?;
+            let onto = pages[..2].iter().map(|page| {
+                let at = stands(b, *page);
+                (canvas_id(*page), at.translated(Point::new(2. * wide, 40.)))
+            });
+            let onto: Vec<_> = onto.collect();
+            place(b, onto.clone())?;
+            b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+            assert_ne!(
+                stands(b, pages[1]),
+                onto[1].1,
+                "it did not have to give way"
+            );
+            assert_eq!(view(b)?, before);
+            b.update(|s, w, cx| s.undo(w, cx))?;
+            b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+            assert_eq!(view(b)?, before);
             Ok(())
         })
     }
