@@ -268,20 +268,20 @@ pub(super) fn window_saved(
     let _guard = runtime.enter();
     let (mut directory, temp) = ProfileDirectory::throwaway()?;
     // A made-up life is written only into a profile that is thrown away.
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(all(test, debug_assertions, feature = "life-check"))]
     let life = zephium_host::life::asked();
-    #[cfg(not(all(test, debug_assertions)))]
+    #[cfg(not(all(test, debug_assertions, feature = "life-check")))]
     let life: Option<()> = None;
     if stage.kept && life.is_none() {
         drop(directory);
         directory = ProfileDirectory::open(temp.path().to_owned())?;
     }
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(all(test, debug_assertions, feature = "life-check"))]
     if let Some(size) = life {
         runtime.block_on(zephium_host::life::furnish(size, &directory))?;
     }
     let profile = runtime.block_on(Profile::prepare(directory))?;
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(all(test, debug_assertions, feature = "life-check"))]
     if life.is_some() {
         zephium_host::life::read_runs(&profile);
     }

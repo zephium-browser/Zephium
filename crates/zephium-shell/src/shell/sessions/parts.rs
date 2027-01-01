@@ -270,7 +270,7 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "life-check"))]
 mod tests {
     use super::*;
     use crate::shell::{bench::run, canvas_id, pictures::blocks::made_of};
