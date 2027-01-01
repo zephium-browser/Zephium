@@ -58,6 +58,26 @@ class Host:
                 and max(x, a) < min(right, c) and max(y, b) < min(bottom, d))
 
 
+def window_state(row):
+    if isinstance(row, Top):
+        return (f"top visible={row.visible} owned={row.owned} cloaked={row.cloaked}"
+                f" taskbar={row.eligible()}")
+    if isinstance(row, Host):
+        return (f"{'bridge' if row.bridge else 'host'} visible={row.visible}"
+                f" bounds={row.rect} region={row.region}")
+    return "unknown"
+
+
+def fault(error):
+    # Exception messages, arguments and source paths can contain page data.
+    trace = error.__traceback__
+    while trace and trace.tb_next:
+        trace = trace.tb_next
+    where = f"{trace.tb_frame.f_code.co_name}:{trace.tb_lineno}" if trace else "unknown"
+    code = getattr(error, "winerror", None)
+    return f"{type(error).__name__} at {where}" + (f" winerror={code}" if isinstance(code, int) else "")
+
+
 class Evidence:
     def __init__(self):
         self.control = set()
@@ -227,6 +247,7 @@ def supervise(app, tree, watch, site):
         return watch.sample()
 
     def command(expected):
+        watch.step = expected
         while True:
             poll()
             require(app.poll() is None, "early exit")
@@ -246,6 +267,7 @@ def supervise(app, tree, watch, site):
     proof.control.clear()
     reply.put(b"ok")
     _, reply = command("pages-shown")
+    watch.step = "control show"
     until = clock() + 2
     while True:
         _, hosts, _ = poll()
@@ -265,11 +287,13 @@ def supervise(app, tree, watch, site):
                 raise NotInFront
             tops, hosts, main = poll()
         proof.begin(case, main, tops, hosts)
+        watch.step = "begin"
         site.start(case)
         poll()
         reply.put(b"ok")
         if case in ("stop", "quit"):
             _, reply = command("pages-loading")
+            watch.step = "loading"
             until = clock() + 14
             while True:
                 _, hosts, _ = poll()
@@ -282,6 +306,7 @@ def supervise(app, tree, watch, site):
             if proof.quitting:
                 break
         name, reply = command("pages-closed")
+        watch.step = "cleanup"
         elapsed = name.removeprefix("pages-closed-")
         require(elapsed.isdecimal() and len(elapsed) <= 10, "missing close time")
         end = site.closed_at - int(elapsed) / 1_000_000
@@ -295,6 +320,7 @@ def supervise(app, tree, watch, site):
         print(f"PASS {case} hosts and controllers gone in {duration * 1000:.1f} ms (limit 2 s)")
         reply.put(b"ok")
 
+    watch.step = "quit"
     deadline = min(deadline, clock() + 30)
     while app.poll() is None:
         poll()
@@ -320,6 +346,10 @@ def run(binary, env, site):
         with pages_windows.observe(binary, dict(env, ZEPHIUM_CHECK_PART="pages")) as (app, tree, watch):
             try:
                 supervise(app, tree, watch, site)
+            except Exception as error:
+                # Take the snapshot before teardown can change the evidence.
+                print("SEEN", fault(error), watch.report())
+                raise
             finally:
                 # Refuse the next step so the shell takes its own quit path.
                 site.release.set()
@@ -341,8 +371,8 @@ def run(binary, env, site):
     except Failure as error:
         print("FAIL native pages", site.case or "control", error)
         return 1
-    except Exception:
-        print("FAIL native pages observation")
+    except Exception as error:
+        print("FAIL native pages observation", site.case or "control", fault(error))
         return 1
     finally:
         site.release.set()

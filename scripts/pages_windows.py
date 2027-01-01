@@ -2,11 +2,15 @@
 import ctypes as c
 from ctypes import wintypes as w
 from contextlib import contextmanager, ExitStack
+from itertools import islice
 import subprocess
 import time
 
 from check_pages import (CREATE, DESTROY, SHOW, FOCUS, FOREGROUND, Disturbed,
-                         Evidence, Host, Top, require)
+                         Evidence, Host, Top, require, window_state)
+
+EVENTS = {CREATE: "create", DESTROY: "destroy", SHOW: "show", FOCUS: "focus",
+          FOREGROUND: "foreground"}
 
 kernel = c.WinDLL("kernel32", use_last_error=True)
 user = c.WinDLL("user32", use_last_error=True)
@@ -41,6 +45,7 @@ open_process = bind(kernel.OpenProcess, handle, dword, w.BOOL, dword)
 times = bind(kernel.GetProcessTimes, w.BOOL, handle, *([pointer(w.FILETIME)] * 4))
 image_name = bind(kernel.QueryFullProcessImageNameW, w.BOOL, handle, dword, w.LPWSTR, pointer(dword))
 wait = bind(kernel.WaitForSingleObject, dword, handle, dword)
+ticks = bind(kernel.GetTickCount, dword)
 resume = bind(c.WinDLL("ntdll").NtResumeProcess, w.LONG, handle)
 open_thread = bind(kernel.OpenThread, handle, dword, w.BOOL, dword)
 thread_process = bind(kernel.GetProcessIdOfThread, dword, handle)
@@ -158,6 +163,10 @@ class Watch:
         self.ready = False
         self.known = {}
         self.error = None
+        self.started = time.monotonic()
+        self.step = "start"
+        self.last_event = "none"
+        self.last_sample = "none"
         self.content = (0, 0, 0, 0)
         self.clip = create_region(0, 0, 0, 0)
         require(self.clip, "create region")
@@ -169,6 +178,15 @@ class Watch:
             token = hook(first, last, None, self.callback, 0, 0, 0)  # WINEVENT_OUTOFCONTEXT
             require(token, "install window hook")
             stack.callback(unhook, token)
+
+    def elapsed(self):
+        return round((time.monotonic() - self.started) * 1000)
+
+    def report(self):
+        p = self.proof
+        return (f"step={self.step} t={self.elapsed()}ms samples={p.samples}"
+                f" created={p.created} destroyed={p.destroyed} live={len(p.live)}"
+                f" sample=[{self.last_sample}] event=[{self.last_event}]")
 
     def row(self, h):
         if style(h, -16) & 0x40000000:  # WS_CHILD
@@ -191,13 +209,23 @@ class Watch:
             raise Disturbed
 
     def event(self, _, event, h, obj, child, thread, stamp):
-        if not h or (event in (CREATE, SHOW, DESTROY) and (obj or child)):
+        if self.error or not h or (event in (CREATE, SHOW, DESTROY) and (obj or child)):
             return
+        known = self.known.get((thread, h))
+        row = known[1] if known else None
+
+        def remember():
+            # WinEvent timestamps are wrapping 32-bit uptime milliseconds.
+            lag = (ticks() - stamp) & 0xffffffff
+            self.last_event = (f"{EVENTS[event]} t={self.elapsed()}ms lag={lag}ms"
+                               f" {window_state(row)}")
+
         try:
             if event == DESTROY:
-                key = self.known.pop((thread, h), None)
-                if key:
-                    self.proof.event(event, key, None, self.content)
+                if known:
+                    remember()
+                    del self.known[thread, h]
+                    self.proof.event(event, known[0], None, self.content)
                 return
             pid = dword()
             window_thread = owner(h, c.byref(pid))
@@ -221,13 +249,16 @@ class Watch:
                     self.outside(pid.value)
                 return
             key = (*identity, h)
-            row = None if event in (FOREGROUND, FOCUS) else self.row(h)
-            if row:
-                require(len(self.known) < 4096, "window limit")
-                self.known[thread, h] = key
+            if event not in (FOREGROUND, FOCUS):
+                row = self.row(h)
+                if row:
+                    require(len(self.known) < 4096, "window limit")
+                    self.known[thread, h] = key, row
+            remember()
             self.proof.event(event, key, row, self.content)
         except Exception as error:
             self.error = self.error or error
+            remember()
 
     def pump(self):
         message = w.MSG()
@@ -246,6 +277,7 @@ class Watch:
         @visit
         def collect(h, _):
             nonlocal main, main_thread
+            row = None
             try:
                 pid = dword()
                 thread = owner(h, c.byref(pid))
@@ -268,10 +300,14 @@ class Watch:
                 # A window can close between being listed and being read.
                 if not owner(h, c.byref(dword())):
                     return True
-                self.error = error
+                self.last_sample = f"read t={self.elapsed()}ms {window_state(row)}"
+                self.error = self.error or error
                 return False
 
-        require(windows(collect, 0), "enumerate windows")
+        listed = windows(collect, 0)
+        if self.error:
+            raise self.error
+        require(listed, "enumerate windows")
         for key in tops:
             children(key[-1], collect, 0)
         if self.error:
@@ -286,6 +322,12 @@ class Watch:
         if self.proof.case and main:
             require(known, "field focus state")
         self.ready = bool(known and front == focus.focus == main[-1])
+        self.last_sample = (f"t={self.elapsed()}ms main={main is not None}"
+                            f" front={bool(main and front == main[-1])}"
+                            f" focused={bool(known and focus.focus == main[-1])}"
+                            f" tops={len(tops)} hosts={len(hosts)} bounds={self.content}")
+        if hosts:
+            self.last_sample += " " + " ".join(map(window_state, islice(hosts.values(), 3)))
         self.proof.sample(tops, hosts, self.content, self.ready and main == self.proof.main)
         return tops, hosts, main
 

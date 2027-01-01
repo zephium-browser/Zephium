@@ -1,6 +1,9 @@
+import os
+import time
 import unittest
+from unittest.mock import patch
 
-from check_pages import CREATE, DESTROY, FOCUS, FOREGROUND, SHOW, Evidence, Failure, Host, Top
+from check_pages import CREATE, DESTROY, FOCUS, FOREGROUND, SHOW, Evidence, Failure, Host, Top, fault
 
 MAIN = (7, 100, 1)
 PAGE = (7, 100, 2)
@@ -46,6 +49,29 @@ class Run(unittest.TestCase):
                            (FOCUS, None), (FOREGROUND, None)):
             with self.subTest(event=event), self.assertRaises(Failure):
                 self.proof.event(event, OTHER, row, AREA)
+
+    @unittest.skipUnless(os.name == "nt", "Windows event callback")
+    def test_lost_show_keeps_the_window_kind_and_wrapping_event_time(self):
+        import pages_windows as win
+        watch = win.Watch.__new__(win.Watch)
+        watch.proof = self.proof
+        watch.known = {(42, 2): (PAGE, HIDDEN)}
+        watch.error = None
+        watch.started = time.monotonic()
+        with patch.object(win, "owner", return_value=0), patch.object(win, "ticks", return_value=3):
+            watch.event(None, SHOW, 2, 0, 0, 42, 0xfffffffe)
+        self.assertIsInstance(watch.error, Failure)
+        self.assertIn("show", watch.last_event)
+        self.assertIn("lag=5ms", watch.last_event)
+        self.assertIn("host visible=False", watch.last_event)
+
+    def test_observer_fault_does_not_repeat_exception_data(self):
+        try:
+            raise ValueError("private page title or URL")
+        except ValueError as error:
+            report = fault(error)
+        self.assertIn("ValueError", report)
+        self.assertNotIn("private", report)
 
     def test_sample_without_show(self):
         with self.assertRaises(Failure):
