@@ -1447,7 +1447,7 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand"),
+        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand" | "kept"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1482,6 +1482,11 @@ pub async fn run<H: Capture>(
         }
         println!("PASS journey complete");
         return Ok(());
+    }
+    // A name nobody answers to is not the whole journey: that one takes the
+    // front, and presses things only a person may answer for.
+    if let Ok(only) = std::env::var("ZEPHIUM_CHECK_ONLY") {
+        anyhow::bail!("no part is called {only}");
     }
     if scene!(needs_you, check.needs_you()).is_err() {
         record("needs you interrupted", false);

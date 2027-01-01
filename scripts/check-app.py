@@ -772,6 +772,10 @@ def main():
     out.mkdir(mode=0o700, parents=True)
     binary = ROOT / "target" / profile / ("zephium-shell.exe" if os.name == "nt" else "zephium-shell")
     only = os.getenv("ZEPHIUM_CHECK_ONLY")
+    if only and only not in PARTS and only not in ("quit", "windows") and not only.startswith("native-"):
+        # Never the whole journey instead: that one takes the front.
+        print(f"no part is called {only}")
+        return 1
     if os.name == "nt" and only and only.startswith("native-"):
         import check_native
         return check_native.run(binary, out, only.removeprefix("native-"), environment, Site)
