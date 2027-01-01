@@ -98,10 +98,12 @@ impl Shell {
             wide
         };
         let none = bare.then(|| self.no_bookmarks(room, failed, !find.is_empty(), cx));
-        let alone = none.is_some() && find.is_empty() && !failed;
+        // An address is written on the line, also where nothing is kept yet.
+        let writes = self.listed(Of::Bookmarks).address;
+        let alone = none.is_some() && find.is_empty() && !failed && !writes;
 
         let mut above = vec![self.bookmarks_top(side, stand, &find, cx)];
-        let inside = side && stand != Stand::Front && find.is_empty();
+        let inside = side && stand != Stand::Front && find.is_empty() && !writes;
         if !alone && !inside {
             let mut chips = self.narrowed_by(Of::Bookmarks, &words, &looked, cx);
             let nodes = self.everyday.kept.nodes.iter().take(40);
