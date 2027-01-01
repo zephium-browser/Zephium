@@ -726,6 +726,12 @@ impl Answer {
         self.planned = planned.into_iter().filter(|p| !there(p)).collect();
     }
 
+    /// What was announced as `id` stands in `other`.
+    pub(super) fn expect_no(&mut self, id: &str, other: &str) {
+        self.planned
+            .retain(|p| p.id == other || p.id != blocks::key(id) && p.block != "weather");
+    }
+
     /// What was announced and is still to come.
     pub fn planned(&self) -> &[Planned] {
         &self.planned

@@ -174,6 +174,11 @@ pub(crate) fn alike(
         .collect();
     let title = words(title);
     let shared = apart.iter().filter(|w| title.contains(w)).count();
+    // "Vasco da Gama Bridge" is not the "Centro Vasco da Gama".
+    let is_other = |w: &&String| COMMON.contains(&w.as_str()) && w.len() > 3 && !name.contains(w);
+    if shared < apart.len() && title.iter().any(|w| is_other(&w)) {
+        return false;
+    }
     if !apart.is_empty() && shared * 2 >= apart.len() {
         return true;
     }

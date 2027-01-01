@@ -10,6 +10,7 @@ mod field;
 pub mod formula;
 pub mod hours;
 mod instant;
+mod named;
 pub use instant::{
     answer_at, currency_query, instant, money, neighbours, write_figures_as, InstantAnswer, Quick,
     Rates,
@@ -23,13 +24,18 @@ mod price;
 mod sites;
 mod told;
 pub use catalog::{sites_starting_with, SiteMatch};
+pub use named::{named, Named, Says};
 pub use sites::{known_site, matches_site, place_to_use, used_for};
 pub use told::{Passage, Told};
+mod picks;
 mod sheet;
 mod source;
 mod spread;
 mod subject;
 mod tongue;
+pub use picks::{asks_best, picks, Pick};
+mod versus;
+pub use versus::{rows, two, Row};
 mod watching;
 mod words;
 pub use watching::*;

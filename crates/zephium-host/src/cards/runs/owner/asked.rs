@@ -1110,6 +1110,32 @@ async fn ask(cases: Vec<usize>, out: PathBuf, web: Arc<Web>) {
     tokio::join!(worker(), worker(), worker());
 }
 
+/// Two sentences to each question in the file `ASKED_WORDS`, from the titles
+/// and the words of the pages that stand beside it there.
+#[test]
+#[ignore = "asks the live model of a local service"]
+fn short_answers() {
+    #[derive(serde::Deserialize)]
+    struct Asked {
+        question: String,
+        pages: Vec<(String, String)>,
+    }
+    let asked = std::fs::read(std::env::var("ASKED_WORDS").unwrap()).unwrap();
+    let asked: Vec<Asked> = serde_json::from_slice(&asked).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let model = live().await;
+        for Asked { question, pages } in asked {
+            let begun = std::time::Instant::now();
+            let said = zephium_product::workspace::brief(&model, &question, &pages).await;
+            println!(
+                "{question} ({} ms)\n  {said:?}",
+                begun.elapsed().as_millis()
+            );
+        }
+    });
+}
+
 /// Reads the addresses in the file `ASKED_PAGES` as a run would, first with
 /// the reader and then, where that is turned away, in a browser.
 #[cfg(target_os = "macos")]

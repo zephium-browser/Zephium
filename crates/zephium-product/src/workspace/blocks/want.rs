@@ -81,6 +81,24 @@ fn days_between(from: &str, to: &str) -> Option<usize> {
     usize::try_from(days).ok()
 }
 
+impl Then {
+    /// What the sky does then, for a town or a stretch of land. What stands
+    /// in one town has the same.
+    pub(super) fn weather(&self, item: &Item) -> Option<Want> {
+        let is_place = item.kind == Some(Kind::Place) && !self.from.is_empty();
+        let to = if self.to.is_empty() {
+            &self.from
+        } else {
+            &self.to
+        };
+        is_place.then(|| Want::Weather {
+            place: item.name.clone(),
+            from: self.from.clone(),
+            to: to.clone(),
+        })
+    }
+}
+
 impl Made {
     pub fn wants(&self) -> Vec<Want> {
         let mut out = vec![];
@@ -95,6 +113,14 @@ impl Made {
                 from: ask.from.clone(),
                 to: ask.to.clone(),
             }),
+            What::Compare(Compare { items, then, .. })
+            | What::Choose(Choose { items, then, .. }) => {
+                for item in items {
+                    if let Some(want) = then.weather(item) {
+                        add(want);
+                    }
+                }
+            }
             What::Days(days) => {
                 let mut dates = days.days.iter().filter_map(|d| date(&d.date));
                 if let Some(first) = dates.next().filter(|_| !days.place.is_empty()) {
@@ -131,8 +157,16 @@ pub fn about(title: &str, name: &str) -> bool {
             .collect()
     };
     let (title, name) = (words(title), words(name));
+    // The A16 is no picture of the A17, whatever else they share.
+    let is_model = |w: &&String| {
+        let unit = w.trim_start_matches(|c: char| c.is_ascii_digit());
+        let is_measure = unit.len() < w.len() && matches!(unit, "g" | "gb" | "tb" | "mb" | "mah");
+        w.contains(|c: char| c.is_ascii_digit()) && !is_measure
+    };
+    let whole = title.concat();
+    let has = |w: &String| title.contains(w) || w.len() > 3 && whole.contains(w.as_str());
     let there = name.iter().filter(|w| title.contains(w)).count();
-    !name.is_empty() && there * 3 >= name.len() * 2
+    !name.is_empty() && there * 3 >= name.len() * 2 && name.iter().filter(is_model).all(has)
 }
 
 /// A letter without its accent: the same place is written both ways.

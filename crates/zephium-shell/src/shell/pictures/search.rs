@@ -261,7 +261,11 @@ fn leads(
             println!("{name}: no door to {}", page.site);
             continue;
         };
-        let file = folder.join(format!("{:016x}.told", search::key(door.url.as_str())));
+        let of = match &sheet.seek {
+            zephium_search::form::Seek::Words => door.url.to_string(),
+            seek => format!("{} {seek:?}", door.url),
+        };
+        let file = folder.join(format!("{:016x}.told", search::key(&of)));
         let there = std::fs::read(&file).ok();
         let told: Option<zephium_search::Told> = match there {
             Some(there) => serde_json::from_slice(&there).unwrap_or_default(),
@@ -270,7 +274,7 @@ fn leads(
                 let told = tokio::runtime::Handle::current().block_on(async {
                     let reader = zephium_host::cards::public_pictures().await;
                     let reader = reader.with_films(true);
-                    let read = reader.told(&door, &page.title, page.text.as_deref());
+                    let read = reader.told(&door, &page.title, page.text.as_deref(), &sheet.seek);
                     tokio::time::timeout(Duration::from_secs(8), read).await
                 });
                 let told = told.ok().and_then(Result::ok);
@@ -293,6 +297,56 @@ fn leads(
         }
     }
     out
+}
+
+/// What open sources know of it, asked once and kept, with the pictures of it.
+fn sources_say(name: &str, subject: &Subject) -> (search::Told, Looks) {
+    let none = || (search::Told::default(), Looks::default());
+    let Some(folder) = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from) else {
+        return none();
+    };
+    let sheet = zephium_search::Sheet::new(subject);
+    let form = zephium_search::form::Form::of(&sheet, zephium_search::form::Computer::Mac);
+    let (wonders, two) = (form.wonders(&sheet), form.parts(&sheet));
+    if let Some(town) = form.clock(&sheet) {
+        let zone = zephium_host::cards::zone_of(&town);
+        let told = search::Told {
+            zone,
+            ..Default::default()
+        };
+        return (told, Looks::default());
+    }
+    if wonders.is_empty() && two.is_none() {
+        return none();
+    }
+    let folder = folder.join("known");
+    let (things, rows) = tokio::runtime::Handle::current().block_on(async {
+        let things = zephium_host::cards::public_things(folder.clone(), &wonders, "en").await;
+        let rows = match &two {
+            Some((two, kind)) => zephium_host::cards::public_apart(folder, two, *kind).await,
+            None => None,
+        };
+        (things, rows.unwrap_or_default())
+    });
+    for ((asked, _), thing) in wonders.iter().zip(&things) {
+        println!(
+            "{name}: {asked} is {} {:?}",
+            thing.name,
+            thing.pictures.first()
+        );
+    }
+    println!("{name}: {} rows apart", rows.0.len());
+    let urls = things
+        .iter()
+        .filter_map(|thing| thing.pictures.first()?.parse().ok());
+    let looks = pictures_at(name, urls.collect(), 720);
+    let told = search::Told {
+        things,
+        rows: rows.0,
+        by: rows.1,
+        zone: None,
+    };
+    (told, looks)
 }
 
 /// Asks, and hands back the pictures when they are to come later.
@@ -364,6 +418,7 @@ pub(in crate::shell) fn show(
     bench.settle(|_| true, |s| s.card(card).is_some())?;
     let mut looks = looks(name, &subject);
     let leads = leads(name, &subject);
+    let (told, known) = sources_say(name, &subject);
     bench.update(|s, _, cx| {
         layer.update(cx, |layer, cx| {
             if late {
@@ -381,9 +436,49 @@ pub(in crate::shell) fn show(
                 let [image, mark] = [image, mark].map(|all| Some(all.into_iter().next()?.1));
                 layer.prime_told(&page, told, image, mark, cx);
             }
+            layer.wonder(cx);
+            layer.know_things(told, cx);
+            for (url, image) in known {
+                layer.prime(url, image, cx);
+            }
+            // Two sentences of ours, as `ZEPHIUM_SHORT` has them, or on their
+            // way where it has none.
+            if let Ok(short) = std::env::var("ZEPHIUM_SHORT") {
+                layer.be_brief(cx);
+                if let Some(folder) = std::env::var_os("ZEPHIUM_TEXTS") {
+                    texts(&PathBuf::from(folder).join(format!("{name}.json")), layer);
+                }
+                if !short.is_empty() {
+                    layer.briefed(serde_json::from_str(&short).unwrap(), cx);
+                }
+            }
         });
     })?;
     Ok((card, looks))
+}
+
+/// Writes down what the pages say that two sentences are made of.
+fn texts(out: &std::path::Path, layer: &search::SearchLayer) {
+    let Some((question, doors)) = layer.brief_doors() else {
+        return;
+    };
+    let pages: Vec<(String, String)> = tokio::runtime::Handle::current().block_on(async {
+        let reader = zephium_host::cards::public_pictures().await;
+        let reader = reader.with_films(true);
+        let mut all = Vec::new();
+        for page in doors {
+            let text = match &page.door {
+                Some(door) => reader.text(door).await.unwrap_or_default(),
+                None => String::new(),
+            };
+            println!("{}: {} bytes", page.title, text.len());
+            let text = if text.is_empty() { page.passage } else { text };
+            all.push((page.title, text));
+        }
+        all
+    });
+    let asked = serde_json::json!({ "question": question, "pages": pages });
+    std::fs::write(out, asked.to_string()).unwrap();
 }
 
 /// A search from its words to its last picture, and with every third

@@ -4,7 +4,7 @@
 
 use super::*;
 use zephium_search::steps::{told, Told};
-use zephium_search::PageTile;
+use zephium_search::{form::By, PageTile, Row};
 
 /// How long the page has for all of it.
 const WHOLE: Duration = Duration::from_secs(16);
@@ -82,6 +82,34 @@ impl Search {
 }
 
 impl WorkspaceSearch {
+    /// What an open encyclopedia has of both of these where they differ, and
+    /// where that can be read. From a private window nothing is asked.
+    pub async fn apart(&self, two: &[String; 2], kind: thing::Kind) -> Option<(Vec<Row>, Vec<By>)> {
+        super::apart(self.search.known.as_ref()?, two, kind).await
+    }
+
+    /// Where the clocks of a town are set. It is known here, and asked nowhere.
+    pub async fn zone(&self, town: &str) -> Option<String> {
+        let town = town.to_owned();
+        tokio::task::spawn_blocking(move || super::zone_of(&town))
+            .await
+            .ok()?
+    }
+
+    /// What open sources know of these, in their order. Only their names leave
+    /// here, and from a private window nothing does.
+    pub async fn things(
+        &self,
+        asks: &[(String, zephium_core::thing::Kind)],
+    ) -> Vec<zephium_core::thing::Thing> {
+        let Some(known) = self.search.known.as_ref() else {
+            return Vec::new();
+        };
+        let mut here = zephium_search::Request::new("", zephium_search::Mode::Everything);
+        here.system_languages();
+        super::named(known, asks, &here.language).await
+    }
+
     /// How something is done, from the page at `link`, and the page itself.
     /// None if it can't be opened. Dropping either closes it.
     pub async fn steps(&self, link: &url::Url) -> Option<(Guide, Visit)> {

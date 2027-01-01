@@ -37,6 +37,9 @@ const KEPT: usize = crate::media::PICTURE_BYTES;
 pub(in crate::shell) struct Ready {
     image: Arc<RenderImage>,
     ground: Option<Hsla>,
+    /// The same taken off the light ground it was photographed on, and how
+    /// light it is by itself. Only of what is sold.
+    alone: Option<(Arc<RenderImage>, f32)>,
     /// When it came into a place that was kept for it.
     pub(super) since: Option<Instant>,
 }
@@ -51,6 +54,11 @@ pub(super) struct Reads {
     captured: HashSet<Url>,
     /// What the page of results is about to show, and nobody else may.
     of_page: Vec<Url>,
+    /// Those that show something that is sold.
+    goods: HashSet<Url>,
+    /// Those of them that were there before that was known. They are taken off
+    /// their ground once, and are not shown on it until then.
+    cut: HashMap<Url, Option<Task<()>>>,
     /// Drawn in this frame, so never let go for another.
     used: HashSet<Url>,
     /// Nothing comes in slowly.
@@ -62,7 +70,28 @@ impl Ready {
         Self {
             ground: ground(&image),
             image,
+            alone: None,
             since: None,
+        }
+    }
+
+    /// Something that is sold, which stands by itself where it is shown.
+    fn sold(mut self) -> Self {
+        self.alone = pixels(&self.image)
+            .and_then(|pixels| crate::media::cut(&pixels))
+            .map(|cut| (Arc::new(crate::media::render(cut.image)), cut.light));
+        self
+    }
+
+    fn bytes(&self) -> usize {
+        let alone = self.alone.as_ref().map_or(0, |(image, _)| bytes(image));
+        bytes(&self.image) + alone
+    }
+
+    fn let_go(self, cx: &mut Context<SearchLayer>) {
+        cx.drop_image(self.image, None);
+        if let Some((alone, _)) = self.alone {
+            cx.drop_image(alone, None);
         }
     }
 
@@ -96,6 +125,20 @@ impl Ready {
     }
 }
 
+fn pixels(image: &RenderImage) -> Option<image::RgbaImage> {
+    let size = image.size(0);
+    let mut all = image.as_bytes(0)?.to_vec();
+    all.as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .for_each(|p| p.swap(0, 2));
+    image::RgbaImage::from_raw(
+        size.width.0.cast_unsigned(),
+        size.height.0.cast_unsigned(),
+        all,
+    )
+}
+
 fn is_large_enough(width: i32, height: i32) -> bool {
     width.max(height) >= SMALLEST && width.min(height) >= SLIMMEST
 }
@@ -109,11 +152,15 @@ pub(in crate::shell) struct Prepared {
 impl Prepared {
     pub fn new(mut subject: Subject) -> Self {
         let tiles = subject.take_tiles().into_iter();
-        let tiles = tiles.filter_map(|tile| Ready::of_page(Arc::unwrap_or_clone(tile)));
+        let tiles = tiles.filter_map(|tile| {
+            let (url, ready) = Ready::of_page(Arc::unwrap_or_clone(tile))?;
+            let is_sold = zephium_search::only_page_shows(&url);
+            Some((url, if is_sold { ready.sold() } else { ready }))
+        });
         let tiles = tiles.collect::<Vec<_>>().into_iter();
         let stills = subject.take_stills().into_iter().filter_map(|still| {
             let image = crate::media::decode(&still.bytes, STILL)?;
-            Some((still.url, Ready::new(Arc::new(image))))
+            Some((still.url, Ready::new(Arc::new(image)).sold()))
         });
         let tiles = tiles.chain(stills.collect::<Vec<_>>()).collect();
         Self {
@@ -143,12 +190,11 @@ impl Reads {
 
     pub(super) fn keep(&mut self, url: Url, ready: Ready, cx: &mut Context<SearchLayer>) {
         self.failed.remove(&url);
-        let size = bytes(&ready.image);
+        let size = ready.bytes();
         let (used, captured) = (&self.used, &self.captured);
         let held = |url: &Url| used.contains(url) || captured.contains(url);
-        self.ready.insert_beside(url, ready, size, held, |old| {
-            cx.drop_image(old.image, None);
-        });
+        self.ready
+            .insert_beside(url, ready, size, held, |old| old.let_go(cx));
     }
 
     /// It did not come, and is not asked for again.
@@ -238,7 +284,7 @@ impl Reads {
             self.release(std::iter::once(&url));
             self.used.remove(&url);
             if let Some(old) = self.ready.remove(&url) {
-                cx.drop_image(old.image, None);
+                old.let_go(cx);
             }
         }
     }
@@ -257,14 +303,21 @@ impl Reads {
     }
 
     pub fn clear(&mut self, cx: &mut Context<SearchLayer>) {
-        for Ready { image, .. } in self.ready.drain() {
-            cx.drop_image(image, None);
+        for old in self.ready.drain() {
+            old.let_go(cx);
         }
+        self.goods.clear();
+        self.cut.clear();
         self.coming.clear();
         self.failed.clear();
         self.captured.clear();
         self.of_page.clear();
         self.used.clear();
+    }
+
+    /// It is there, and is being taken off its ground.
+    pub fn is_cut(&self, url: &Url) -> bool {
+        self.cut.get(url).is_some_and(Option::is_some)
     }
 
     /// How far a picture that is there has come in.
@@ -300,6 +353,12 @@ impl Reads {
         self.ready.get(url).map(|r| r.image.clone())
     }
 
+    /// Something that is sold, by itself on a ground it can be seen on.
+    pub fn alone(&self, url: &Url, dark: bool) -> Option<(Arc<RenderImage>, Hsla)> {
+        let (image, light) = self.ready.get(url)?.alone.as_ref()?;
+        Some((image.clone(), crate::media::stand(*light, dark)))
+    }
+
     pub fn ground(&self, url: &Url) -> Option<Hsla> {
         self.ready.get(url)?.ground
     }
@@ -316,7 +375,7 @@ impl Reads {
     pub fn trim(&mut self, cx: &mut Context<SearchLayer>) {
         self.ready.trim(
             |url| self.used.contains(url) || self.captured.contains(url),
-            |old| cx.drop_image(old.image, None),
+            |old| old.let_go(cx),
         );
     }
 
@@ -336,6 +395,33 @@ pub(in crate::shell) async fn beside<T: Send + 'static>(
     let mut set = tokio::task::JoinSet::new();
     set.spawn(async move { tokio::time::timeout(time, work).await.ok().flatten() });
     set.join_next().await?.ok()?
+}
+
+/// How long the picture of something that was found is waited for.
+pub(in crate::shell) const SHOWN: Duration = Duration::from_secs(12);
+
+/// Its picture, from the first of these places that has one.
+pub(in crate::shell) async fn shown_at(
+    reader: &zephium_search::Pictures,
+    shows: &[zephium_core::product::ShownAt],
+) -> Option<Vec<u8>> {
+    for at in shows {
+        let Ok(url) = at.url.parse() else { continue };
+        let picture = match at.page {
+            true => reader.of_page(&url).await.ok(),
+            false => Some(zephium_search::Picture {
+                url,
+                width: None,
+                height: None,
+                shape: None,
+            }),
+        };
+        let Some(picture) = picture else { continue };
+        if let Ok(fetched) = reader.fetch(&picture).await {
+            return Some(fetched.image().bytes.to_vec());
+        }
+    }
+    None
 }
 
 /// The tone around a thing photographed alone, when its whole rim has one.
@@ -388,7 +474,10 @@ impl SearchLayer {
     pub(in crate::shell) fn prime(&mut self, url: Url, image: RenderImage, cx: &mut Context<Self>) {
         self.reads.coming.remove(&url);
         self.reads.captured.insert(url.clone());
-        self.reads.keep(url, Ready::new(Arc::new(image)), cx);
+        let ready = Ready::new(Arc::new(image));
+        let is_sold = self.reads.goods.contains(&url);
+        let ready = if is_sold { ready.sold() } else { ready };
+        self.reads.keep(url, ready, cx);
         cx.notify();
     }
 
@@ -407,11 +496,7 @@ impl SearchLayer {
 
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
     pub(in crate::shell) fn picture_bytes(&self) -> usize {
-        self.reads
-            .ready
-            .values()
-            .map(|r| bytes(&r.image))
-            .sum::<usize>()
+        self.reads.ready.values().map(Ready::bytes).sum::<usize>()
     }
 
     /// Asks for every picture the open search will show.
@@ -434,7 +519,6 @@ impl SearchLayer {
         for badge in sheet.badges() {
             self.load(badge, ICON * 2, cx);
         }
-        self.load_shots(&sheet, SHOTS, cx);
         let small = pages()
             .map(|p| &p.picture)
             .chain(sheet.brought.iter().map(|it| &it.page.picture))
@@ -442,6 +526,29 @@ impl SearchLayer {
         for picture in small.flatten() {
             self.load(&picture.url, 256, cx);
         }
+        // What is sold stands by itself, whoever has the picture of it.
+        let form = zephium_search::form::Form::of(&sheet, zephium_search::form::Computer::here());
+        let is_ware = form.sort == zephium_search::form::Sort::Ware;
+        let picks = sheet.picks.iter().filter_map(|pick| pick.picture.as_ref());
+        let shots = sheet.shots.iter().take(1).filter(|_| is_ware);
+        let goods = picks.clone().chain(shots.map(|shot| &shot.picture));
+        let goods = goods.chain(sheet.wares.iter().filter_map(|w| w.picture.as_ref()));
+        self.reads
+            .goods
+            .extend(goods.map(|picture| picture.url.clone()));
+        let known = sheet
+            .things
+            .iter()
+            .filter_map(|thing| thing.pictures.first());
+        for url in known.filter_map(|url| Url::parse(url).ok()) {
+            self.reads.goods.insert(url.clone());
+            self.load(&url, 720, cx);
+        }
+        for picture in picks {
+            self.load(&picture.url, 400, cx);
+        }
+        self.cut_goods(cx);
+        self.load_shots(&sheet, SHOTS, cx);
         for ware in sheet.wares.iter().filter_map(|w| w.picture.as_ref()) {
             match zephium_search::only_page_shows(&ware.url) {
                 true => self.reads.give_up(std::iter::once(&ware.url)),
@@ -490,6 +597,36 @@ impl SearchLayer {
         }
     }
 
+    /// Takes what is sold off its ground where its picture came first.
+    fn cut_goods(&mut self, cx: &mut Context<Self>) {
+        let goods = self.reads.goods.iter();
+        let goods = goods.filter(|url| !self.reads.cut.contains_key(*url));
+        let due = goods.filter_map(|url| {
+            let ready = self.reads.ready.get(url)?;
+            ready.alone.is_none().then(|| (url.clone(), ready.clone()))
+        });
+        for (url, ready) in due.collect::<Vec<_>>() {
+            if cfg!(test) {
+                self.reads.cut.insert(url.clone(), None);
+                self.reads.keep(url, ready.sold(), cx);
+                continue;
+            }
+            let cut = cx.background_executor().spawn(async move { ready.sold() });
+            let own = url.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let ready = cut.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.reads.cut.insert(own.clone(), None);
+                    if this.reads.ready.get(&own).is_some() {
+                        this.reads.keep(own, ready, cx);
+                    }
+                    cx.notify();
+                });
+            });
+            self.reads.cut.insert(url, Some(task));
+        }
+    }
+
     pub(super) fn load_shots(&mut self, sheet: &Sheet, most: usize, cx: &mut Context<Self>) {
         for (i, shot) in sheet.shots.iter().take(most).enumerate() {
             let side = if i == 0 { LARGE } else { 720 };
@@ -516,6 +653,7 @@ impl SearchLayer {
         };
         let url = url.clone();
         let there = url.clone();
+        let is_sold = self.reads.goods.contains(&url);
         let task = cx.spawn(async move |this, cx| {
             let image = beside(PICTURE_TIME, async move {
                 let fetched = reader.fetch(&picture).await.ok()?.image();
@@ -526,7 +664,8 @@ impl SearchLayer {
                     if !is_mark && !is_large_enough(size.width.0, size.height.0) {
                         return None;
                     }
-                    Some(Ready::new(Arc::new(image)))
+                    let ready = Ready::new(Arc::new(image));
+                    Some(if is_sold { ready.sold() } else { ready })
                 })
                 .await
                 .ok()?

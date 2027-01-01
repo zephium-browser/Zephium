@@ -27,7 +27,7 @@ const MARGIN: std::time::Duration = std::time::Duration::from_millis(150);
 const THING_KEPT: i64 = 14 * DAY;
 const NOTHING_KEPT: i64 = DAY;
 /// Where the town list and the encyclopedia mean the same town.
-const SAME_TOWN_KM: f64 = 50.0;
+pub(crate) const SAME_TOWN_KM: f64 = 50.0;
 
 pub(crate) struct Answer {
     pub thing: Option<Thing>,

@@ -13,6 +13,8 @@ pub struct Held {
     pub name: SharedString,
     /// Whose it is, or what kind.
     pub note: SharedString,
+    /// When one would take it.
+    pub why: SharedString,
     pub picture: Still,
     pub icon: Icon,
 }

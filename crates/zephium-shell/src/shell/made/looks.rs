@@ -27,24 +27,31 @@ pub(super) enum From {
 struct Ready {
     image: Arc<RenderImage>,
     ground: Option<gpui::Hsla>,
+    /// All of a thing is there, and nothing else.
+    whole: bool,
     at: Instant,
 }
 
 /// A thing photographed on white is taken off it, and stands on a ground it
 /// can be seen on. Anything else is shown as it is.
-fn stood(pixels: image::RgbaImage, dark: bool) -> (Arc<RenderImage>, Option<gpui::Hsla>) {
-    let Some(cut) = crate::media::cut(&pixels) else {
-        let image = crate::media::render(pixels);
-        let ground = ground(&image);
-        return (Arc::new(image), ground);
+fn stood(pixels: image::RgbaImage, dark: bool) -> Ready {
+    let (image, ground, whole) = match crate::media::cut(&pixels) {
+        Some(cut) => {
+            let on = crate::media::stand(cut.light, dark);
+            (crate::media::render(cut.image), Some(on), cut.whole)
+        }
+        None => {
+            let image = crate::media::render(pixels);
+            let ground = ground(&image);
+            (image, ground, ground.is_some())
+        }
     };
-    let (white, black) = (gpui::white(), gpui::black());
-    let on = match (dark, cut.light) {
-        // The darker it is, the lighter it has to stand.
-        (true, light) => black.blend(white.opacity(0.15 + 0.2 * (0.45 - light).max(0.))),
-        (false, light) => white.blend(black.opacity(0.045 + 0.1 * (light - 0.7).max(0.))),
-    };
-    (Arc::new(crate::media::render(cut.image)), Some(on))
+    Ready {
+        image: Arc::new(image),
+        ground,
+        whole,
+        at: Instant::now(),
+    }
 }
 
 #[derive(Default)]
@@ -86,17 +93,47 @@ impl Looks {
 
     #[cfg(test)]
     pub fn show(&mut self, from: From, image: image::RgbaImage, dark: bool) {
-        let (image, ground) = stood(image, dark);
-        let at = Instant::now() - motion::open();
-        self.ready.insert(from, Ready { image, ground, at });
+        let mut ready = stood(image, dark);
+        ready.at = Instant::now() - motion::open();
+        self.ready.insert(from, ready);
     }
 }
 
 impl MadeView {
+    /// Whether one of these shows something, or may still.
+    pub(super) fn may_show(&self, of: &[From]) -> bool {
+        let Looks { ready, failed, .. } = &self.looks;
+        let may_come = |from: &From| self.looks.reader.is_some() && !failed.contains(from);
+        of.iter()
+            .any(|from| ready.contains_key(from) || may_come(from))
+    }
+
     /// The first of these that shows something. Those after it are only asked
-    /// for when it does not.
-    pub(super) fn look(&mut self, of: &[From], cx: &mut Context<Self>) -> Still {
+    /// for when it does not. What is sold is shown whole, so of the first few
+    /// the one that is seen alone on its ground comes before a part of it.
+    pub(super) fn look(&mut self, of: &[From], whole: bool, cx: &mut Context<Self>) -> Still {
+        /// So many are looked at before one of them is good enough.
+        const FEW: usize = 3;
         let reduce = cx.look().reduce_motion;
+        if whole && of.len() > 1 {
+            let few = &of[..of.len().min(FEW)];
+            for from in few {
+                if self.looks.still(from, reduce).is_none() && !self.looks.failed.contains(from) {
+                    self.fetch(from, cx);
+                }
+            }
+            let ready = |from: &From| self.looks.ready.get(from);
+            let whole = |from: &&From| ready(from).is_some_and(|r| r.whole);
+            let alone = |from: &&From| ready(from).is_some_and(|r| r.ground.is_some());
+            let best = few.iter().find(whole);
+            if best.is_none() && few.iter().any(|from| self.looks.coming.contains_key(from)) {
+                return Still::Coming;
+            }
+            let best = best.or_else(|| few.iter().find(alone));
+            if let Some(still) = best.and_then(|from| self.looks.still(from, reduce)) {
+                return still;
+            }
+        }
         for from in of {
             if let Some(still) = self.looks.still(from, reduce) {
                 return still;
@@ -109,10 +146,7 @@ impl MadeView {
                 false => Still::None,
             };
         }
-        match of.is_empty() {
-            true => Still::None,
-            false => Still::Away,
-        }
+        Still::None
     }
 
     fn fetch(&mut self, from: &From, cx: &mut Context<Self>) -> bool {
@@ -153,12 +187,14 @@ impl MadeView {
             let _ = this.update(cx, |this, cx| {
                 this.looks.coming.remove(&key);
                 match found {
-                    Some((image, ground)) => {
-                        let at = Instant::now();
-                        this.looks.ready.insert(key, Ready { image, ground, at });
+                    Some(mut ready) => {
+                        ready.at = Instant::now();
+                        this.looks.ready.insert(key, ready);
                     }
                     None => {
                         this.looks.failed.insert(key);
+                        // Nothing keeps a place for what never came.
+                        this.laid = this.places(cx);
                     }
                 }
                 cx.notify();

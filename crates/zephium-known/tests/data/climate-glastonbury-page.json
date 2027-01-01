@@ -1,0 +1,25 @@
+{
+ "source": "https://en.wikipedia.org/wiki/Glastonbury",
+ "licence": "Wikipedia, CC BY-SA 4.0",
+ "parse": {
+  "title": "Glastonbury",
+  "sections": [
+   {
+    "index": "1",
+    "line": "History"
+   },
+   {
+    "index": "11",
+    "line": "Geography"
+   },
+   {
+    "index": "12",
+    "line": "Climate"
+   }
+  ],
+  "properties": {
+   "wikibase-shortdesc": "Town in Somerset, England"
+  },
+  "headhtml": "<script>RLCONF={\"wgCoordinates\":{\"lat\":51.1475,\"lon\":-2.7175}};</script>"
+ }
+}

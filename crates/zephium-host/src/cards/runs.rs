@@ -368,6 +368,25 @@ impl Runs {
         }
         Ok(selected)
     }
+    /// What these pages say to a question, in two sentences of ours. It is no
+    /// run: one call that somebody asked for, and nothing of it is kept.
+    pub async fn brief(
+        &self,
+        question: &str,
+        pages: &[(String, String)],
+    ) -> Option<Vec<zephium_product::workspace::Sentence>> {
+        self.allowed().ok()?;
+        let disabled = self.jobs.until_disabled(true);
+        tokio::select! {
+            biased;
+            _ = disabled => None,
+            said = async {
+                let model = self.model().await.ok()?;
+                let said = zephium_product::workspace::brief(&model, question, pages);
+                said.await.ok()
+            } => said,
+        }
+    }
     async fn continue_run(
         &self,
         key: Key,

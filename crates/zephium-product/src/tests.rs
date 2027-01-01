@@ -249,6 +249,7 @@ async fn only_approved_current_readings_request_review_and_leave_evidence() {
                 run,
                 state: TaskState::Done,
                 result: Some(ResultBoard {
+                    shows: vec![],
                     came: None,
                     picture: None,
                     summary: "Price".into(),

@@ -486,6 +486,81 @@ impl<'a> Board<'a> {
         }
     }
 
+    /// What the days one is there are like at each of these places: how warm,
+    /// and how often it rains.
+    pub fn sky(&self, items: &[Item], then: &Then) -> Vec<Row> {
+        let wants: Vec<_> = items.iter().filter_map(|item| then.weather(item)).collect();
+        if wants.len() < items.len() || wants.is_empty() {
+            return vec![];
+        }
+        let known = |want: &Want| {
+            let found = self.got.iter().find(|(had, _)| had == want);
+            found.and_then(|(_, got)| match got {
+                Got::Weather(weather) if !weather.days.is_empty() => Some(&**weather),
+                _ => None,
+            })
+        };
+        let all: Vec<_> = wants.iter().map(known).collect();
+        let coming = wants.iter().any(|want| self.comes(want));
+        if !coming && all.iter().any(Option::is_none) {
+            return vec![];
+        }
+        let mean = |of: &dyn Fn(&zephium_core::thing::Day) -> Option<f32>, weather: &Weather| {
+            let days: Vec<f32> = weather.days.iter().filter_map(of).collect();
+            (!days.is_empty()).then(|| days.iter().sum::<f32>() / days.len() as f32)
+        };
+        let row = |name: &str, told: &dyn Fn(&Weather) -> Option<(String, f32)>| {
+            let cells: Vec<_> = all.iter().map(|w| w.and_then(told)).collect();
+            let least = cells
+                .iter()
+                .flatten()
+                .map(|(_, n)| *n)
+                .fold(f32::MAX, f32::min);
+            let differ = cells.iter().flatten().any(|(_, n)| *n > least);
+            let cells = cells.into_iter().map(|cell| match cell {
+                Some((text, n)) => Held {
+                    value: Cell::is(text),
+                    part: None,
+                    best: differ && n <= least,
+                },
+                None => Held {
+                    value: if coming { Cell::Coming } else { Cell::None },
+                    ..Held::default()
+                },
+            });
+            Row {
+                name: name.into(),
+                cells: cells.collect(),
+            }
+        };
+        let usual = all.iter().flatten().any(|weather| weather.usual);
+        // What is pleasant for most, from which either way is worse.
+        const MILD: f32 = 23.;
+        let warm = row(if usual { "Usual then" } else { "Weather then" }, &|w| {
+            let (low, high) = (mean(&|d| Some(d.low), w)?, mean(&|d| Some(d.high), w)?);
+            let text = format!("{low:.0}–{high:.0} °C");
+            Some((text, (high.round() - MILD).abs()))
+        });
+        let rain = row("Rain", &|w| {
+            let rain = (mean(&|d| d.rain, w)? * 10.).round();
+            let text = match rain as u8 {
+                0 => "hardly any".to_owned(),
+                10 => "every day".to_owned(),
+                n => format!("{n} days in 10"),
+            };
+            Some((text, rain))
+        });
+        let is_told = |row: &Row| row.cells.iter().any(|c| c.value != Cell::None);
+        [warm, rain].into_iter().filter(is_told).collect()
+    }
+
+    /// The same of one of them.
+    pub fn sky_of(&self, items: &[Item], then: &Then, at: usize) -> Vec<(String, Cell)> {
+        let rows = self.sky(items, then).into_iter();
+        let of = |row: Row| Some((row.name, row.cells.into_iter().nth(at)?.value));
+        rows.filter_map(of).collect()
+    }
+
     pub fn rows(&self, made: &Made) -> Vec<Row> {
         let What::Compare(compare) = &made.what else {
             return vec![];
@@ -507,6 +582,8 @@ impl<'a> Board<'a> {
                     self.value(&measure.value, Some(made), Some(item))
                 } else if called == "price" {
                     self.price(item)
+                } else if called == "rating" && !item.rating.is_empty() {
+                    self.value(&item.rating, None, Some(item))
                 } else {
                     let said = item.facts.iter().find(|(name, _)| key(name) == called);
                     let known = || {
@@ -522,12 +599,12 @@ impl<'a> Board<'a> {
                 let best = match measure.better {
                     Some(Better::More) => *number == Some(most),
                     Some(Better::Less) => *number == Some(least),
-                    None => false,
+                    None => !measure.best.is_empty() && item.called() == key(&measure.best),
                 };
                 Held {
                     value,
                     part: number.filter(|_| drawn).map(|n| n as f32 / most as f32),
-                    best: best && most > least,
+                    best: best && (most > least || measure.better.is_none()),
                 }
             });
             Row {
@@ -535,7 +612,20 @@ impl<'a> Board<'a> {
                 cells: cells.collect(),
             }
         };
-        compare.by.iter().map(row).collect()
+        let mut out = self.sky(&compare.items, &compare.then);
+        // What a page says of the same is no second row of it.
+        let is_sky = |row: &Row| {
+            let is_heat = |cell: &Held| cell.value.text().is_some_and(|said| said.contains('°'));
+            !out.is_empty() && row.cells.iter().all(is_heat)
+        };
+        let rows: Vec<_> = compare.by.iter().map(row).filter(|r| !is_sky(r)).collect();
+        out.extend(rows);
+        // Between two, a row only one of them answers settles nothing.
+        let whole = |row: &Row| row.cells.iter().all(|c| c.value != Cell::None);
+        if !self.works && compare.items.len() == 2 && out.iter().filter(|r| whole(r)).count() > 1 {
+            out.retain(whole);
+        }
+        out
     }
 
     pub fn amounts(&self, made: &Made) -> (Vec<Amount>, Option<Line>) {

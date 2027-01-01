@@ -580,7 +580,8 @@ impl SearchLayer {
             | Beside::Clips
             | Beside::Voices
             | Beside::About
-            | Beside::Near => return None,
+            | Beside::Near
+            | Beside::Picks => return None,
         };
         Some(Short {
             words: words.into(),

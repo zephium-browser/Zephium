@@ -13,6 +13,8 @@ use crate::shell::made::{Head, MadeIntent, MadeView};
 
 /// Under the last of the blocks, before what one asks on in.
 const APART: f32 = 40.;
+/// About as high as that is.
+const FOOT: f32 = 60.;
 /// As wide as what one asks on in.
 const ON: f32 = 720.;
 
@@ -42,6 +44,10 @@ impl Blocks {
 /// The view of the blocks, and what listens to it.
 pub(in crate::shell::answer) struct Kept {
     pub view: Entity<MadeView>,
+    /// How large it will be with what one asks on in, before it was drawn.
+    pub size: Point,
+    /// How far to the right each of its parts reaches, and how large it is.
+    pub parts: Vec<(f32, f32)>,
     _hears: [gpui::Subscription; 2],
 }
 
@@ -146,6 +152,14 @@ impl AnswerLayer {
             view.announce(planned);
             view.show(head, made, got, sources, works, cx);
         });
+        // The view goes to it before it was ever drawn.
+        let read = view.read(cx);
+        let (ends, parts, wants) = (read.ends(), read.parts(), read.wants(cx));
+        self.ends.replace(ends);
+        if let Some(kept) = &mut self.of_blocks {
+            kept.parts = parts;
+            kept.size = Point::new(wants.wide, wants.high + APART + FOOT);
+        }
     }
 
     #[cfg(test)]
@@ -165,7 +179,12 @@ impl AnswerLayer {
             }),
             cx.observe(&view, |_, _, cx| cx.notify()),
         ];
-        self.of_blocks = Some(Kept { view, _hears });
+        self.of_blocks = Some(Kept {
+            view,
+            size: Point::default(),
+            parts: Vec::new(),
+            _hears,
+        });
     }
 
     fn on_blocks(&mut self, intent: &MadeIntent, cx: &mut Context<Self>) {
@@ -222,6 +241,10 @@ impl AnswerLayer {
             view.wants(cx)
         });
         self.ends.replace(view.read(cx).ends());
+        let parts = view.read(cx).parts();
+        if let Some(kept) = &mut self.of_blocks {
+            kept.parts = parts;
+        }
         let trace = self.trace(cx);
         self.free = true;
         let on = On {

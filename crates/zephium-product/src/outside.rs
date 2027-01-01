@@ -992,6 +992,7 @@ impl ProductService {
                 }
             });
             let result = (state == TaskState::Done).then(|| ResultBoard {
+                shows: vec![],
                 came,
                 picture: None,
                 summary: step.clone(),

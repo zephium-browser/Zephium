@@ -28,6 +28,14 @@ impl Pick {
     fn is_seen(&self) -> bool {
         !self.picture.is_none()
     }
+
+    /// What it says of itself as one of the others.
+    fn told_small(&self) -> &SharedString {
+        match self.why.is_empty() {
+            true => &self.role,
+            false => &self.why,
+        }
+    }
 }
 
 #[derive(Clone, IntoElement)]
@@ -46,14 +54,16 @@ const EDGE: f32 = 6.;
 const GAP: f32 = 12.;
 /// The picture of the one that is taken, and the least its card is high.
 const SEEN: f32 = 424.;
-const LEAST: f32 = 376.;
+const LEAST: f32 = 300.;
 const IN: f32 = 28.;
-const FACTS: usize = 4;
+const FACTS: usize = 5;
 const FACT: f32 = 32.;
 const FOOT: f32 = 48.;
 /// One of the others.
 const OTHER: f32 = 108.;
 const SMALL: f32 = OTHER - 2. * EDGE;
+/// The same where none of them is seen and none has a price.
+const TOLD: f32 = 68.;
 
 impl Choice {
     pub const WIDE: f32 = WIDE;
@@ -112,11 +122,32 @@ impl Choice {
         }
     }
 
+    /// How high the others are: as their picture, or as what they say.
+    fn other(&self, columns: usize, cx: &App) -> f32 {
+        let taken = self.taken.min(self.all.len().saturating_sub(1));
+        let all = self.all.iter().enumerate();
+        let others = || all.clone().filter(|(i, _)| *i != taken).map(|(_, p)| p);
+        if others().any(Pick::is_seen) {
+            return OTHER;
+        }
+        let has_foot = |p: &Pick| p.price != Val::None || p.rating != Val::None;
+        let foot = match others().any(has_foot) {
+            true => 24.,
+            false => 0.,
+        };
+        let room = (WIDE - GAP * (columns as f32 - 1.)) / columns as f32 - 28.;
+        let said = |p: &Pick| lines(p.told_small(), text::small(), room, 2, cx);
+        let lines = others().map(said).max().unwrap_or(1);
+        TOLD + foot + high(text::small(), lines.max(1)) - high(text::small(), 1)
+    }
+
     pub fn height(&self, cx: &App) -> f32 {
+        let others = self.all.len().saturating_sub(1);
+        let other = self.other(Self::columns(others), cx);
         let rows = Self::rows(self.all.len().saturating_sub(1)) as f32;
         let first = self.all.iter().map(|p| self.first(p, cx));
         let first = first.fold(0., f32::max);
-        name_high(&self.name) + first + rows * (OTHER + GAP)
+        name_high(&self.name) + first + rows * (other + GAP)
     }
 
     /// The one that is taken.
@@ -243,7 +274,13 @@ impl Choice {
     }
 
     /// One of the others: enough of it to want it instead.
-    fn small(&self, at: usize, wide: f32, look: &Look, cx: &App) -> gpui::AnyElement {
+    fn small(
+        &self,
+        at: usize,
+        (wide, high): (f32, f32),
+        look: &Look,
+        cx: &App,
+    ) -> gpui::AnyElement {
         let s = self.scale;
         let pick = &self.all[at];
         let corner = s.of(radius::card());
@@ -254,12 +291,8 @@ impl Choice {
         let per = (pick.price != Val::None && !self.per.is_empty())
             .then(|| say(self.per.clone(), text::small(), 1, look.ink.tertiary, s));
         let rating = rated(&pick.rating, look, s);
-        let why = match pick.why.is_empty() {
-            true => &pick.role,
-            false => &pick.why,
-        };
         let name = fit(&pick.name, text::label(), room, 1, cx);
-        let why = fit(why, text::small(), room, 2, cx);
+        let why = fit(pick.told_small(), text::small(), room, 2, cx);
         let words = div()
             .flex_1()
             .min_w_0()
@@ -282,7 +315,7 @@ impl Choice {
             );
         let card = div()
             .w(s.at(wide))
-            .h(s.at(OTHER))
+            .h(s.at(high))
             .flex()
             .rounded(corner)
             .bg(look.fill.card)
@@ -330,8 +363,11 @@ impl RenderOnce for Choice {
         let others: Vec<_> = (0..self.all.len()).filter(|n| *n != taken).collect();
         let columns = Self::columns(others.len()) as f32;
         let wide = ((WIDE - GAP * (columns - 1.)) / columns).floor();
+        let high = self.other(columns as usize, cx);
         let rows = others.chunks(columns as usize).map(|row| {
-            let row = row.iter().map(|at| self.small(*at, wide, &look, cx));
+            let row = row
+                .iter()
+                .map(|at| self.small(*at, (wide, high), &look, cx));
             div().flex().gap(s.at(GAP)).children(row)
         });
         let rows: Vec<_> = rows.collect();

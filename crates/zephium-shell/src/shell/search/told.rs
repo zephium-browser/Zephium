@@ -8,7 +8,7 @@ use super::parts::OWN;
 use super::reads::{beside, ground, Ready, CREST};
 use super::*;
 use url::Url;
-use zephium_search::form::{Computer, Form, Large};
+use zephium_search::form::{Computer, Form, Large, Seek};
 use zephium_search::{Page, Picture, Told};
 use zephium_ui::parts::found::Crest;
 
@@ -161,30 +161,69 @@ impl SearchLayer {
         self.leads.known.get(&key(page.url.as_str()))
     }
 
-    /// The pages that are asked for an answer: two at once, and one more only
-    /// where neither says enough.
+    /// The pages that are asked for an answer: two at once, and one more for
+    /// each that has none.
     fn tried<'a>(&'a self, form: &'a Form, sheet: &'a Sheet) -> impl Iterator<Item = usize> + 'a {
-        let is_out = |i: &usize| self.is_poor(&sheet.pages[*i]);
+        let is_out = |i: &usize| self.is_poor(&sheet.pages[*i], &sheet.seek);
         let out = form.reads.iter().filter(|i| is_out(i)).count();
-        let most = if out < 2 { 2 } else { form.reads.len() };
+        let most = match sheet.answered_by {
+            None if sheet.held.is_empty() && sheet.picks.is_empty() => 2 + out.saturating_sub(1),
+            _ => 0,
+        };
         form.reads.iter().copied().take(most)
     }
 
-    /// It was asked and says nothing, or too little to answer anything.
-    fn is_poor(&self, page: &Page) -> bool {
+    /// It was asked and says nothing of what it was read for.
+    fn is_poor(&self, page: &Page, seek: &Seek) -> bool {
         match self.lead(page) {
             Some(Lead::Silent) => true,
-            Some(Lead::Told { told, .. }) => !told.says_enough(),
+            Some(Lead::Told { told, .. }) => !told.answers(seek),
             _ => page.door.is_none(),
         }
     }
 
-    /// The page that is read here: the likeliest one that says enough, or the
-    /// likeliest of all.
+    /// The page that is read here: the likeliest one that answers, or that
+    /// says enough, or the likeliest of all.
     pub(super) fn read_here(&self, form: &Form, sheet: &Sheet) -> Option<usize> {
+        if sheet.answered_by.is_some() {
+            return sheet.answered_by;
+        }
         let mut all = form.reads.iter().copied();
-        let good = all.clone().find(|i| !self.is_poor(&sheet.pages[*i]));
+        let good = |seek: &Seek| {
+            let mut all = all.clone();
+            all.find(|i| !self.is_poor(&sheet.pages[*i], seek))
+        };
+        let good = good(&sheet.seek).or_else(|| good(&Seek::Words));
         good.or_else(|| all.next())
+    }
+
+    /// One of them may still have what was asked.
+    pub(super) fn may_answer(&self, form: &Form, sheet: &Sheet) -> bool {
+        let is_near = |i: usize| match self.lead(&sheet.pages[i]) {
+            Some(Lead::Coming(since)) => since.elapsed() < HELD,
+            None => sheet.pages[i].door.is_some() && self.reads.reader.is_some(),
+            _ => false,
+        };
+        self.tried(form, sheet).any(is_near) || sheet.held.is_empty() && self.wonders_still()
+    }
+
+    /// Takes the answer of the likeliest page that has one.
+    pub(super) fn take_answer(&mut self) {
+        let Some(sheet) = self.sheet().filter(|sheet| sheet.answered_by.is_none()) else {
+            return;
+        };
+        if !matches!(sheet.seek, Seek::Two(_) | Seek::Best(_)) {
+            return;
+        }
+        let form = Form::of(sheet, Computer::here());
+        let answers = |i: usize| match self.lead(&sheet.pages[i])? {
+            Lead::Told { told, .. } if told.answers(&sheet.seek) => Some((i, told.clone())),
+            _ => None,
+        };
+        let answer = form.reads.iter().copied().find_map(answers);
+        if let Some(((i, told), now)) = answer.zip(self.now.as_mut()) {
+            Arc::make_mut(&mut now.row.sheet).take_answer(i, &told);
+        }
     }
 
     /// The film that stands there where no page says enough.
@@ -194,7 +233,10 @@ impl SearchLayer {
             let picture = clip.picture.as_ref();
             clip.sharper().is_some() && picture.is_some_and(|p| self.reads.awaits(&p.url))
         };
-        let all_poor = form.reads.iter().all(|i| self.is_poor(&sheet.pages[*i]));
+        let all_poor = form.reads.iter();
+        let all_poor = all_poor
+            .clone()
+            .all(|i| self.is_poor(&sheet.pages[*i], &Seek::Words));
         let is_asked = form.sort == zephium_search::form::Sort::Question && all_poor;
         (0..sheet.clips.len()).filter(|_| is_asked).find(is_shown)
     }
@@ -202,8 +244,13 @@ impl SearchLayer {
     /// The pages that stand large, and how large. Of a thing that goes by a
     /// mark, its own page has that at least.
     fn leading(&self, form: &Form, sheet: &Sheet) -> Vec<(usize, Option<u32>)> {
-        let mut all: Vec<_> = match (form.large, form.shared) {
-            (Large::Own, Some(of)) => vec![(of, Some(LARGE))],
+        let mut all: Vec<_> = match form.large {
+            Large::Own => {
+                // The next one only where this one shows nothing.
+                let shows = |i: &usize| !self.is_plain(&sheet.pages[*i]);
+                let first = form.shared.iter().copied().find(shows);
+                first.map(|i| (i, Some(LARGE))).into_iter().collect()
+            }
             _ => self.tried(form, sheet).map(|i| (i, Some(ROW))).collect(),
         };
         if let Some(own) = form.crest()
@@ -212,6 +259,20 @@ impl SearchLayer {
             all.push((own, None));
         }
         all
+    }
+
+    /// It was asked and has no picture of its own.
+    fn is_plain(&self, page: &Page) -> bool {
+        matches!(
+            self.lead(page),
+            Some(
+                Lead::Silent
+                    | Lead::Told {
+                        picture: Shared::None,
+                        ..
+                    }
+            )
+        ) || page.door.is_none()
     }
 
     /// The mark a thing goes by, as large as its name. Until its page has said
@@ -248,6 +309,7 @@ impl SearchLayer {
         let Some(sheet) = self.sheet().cloned() else {
             return;
         };
+        self.wonder(cx);
         let form = Form::of(&sheet, Computer::here());
         for (i, side) in self.leading(&form, &sheet) {
             let page = &sheet.pages[i];
@@ -273,12 +335,16 @@ impl SearchLayer {
             }
             self.leads.set(own, Lead::Coming(Instant::now()));
             let (title, passage) = (page.title.clone(), page.text.clone());
+            let seek = sheet.seek.clone();
             let has_crest = form.crest() == Some(i);
             let reader = reader.clone();
             let task = cx.spawn(async move |this, cx| {
                 let read = beside(PAGE, {
                     let reader = reader.clone();
-                    async move { reader.told(&door, &title, passage.as_deref()).await.ok() }
+                    async move {
+                        let told = reader.told(&door, &title, passage.as_deref(), &seek);
+                        told.await.ok()
+                    }
                 });
                 let told = read.await;
                 let picture = told.as_ref().and_then(|told| told.picture.clone());
@@ -398,6 +464,8 @@ impl SearchLayer {
             self.reads.keep(url, ready, cx);
         }
         self.lay_told(cx);
+        // Where it shows nothing the next one is asked.
+        self.ask_for_told(cx);
     }
 
     fn lay_told(&mut self, cx: &mut Context<Self>) {
@@ -429,8 +497,9 @@ impl SearchLayer {
     /// Whether it is the one thing, which has kept a place for its picture.
     fn is_large(&self, own: u64) -> bool {
         let formed = self.laid.form.as_ref();
-        let page = formed.and_then(|formed| self.sheet()?.pages.get(formed.form.shared?));
-        page.is_some_and(|page| key(page.url.as_str()) == own)
+        let shared = formed.iter().flat_map(|formed| &formed.form.shared);
+        let mut pages = shared.filter_map(|i| self.sheet()?.pages.get(*i));
+        pages.any(|page| key(page.url.as_str()) == own)
     }
 
     /// How far its words have come in, and whether they are still waited for.
@@ -474,7 +543,7 @@ impl SearchLayer {
             .reads
             .iter()
             .copied()
-            .chain(form.shared)
+            .chain(form.shared.iter().copied())
             .chain(form.crest());
         all.map(|i| sheet.pages[i].clone()).collect()
     }

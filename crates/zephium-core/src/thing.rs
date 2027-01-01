@@ -192,8 +192,7 @@ pub struct Weather {
     pub place: String,
     pub at: Option<(f64, f64)>,
     pub days: Vec<Day>,
-    /// None of it is forecast. It is what these days were like in the years
-    /// before.
+    /// None of it is forecast. It is what is usual there on such days.
     pub usual: bool,
     pub from: Credit,
     pub asked: i64,

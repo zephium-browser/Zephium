@@ -17,6 +17,8 @@ pub struct Place {
     pub lon: f64,
     /// Its time zone, as "Europe/Warsaw".
     pub zone: String,
+    /// The American state it is in, as "Oregon"; empty elsewhere.
+    pub(crate) state: String,
 }
 
 /// The largest town of this name, in any of its spellings. A country or a
@@ -70,9 +72,29 @@ pub fn place(name: &str) -> Option<Place> {
             zone: zones
                 .get(fields.next()?.parse::<usize>().ok()?)?
                 .to_string(),
+            state: state(country, region),
         });
     }
     None
+}
+
+fn state(country: &str, region: &str) -> String {
+    if country != "US" {
+        return String::new();
+    }
+    if region == "DC" {
+        return "D.C.".to_owned();
+    }
+    let name = REGIONS
+        .iter()
+        .find(|(_, of, code)| *of == country && *code == region)
+        .map_or("", |(name, ..)| name);
+    let capital = |word: &str| {
+        let mut letters = word.chars();
+        let first = letters.next().map(|c| c.to_ascii_uppercase());
+        first.into_iter().chain(letters).collect::<String>()
+    };
+    name.split(' ').map(capital).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether the words name a country.

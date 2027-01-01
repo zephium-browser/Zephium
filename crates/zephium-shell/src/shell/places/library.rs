@@ -11,6 +11,7 @@ use zephium_host::downloads::files::Face;
 
 use crate::media::Cache;
 use crate::model::{CardId, Intent, Open, Origin};
+use crate::shell::search::reads::{beside, shown_at, SHOWN};
 use crate::shell::Shell;
 
 /// Pictures of pages and files, as long as one of the three is open.
@@ -244,11 +245,16 @@ impl Shell {
     ) -> Option<Arc<RenderImage>> {
         let state = &self.store.state.attention;
         let came = state.outcomes.get(&run).or(state.past.get(&run));
-        came.and_then(|came| came.picture)?;
+        let came = came.filter(|came| came.picture.is_some() || !came.shows.is_empty())?;
+        let (is_kept, shows) = (came.picture.is_some(), came.shows.clone());
         let read = move |s: &Self| {
-            let read = s.store.link.outcome_picture(run);
+            let kept = is_kept.then(|| s.store.link.outcome_picture(run));
+            let reader = s.pages.borrow().search_pictures();
             async move {
-                let bytes = read.await.ok();
+                let bytes = match kept {
+                    Some(read) => read.await.ok(),
+                    None => beside(SHOWN, async move { shown_at(&reader?, &shows).await }).await,
+                };
                 match bytes.and_then(|bytes| crate::media::pixels(&bytes, LARGE)) {
                     Some(image) => Seen::Picture(Arc::new(crate::media::render(top_of(&image)))),
                     None => Seen::None,

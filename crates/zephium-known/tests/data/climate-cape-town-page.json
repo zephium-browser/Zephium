@@ -1,0 +1,29 @@
+{
+ "source": "https://en.wikipedia.org/wiki/Cape_Town",
+ "licence": "Wikipedia, CC BY-SA 4.0",
+ "parse": {
+  "title": "Cape Town",
+  "sections": [
+   {
+    "index": "1",
+    "line": "History"
+   },
+   {
+    "index": "8",
+    "line": "Geography and the natural environment"
+   },
+   {
+    "index": "11",
+    "line": "Climate"
+   },
+   {
+    "index": "12",
+    "line": "Climate change"
+   }
+  ],
+  "properties": {
+   "wikibase-shortdesc": "Legislative capital of South Africa"
+  },
+  "headhtml": "<script>RLCONF={\"wgCoordinates\":{\"lat\":-33.92527777777777,\"lon\":18.42388888888889}};</script>"
+ }
+}

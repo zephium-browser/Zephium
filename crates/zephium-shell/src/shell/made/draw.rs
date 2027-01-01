@@ -2,7 +2,7 @@
 //! drawn. Nothing is worked out here.
 
 use super::*;
-use zephium_core::thing;
+use zephium_core::thing::{self, Kind};
 use zephium_host::cards::runs::blocks::{about, Amount, Cell, Item, Planned};
 use zephium_host::cards::runs::regional;
 use zephium_ui::parts::answer::{Dial, Setting};
@@ -45,16 +45,27 @@ fn day(date: &str, whole: bool) -> Option<String> {
     Some(shown.to_string())
 }
 
+fn starts_with_a_figure(text: &str) -> bool {
+    let after = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let figure = after.split_whitespace().next().unwrap_or_default();
+    figure.starts_with(|c: char| c.is_ascii_digit())
+}
+
 fn val(cell: &Cell) -> Val {
     match cell {
         Cell::None => Val::None,
         Cell::Coming => Val::Coming,
         // What nobody vouches for says so itself.
-        Cell::Is { text, guess, .. } if *guess => {
+        Cell::Is { text, guess, .. } if *guess && starts_with_a_figure(text) => {
             Val::Is(format!("about {}", regional(text)).into())
         }
         Cell::Is { text, .. } => Val::Is(regional(text).into()),
     }
+}
+
+/// Words of whoever put it up, with the figures in them as they are read here.
+fn told(text: &str) -> SharedString {
+    regional(text).into()
 }
 
 fn page(cell: &Cell) -> Option<u16> {
@@ -68,6 +79,7 @@ fn page(cell: &Cell) -> Option<u16> {
 enum Drawn {
     Kit(Kit),
     Compare(Compare),
+    Duel(Duel),
     Amounts(Amounts),
     Sky(Sky),
     Tickets(Tickets),
@@ -87,6 +99,7 @@ impl Drawn {
         match self {
             Self::Kit(it) => (it.wide, it.height(cx)),
             Self::Compare(it) => (it.wide, it.height(cx)),
+            Self::Duel(it) => (Duel::WIDE, it.height(cx)),
             Self::Amounts(it) => (it.wide, it.height()),
             Self::Sky(it) => (it.wide, it.height()),
             Self::Tickets(it) => (it.wide, it.height()),
@@ -106,6 +119,7 @@ impl Drawn {
         match self {
             Self::Kit(it) => it.into_any_element(),
             Self::Compare(it) => it.into_any_element(),
+            Self::Duel(it) => it.into_any_element(),
             Self::Amounts(it) => it.into_any_element(),
             Self::Sky(it) => it.into_any_element(),
             Self::Tickets(it) => it.into_any_element(),
@@ -134,7 +148,7 @@ pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
         "journey" | "weather" => (Form::Lines(2), PLAIN),
         "map" => (Form::Ground, super::ground::SIZE.0),
         "works" => (Form::Drawing, DRAWING),
-        "compare" => (Form::Lines(5), MEASURE + 3. * COLUMN),
+        "compare" => (Form::Lines(5), Duel::WIDE),
         "steps" | "find_out" => (Form::Lines(4), LETTER),
         _ => (Form::Lines(4), PLAIN),
     };
@@ -173,7 +187,7 @@ impl MadeView {
     /// Whether there will be a picture there, before there is one.
     fn waits(&self, from: &(Vec<From>, bool)) -> Still {
         match from {
-            (list, coming) if !list.is_empty() || *coming => Still::Coming,
+            (list, coming) if *coming || self.may_show(list) => Still::Coming,
             _ => Still::None,
         }
     }
@@ -184,10 +198,15 @@ impl MadeView {
             self.prepare(&made, cx);
         }
         let things: Vec<_> = self.seen_things(&made).collect();
-        let stills = things.iter().map(|(list, coming)| match list.is_empty() {
-            true if *coming => Still::Coming,
-            _ => self.look(list, cx),
-        });
+        // Of what is sold one sees all of it.
+        let is_sold = |item: &Item| item.is().kind == Some(thing::Kind::Ware);
+        let whole = made.items().iter().any(is_sold);
+        let stills = things
+            .iter()
+            .map(|(list, coming)| match self.may_show(list) {
+                false if *coming => Still::Coming,
+                _ => self.look(list, whole, cx),
+            });
         let stills: Vec<_> = stills.collect();
         let does = self.does(&made.id, cx);
         self.drawn(&made, &stills, does, s, cx).element(s)
@@ -197,7 +216,8 @@ impl MadeView {
     /// stand, and whether one may still come.
     fn seen_things<'a>(&'a self, made: &'a Made) -> impl Iterator<Item = (Vec<From>, bool)> + 'a {
         let map = matches!(made.what, What::Map(_));
-        let items = made.items().iter().filter(move |_| !map);
+        let known = matches!(&made.what, What::Compare(compare) if compare.known);
+        let items = made.items().iter().filter(move |_| !map && !known);
         let items = items.map(|item| self.pictures_of(item.is()));
         // What is on a map looks there as it does where it stands.
         let placed = map.then(|| self.board().places(made)).into_iter().flatten();
@@ -238,7 +258,15 @@ impl MadeView {
         out.truncate(PAGES);
         let known = board.thing(item).into_iter().flat_map(|t| &t.pictures);
         let known = known.chain(board.seen(item));
-        out.extend(known.cloned().map(From::Picture));
+        let known = known.cloned().map(From::Picture);
+        // A page that tells of a city shows whatever it is about: a plane, a
+        // chart. A page that sells a thing shows the thing.
+        match item.kind {
+            Some(Kind::Place | Kind::Person | Kind::Living) => {
+                out.splice(0..0, known);
+            }
+            _ => out.extend(known),
+        }
         (out, board.seen_comes(item))
     }
 
@@ -298,7 +326,7 @@ impl MadeView {
                     Piece {
                         role: item.role.clone().into(),
                         name: is.name.clone().into(),
-                        why: why.into(),
+                        why: told(&why),
                         price: match plain {
                             true => val(&board.amount_of(made, item)),
                             false => times(val(&price)),
@@ -352,9 +380,10 @@ impl MadeView {
                 let of = compare.items.iter().enumerate().map(|(i, item)| Held {
                     name: item.name.clone().into(),
                     note: match item.role.is_empty() {
-                        true => item.why.clone().into(),
-                        false => item.role.clone().into(),
+                        true => told(&item.why),
+                        false => told(&item.role),
                     },
+                    why: told(&item.why),
                     picture: still(i),
                     icon: self.whose(item.page).icon,
                 });
@@ -370,11 +399,29 @@ impl MadeView {
                         })
                         .collect(),
                 });
+                let of: Vec<_> = of.collect();
+                let rows: Vec<_> = rows.collect();
+                if let Ok(mut of) = <[Held; 2]>::try_from(of.clone()) {
+                    // A hole beside a picture says that something is missing.
+                    if of.iter().any(|held| held.picture.is_none()) {
+                        of.iter_mut().for_each(|held| held.picture = Still::None);
+                    }
+                    return Drawn::Duel(Duel {
+                        name,
+                        of,
+                        by: rows,
+                        per: told(&compare.per),
+                        taken: board.taken(made),
+                        does,
+                        wide: Duel::WIDE,
+                        scale: s,
+                    });
+                }
                 Drawn::Compare(Compare {
                     id: 0,
                     name,
-                    of: of.collect(),
-                    by: rows.collect(),
+                    of,
+                    by: rows,
                     taken: board.taken(made),
                     wide: MEASURE + COLUMN * compare.items.len() as f32,
                     does,
@@ -384,14 +431,17 @@ impl MadeView {
             What::Choose(choose) => {
                 let pick = |(i, item): (usize, &Item)| {
                     let price = board.price(item);
+                    let sky = board.sky_of(&choose.items, &choose.then, i).into_iter();
                     let facts = item.facts.iter().map(|(name, value)| {
-                        let value = board.value(value, Some(made), Some(item));
-                        (name.clone().into(), val(&value))
+                        (name.clone(), board.value(value, Some(made), Some(item)))
                     });
+                    let facts = sky
+                        .chain(facts)
+                        .map(|(name, value)| (name.into(), val(&value)));
                     Pick {
                         name: item.name.clone().into(),
-                        role: item.role.clone().into(),
-                        why: item.why.clone().into(),
+                        role: told(&item.role),
+                        why: told(&item.why),
                         rating: val(&board.value(&item.rating, None, Some(item))),
                         of: self.whose(page(&price).or(item.page)),
                         price: val(&price),
@@ -437,9 +487,9 @@ impl MadeView {
                     (true, _, true) if ask.says.is_empty() => {
                         "What these days are usually like".into()
                     }
-                    (true, _, true) => format!("Usually. {}", ask.says).into(),
+                    (true, _, true) => format!("Usually. {}", regional(&ask.says)).into(),
                     (false, false, _) => "Nobody could say just now".into(),
-                    _ => ask.says.clone().into(),
+                    _ => told(&ask.says),
                 };
                 Drawn::Sky(Sky {
                     place: ask.place.clone().into(),
@@ -469,7 +519,7 @@ impl MadeView {
                         icon: self.whose(way.page).icon,
                     },
                     price: val(&board.value(&way.price, Some(made), None)),
-                    note: way.note.clone().into(),
+                    note: told(&way.note),
                     legs: way.legs.iter().map(leg).collect(),
                     shelf: Shelf::default(),
                 });
@@ -495,7 +545,7 @@ impl MadeView {
                         Stop {
                             at: stop.at.clone().into(),
                             name: stop.name.clone().into(),
-                            why: stop.why.clone().into(),
+                            why: told(&stop.why),
                             picture: still(n - 1),
                             number: None,
                             price: val_text(&val(&price)).into(),
@@ -510,7 +560,7 @@ impl MadeView {
                     };
                     Day {
                         name: name.into(),
-                        about: d.about.clone().into(),
+                        about: told(&d.about),
                         sky,
                         stops,
                     }
@@ -531,18 +581,16 @@ impl MadeView {
                 let said = said.into_iter();
                 Drawn::Fork(Fork {
                     name,
-                    said: said
-                        .map(|(q, r)| (q.asks.clone().into(), r.says.clone().into()))
-                        .collect(),
-                    asks: asks.map(|q| q.asks.clone()).unwrap_or_default().into(),
-                    how: asks.map(|q| q.how.clone()).unwrap_or_default().into(),
+                    said: said.map(|(q, r)| (told(&q.asks), told(&r.says))).collect(),
+                    asks: asks.map(|q| told(&q.asks)).unwrap_or_default(),
+                    how: asks.map(|q| told(&q.how)).unwrap_or_default(),
                     answers: asks.map_or(vec![], |q| {
-                        q.answers.iter().map(|a| a.says.clone().into()).collect()
+                        q.answers.iter().map(|a| told(&a.says)).collect()
                     }),
                     picture: Still::None,
                     end: end.map(|end| ForkEnd {
-                        says: end.says.clone().into(),
-                        does: end.does.clone().into(),
+                        says: told(&end.says),
+                        does: told(&end.does),
                         of: self.whose(end.page),
                     }),
                     wide: PLAIN,
@@ -552,8 +600,8 @@ impl MadeView {
             }
             What::Steps(steps) => {
                 let steps_of = steps.steps.iter().map(|step| StepOf {
-                    does: step.does.clone().into(),
-                    how: step.how.clone().into(),
+                    does: told(&step.does),
+                    how: told(&step.how),
                     code: step.code.clone().into(),
                     of: self.whose(step.page),
                 });

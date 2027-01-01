@@ -625,6 +625,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             run,
             state: TaskState::Done,
             result: Some(ResultBoard {
+                shows: vec![],
                 came: None,
                 picture: None,
                 summary: "Price".into(),
@@ -758,6 +759,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             run: second,
             state: TaskState::Done,
             result: Some(ResultBoard {
+                shows: vec![],
                 came: None,
                 picture: None,
                 summary: "Price".into(),
@@ -1743,6 +1745,7 @@ fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
                     run,
                     state,
                     result: (state == TaskState::Done).then(|| ResultBoard {
+                        shows: vec![],
                         came: None,
                         summary: format!("Result\n  {i}"),
                         picture: None,

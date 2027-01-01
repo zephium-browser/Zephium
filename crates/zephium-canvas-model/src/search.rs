@@ -676,6 +676,10 @@ pub enum Spot {
     Own,
     /// All there is of one branch.
     Grow(usize),
+    /// Where what stands there was said.
+    By(usize),
+    /// Two sentences of ours from what was found.
+    Brief,
     /// One of all there are, once a branch has grown.
     Piece(usize),
     /// Somebody who is in it.

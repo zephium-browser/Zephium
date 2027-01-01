@@ -268,7 +268,12 @@ impl Shell {
                     );
                     this.leave_for_engine(url, asked.filter(|_| waits), cx);
                 } else {
+                    let is_found = problem.is_none();
                     of.update(cx, |l, cx| l.finish(problem, cx));
+                    use zephium_core::preferences::Preference;
+                    if is_found && this.is_on(Preference::ShortAnswers, false) {
+                        of.update(cx, |l, cx| l.be_brief(cx));
+                    }
                 }
                 if let Some(stander) = this.stander_mut(&of) {
                     stander.looks = None;

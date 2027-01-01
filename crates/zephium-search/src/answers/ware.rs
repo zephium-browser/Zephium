@@ -4,7 +4,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 use zephium_core::search::SearchEngine;
 
-/// Something the engine knows to be sold, with what it costs new.
+/// Something the engine knows to be sold, with what it costs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ware {
     pub name: String,
@@ -18,6 +18,9 @@ pub struct Ware {
     pub there: Option<Url>,
     /// The engine's own page for its name.
     pub url: Url,
+    /// Somebody had it before. It costs less, and says nothing of the price of
+    /// a new one: it is only told where nobody sells it new.
+    pub used: bool,
 }
 
 /// The engine keeps its shop pictures to its own page and asks others not to
@@ -44,7 +47,6 @@ pub(crate) fn from_page(answers: &mut [super::Answer]) -> Vec<Url> {
 }
 
 pub(super) fn read(row: &Value) -> Option<Vec<Ware>> {
-    // What somebody else had costs less and says nothing of the price.
     static USED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new("(?i)pre-owned|refurb|used|używan|odnowion|gebraucht|überholt|occasion|reconditionn|usad|reacondicionad|usat|ricondizionat|tweedehands|вживан")
             .expect("a pattern")
@@ -52,7 +54,7 @@ pub(super) fn read(row: &Value) -> Option<Vec<Ware>> {
     let mut out: Vec<Ware> = Vec::new();
     for ware in items(row, "all", 6, |one| {
         let told = text(one, "note", 96).unwrap_or_default();
-        let name = text(one, "name", 256).filter(|_| !USED.is_match(&told))?;
+        let name = text(one, "name", 256)?;
         let price = crate::source::row::price(&text(one, "price", 48)?)?;
         let url = SearchEngine::Google.search(&name)?;
         let still = one.get("picture").and_then(Value::as_str);
@@ -75,11 +77,15 @@ pub(super) fn read(row: &Value) -> Option<Vec<Ware>> {
             still,
             there,
             url,
+            used: USED.is_match(&told),
         })
     }) {
         if !out.iter().any(|there| there.name == ware.name) {
             out.push(ware);
         }
+    }
+    if out.iter().any(|ware| !ware.used) {
+        out.retain(|ware| !ware.used);
     }
     (!out.is_empty()).then_some(out)
 }

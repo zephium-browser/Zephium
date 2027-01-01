@@ -14,6 +14,7 @@ mod hand;
 mod ink;
 mod kept;
 mod keys;
+pub(super) mod ours;
 mod pair;
 mod parts;
 mod place;
@@ -23,15 +24,18 @@ mod several;
 mod steps;
 mod told;
 mod weather;
+mod wonder;
 
 pub(super) use gallery::Spread;
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
 pub(super) use kept::{pack, seen, unpacked, Back, Found, Seen};
+pub(super) use ours::Brief;
 pub(super) use pair::{Compare, Lent, Paired, Toward, Unlike};
 pub(super) use rows::{made_when, Row};
 pub(super) use several::{Marked, Noted, Together, TooMany};
 pub(super) use steps::{Alone, Learn};
+pub(super) use wonder::{Told, Wonder};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -283,6 +287,10 @@ pub struct SearchLayer {
     other: Option<pair::Other>,
     reads: reads::Reads,
     leads: told::Leads,
+    wonders: wonder::Wonders,
+    ours: ours::Ours,
+    /// Runs while the time of a town is shown.
+    ticks: Option<Task<()>>,
     laid: place::Laid,
     /// The canvas it stands on, clear of everything over it.
     pub(super) room: Point,
@@ -329,6 +337,9 @@ impl SearchLayer {
             other: None,
             reads: Default::default(),
             leads: Default::default(),
+            wonders: Default::default(),
+            ours: Default::default(),
+            ticks: None,
             laid: Default::default(),
             room: Point::default(),
             breadth: Breadth::default(),
@@ -415,6 +426,9 @@ impl SearchLayer {
         self.slow = None;
         self.drop_walls(cx);
         self.leads.stop();
+        self.wonders.stop();
+        self.ours = Default::default();
+        self.ticks = None;
         self.unpacks = None;
         self.reads.clear(cx);
         Some(self.now.take()?.row)
@@ -443,6 +457,7 @@ impl SearchLayer {
     pub fn reading(&self) -> bool {
         self.reads.reading()
             || self.leads.is_coming()
+            || self.wonders_still()
             || self.laid.moving()
             || self
                 .now

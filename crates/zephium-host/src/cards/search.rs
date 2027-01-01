@@ -18,6 +18,7 @@ use zephium_core::{
     ids::ItemId,
     product::{self, Change, FieldEntry, FieldTarget, Intent, Open, Origin, Scope},
     search::{remote_query_allowed, SearchEngine},
+    thing,
 };
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
@@ -1394,6 +1395,61 @@ pub async fn public_pictures() -> zephium_search::Pictures {
         Default::default(),
         public_routes().await,
     ))
+}
+
+/// What open sources know of these things, in their order.
+pub(super) async fn named(
+    known: &zephium_known::Known,
+    asks: &[(String, thing::Kind)],
+    language: &str,
+) -> Vec<thing::Thing> {
+    let ask = |(name, kind): &(String, thing::Kind)| (name.clone(), *kind);
+    let asks: Vec<_> = asks.iter().map(ask).collect();
+    let asks = asks.iter().map(|(name, kind)| zephium_known::Ask {
+        name,
+        kind: *kind,
+        near: "",
+    });
+    let things = known.things(&asks.collect::<Vec<_>>(), language).await;
+    things.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// Where the clocks of a town are set. It is known here, and asked nowhere.
+pub fn zone_of(town: &str) -> Option<String> {
+    zephium_known::place(town).map(|place| place.zone)
+}
+
+/// What tells two things apart.
+pub(super) async fn apart(
+    known: &zephium_known::Known,
+    two: &[String; 2],
+    kind: thing::Kind,
+) -> Option<(Vec<zephium_search::Row>, Vec<zephium_search::form::By>)> {
+    let sides = known.sides([&two[0], &two[1]], kind).await?;
+    let row = |(name, of)| zephium_search::Row { name, of };
+    let by = sides.from.into_iter();
+    let by = by.filter_map(|from| Some((from.name, from.url.parse().ok()?)));
+    Some((sides.rows.into_iter().map(row).collect(), by.collect()))
+}
+
+/// The same with no profile behind it.
+pub async fn public_apart(
+    folder: PathBuf,
+    two: &[String; 2],
+    kind: thing::Kind,
+) -> Option<(Vec<zephium_search::Row>, Vec<zephium_search::form::By>)> {
+    let known = zephium_known::Known::new(public_routes().await, Some(folder));
+    apart(&known, two, kind).await
+}
+
+/// The same with no profile behind it, and what was said before in `folder`.
+pub async fn public_things(
+    folder: PathBuf,
+    asks: &[(String, thing::Kind)],
+    language: &str,
+) -> Vec<thing::Thing> {
+    let known = zephium_known::Known::new(public_routes().await, Some(folder));
+    named(&known, asks, language).await
 }
 
 /// Draws maps in the same way, and keeps their tiles in `folder`.

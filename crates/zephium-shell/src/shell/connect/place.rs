@@ -3,6 +3,8 @@ use super::*;
 use places::{Fact, Known, Outside, PlaceIntent, Suggestion, TaskRow, TaskState, TasksView};
 use zephium_host::product as records;
 
+use crate::shell::search::reads::{beside, shown_at, SHOWN};
+
 /// What the places wait for.
 #[derive(Default)]
 pub(in crate::shell) struct Waiting {
@@ -161,7 +163,13 @@ impl Shell {
             .outcomes
             .iter()
             .filter(|_| state.canvas.workspace.day.is_some())
-            .filter_map(|(&run, outcome)| Some((outcome.picture?, run)))
+            // What was kept goes by its own name, what stands elsewhere by
+            // that of the run.
+            .filter_map(|(&run, outcome)| match outcome.picture {
+                Some(picture) => Some((picture, (run, vec![]))),
+                None if outcome.shows.is_empty() => None,
+                None => Some((run, (run, outcome.shows.clone()))),
+            })
             .collect::<HashMap<_, _>>();
         let place = &mut self.connected.place;
         place.loading.retain(|id, _| wanted.contains_key(id));
@@ -174,16 +182,23 @@ impl Shell {
             }
             false
         });
-        for (picture, run) in wanted {
+        for (picture, (run, shows)) in wanted {
             if place.loading.contains_key(&picture) || place.pictures.contains_key(&picture) {
                 continue;
             }
-            let read = self.store.link.outcome_picture(run);
+            let kept = shows
+                .is_empty()
+                .then(|| self.store.link.outcome_picture(run));
+            let reader = self.pages.borrow().search_pictures();
             let limit = self.read_limit.clone();
-            let decode = cx.background_executor().spawn(async move {
+            let read = async move {
                 let _permit = limit.acquire().await.ok()?;
-                media::decode(&read.await.ok()?, 256).map(std::sync::Arc::new)
-            });
+                match kept {
+                    Some(read) => media::decode(&read.await.ok()?, 256),
+                    None => media::decode(&shown_at(&reader?, &shows).await?, 256),
+                }
+            };
+            let decode = beside(SHOWN, async move { read.await.map(std::sync::Arc::new) });
             place.loading.insert(
                 picture,
                 cx.spawn(async move |this, cx| {
@@ -195,8 +210,9 @@ impl Shell {
                             if let Some(image) = image {
                                 let results = &s.store.state.attention.outcomes;
                                 for task in &mut s.places.tasks.tasks {
-                                    if results.get(&task.id).and_then(|r| r.picture)
-                                        == Some(picture)
+                                    if results
+                                        .get(&task.id)
+                                        .is_some_and(|r| r.picture.unwrap_or(task.id) == picture)
                                         && let Some(row) = &mut task.outcome
                                     {
                                         row.picture = Some(image.clone());
@@ -308,11 +324,12 @@ impl Shell {
                         .or(state.attention.past.get(&id))
                         .map(|result| places::Outcome {
                             line: result.line.clone().into(),
-                            pictured: result.picture.is_some(),
+                            pictured: result.picture.is_some() || !result.shows.is_empty(),
                             came: result.came.clone(),
-                            picture: result
-                                .picture
-                                .and_then(|id| self.connected.place.pictures.get(&id)?.clone()),
+                            picture: (self.connected.place.pictures)
+                                .get(&result.picture.unwrap_or(id))
+                                .cloned()
+                                .flatten(),
                             ended_ms: result.finished_ms,
                             when: result.finished_ms.and_then(|ms| when(ms, date, zone?)),
                         }),

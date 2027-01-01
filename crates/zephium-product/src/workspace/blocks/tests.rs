@@ -264,3 +264,157 @@ fn a_sum_follows_what_is_chosen_and_a_ticket_has_a_clock() {
         .contains("no ticket"));
     assert!(call("journey", leg("8:35")).is_ok());
 }
+
+fn asked(name: &str, args: serde_json::Value) -> std::result::Result<Told, String> {
+    call(name, &args, Evidence::new(&[], "which one"))
+}
+
+#[test]
+fn one_or_the_other_is_held_side_by_side() {
+    let two = json!({"id":"where","items":[
+        {"name":"Lisbon","kind":"place","facts":{"Sea":"30 min by train","Way there":"4 h"}},
+        {"name":"Porto","kind":"place","facts":{"Sea":"20 min by tram","Fado":"little"}}],
+        "from":"2027-03-12","to":"2027-03-15"});
+    let made = asked("choose", two).unwrap().made;
+    let What::Compare(compare) = &made.what else {
+        panic!("{made:?}")
+    };
+    assert_eq!(compare.take, "lisbon");
+    let weather = |place: &str, high: f32, rain: f32| {
+        let want = Want::Weather {
+            place: place.into(),
+            from: "2027-03-12".into(),
+            to: "2027-03-15".into(),
+        };
+        let day = zephium_core::thing::Day {
+            date: "2027-03-12".into(),
+            low: 10.,
+            high,
+            rain: Some(rain),
+            ..Default::default()
+        };
+        let days = vec![day];
+        let weather = zephium_core::thing::Weather {
+            days,
+            usual: true,
+            ..Default::default()
+        };
+        (want, Got::Weather(Box::new(weather)))
+    };
+    let got = [weather("Lisbon", 18.2, 0.3), weather("Porto", 15.9, 0.5)];
+    assert!(got.iter().all(|(want, _)| made.wants().contains(want)));
+    let all = [made];
+    let board = Board {
+        made: &all,
+        got: &got,
+        language: "en",
+        works: false,
+    };
+    let rows = board.rows(&all[0]);
+    let told: Vec<_> = { rows.iter() }
+        .map(|row| {
+            let cells = row
+                .cells
+                .iter()
+                .map(|c| (c.value.text().unwrap_or(""), c.best));
+            (row.name.as_str(), cells.collect::<Vec<_>>())
+        })
+        .collect();
+    // What only one of them answers is not asked between two.
+    assert_eq!(
+        told,
+        [
+            ("Usual then", vec![("10–18 °C", true), ("10–16 °C", false)]),
+            (
+                "Rain",
+                vec![("3 days in 10", true), ("5 days in 10", false)]
+            ),
+            (
+                "Sea",
+                vec![("30 min by train", false), ("20 min by tram", false)]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn what_they_need_it_for_is_answered() {
+    let phones = |facts: serde_json::Value| {
+        let one = |name: &str| json!({"name":name,"kind":"ware","price":"599 zł","facts":facts});
+        let made = json!({"id":"phone","items":[one("One"),one("Two"),one("Three")]});
+        asked("choose", made).unwrap().made
+    };
+    let needs = ["Photos".to_owned(), "Large keys".to_owned()];
+    let made = phones(json!({"Screen":"6.7 inches","Storage":"128 GB"}));
+    assert_eq!(made.silent_on(&needs), ["Photos", "Large keys"]);
+    let made = phones(json!({"Photos":"weak at night","Storage":"128 GB"}));
+    assert_eq!(made.silent_on(&needs), ["Large keys"]);
+}
+
+#[test]
+fn what_stands_there_from_before_is_not_put_up_again() {
+    let cities = |facts: [serde_json::Value; 2]| {
+        let [lisbon, porto] = facts;
+        json!({"id":"rain","items":[{"name":"Lisbon","facts":lisbon},{"name":"Porto","facts":porto}]})
+    };
+    let before = cities([json!({"Hills":"many"}), json!({"Hills":"steep"})]);
+    let before = [asked("choose", before).unwrap().made];
+    let mut again = asked(
+        "choose",
+        cities([json!({"Hills":"many"}), json!({"Hills":"steep"})]),
+    )
+    .unwrap()
+    .made;
+    assert!(again.after(&before).is_some());
+    // Something new of them stands without their pictures.
+    let mut new = asked(
+        "choose",
+        cities([json!({"Indoors":"12"}), json!({"Indoors":"5"})]),
+    )
+    .unwrap()
+    .made;
+    assert_eq!(new.after(&before), None);
+    assert!(matches!(&new.what, What::Compare(compare) if compare.known));
+    let rain = json!({"id":"rain","items":[{"name":"Oceanário"},{"name":"Museu do Azulejo"},{"name":"Gulbenkian"}]});
+    assert_eq!(asked("choose", rain).unwrap().made.after(&before), None);
+}
+
+#[test]
+fn an_opinion_is_no_part() {
+    let idea =
+        json!({"id":"idea","item":{"name":"A familiar home screen","why":"Avoid a button phone"}});
+    assert!(asked("thing", idea).is_err());
+    let one = json!({"id":"one","item":{"name":"Vistula","kind":"place"}});
+    assert!(asked("thing", one).is_ok());
+}
+
+#[test]
+fn the_sky_over_one_of_several_stands_with_all_of_them() {
+    let places = |id: &str| {
+        let two = json!({"id":id,"items":[{"name":"Lisbon","kind":"place","facts":{"Hills":"many"}},
+            {"name":"Porto","kind":"place","facts":{"Hills":"steep"}}]});
+        asked("choose", two).unwrap().made
+    };
+    let sky = json!({"id":"sky","place":"Porto","from":"2027-03-12","to":"2027-03-15"});
+    let sky = asked("weather", sky).unwrap().made;
+    let days = |made: &Made| {
+        let wants = made.wants();
+        let skies = wants
+            .iter()
+            .filter(|w| matches!(w, Want::Weather { from, .. } if from == "2027-03-12"));
+        skies.count()
+    };
+    // The days were said of one alone before the others came.
+    let mut made = places("where");
+    assert_eq!(
+        made.take_days(std::slice::from_ref(&sky)).as_deref(),
+        Some("sky")
+    );
+    assert_eq!(days(&made), 2);
+    // Put up anew it keeps them.
+    let mut again = places("where");
+    assert_eq!(again.take_days(std::slice::from_ref(&made)), None);
+    assert_eq!(days(&again), 2);
+    assert!(made.holds_place("Lisbon") && !made.holds_place("Faro"));
+    assert!(!made.days_at("2027-03-12", "2027-03-15") && made.days_at("2027-04-01", "2027-04-02"));
+}

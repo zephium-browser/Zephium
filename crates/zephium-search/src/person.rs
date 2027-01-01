@@ -171,7 +171,7 @@ impl Person {
     }
 
     /// Until it is known who asks, a page is told as it is.
-    pub(crate) fn here() -> Option<Self> {
+    pub fn here() -> Option<Self> {
         REGION.read().ok().and_then(|region| region.person)
     }
 
@@ -248,6 +248,73 @@ impl Person {
             to_metres(raw)
         };
         self.date(&told)
+    }
+
+    /// Running text with its heat, ways and weights as they read them. Where
+    /// these are somebody else's words, their own figure stays behind it.
+    pub fn text(self, raw: &str, quoted: bool) -> String {
+        static BOTH: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(-?\d{1,3} ?° ?[CF]) ?(?:/ ?|\()(-?\d{1,3} ?° ?[CF])\)?")
+                .expect("a pattern")
+        });
+        static HEAT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:(-?\b\d{1,3})(?: ?°(?: ?[CF])?)?( ?[–-] ?| (?:to|and|bis|do|a|à) ))?(-?\b\d{1,3}) ?(?:° ?|degrees )(C|F|Celsius|Fahrenheit)\b")
+                .expect("a pattern")
+        });
+        static REST: LazyLock<Regex> = LazyLock::new(|| {
+            let units = "feet|ft|miles|mi|mph|lbs|lb|ounces|oz|km/h|km|kg";
+            Regex::new(&format!(r"\b({DIGITS}) ?({units})\b")).expect("a pattern")
+        });
+        let theirs = if self.fahrenheit { 'F' } else { 'C' };
+        // A page that has both already says it.
+        let raw = replaced(raw, &BOTH, |c| {
+            let own = [&c[1], &c[2]].into_iter().find(|one| one.ends_with(theirs));
+            own.unwrap_or(&c[0]).to_owned()
+        });
+        let kept = |told: String, was: &str| match quoted {
+            true => format!("{told} ({was})"),
+            false => told,
+        };
+        let told_ = replaced(&raw, &HEAT, |c| {
+            if c[4].starts_with(theirs) {
+                return c[0].to_owned();
+            }
+            let degrees = |raw: &str| {
+                let value = self.degrees(raw.parse().unwrap_or_default(), !self.fahrenheit);
+                // An oven is set by fives.
+                match value.abs() > 110 {
+                    true => (value + 2).div_euclid(5) * 5,
+                    false => value,
+                }
+            };
+            let last = format!("{} °{theirs}", degrees(&c[3]));
+            let all = match (c.get(1), c.get(2)) {
+                (Some(first), Some(to)) => {
+                    format!("{}{}{last}", degrees(first.as_str()), to.as_str())
+                }
+                _ => last,
+            };
+            kept(all, &c[0])
+        });
+        replaced(&told_, &REST, |c| {
+            let value = number(&c[1]);
+            let (value, unit) = match (&c[2], self.feet, self.miles) {
+                ("feet" | "ft", false, _) => (value * FOOT, "m"),
+                ("miles" | "mi", _, false) => (value * MILE, "km"),
+                ("mph", _, false) => (value * MILE, "km/h"),
+                ("lbs" | "lb", false, _) => (value * POUND, "kg"),
+                ("ounces" | "oz", false, _) => (value * POUND * 1000. / 16., "g"),
+                ("km", _, true) => (value / MILE, "miles"),
+                ("km/h", _, true) => (value / MILE, "mph"),
+                ("kg", true, _) => (value / POUND, "lb"),
+                _ => return c[0].to_owned(),
+            };
+            let value = match value < 10. {
+                true => (value * 10.).round() / 10.,
+                false => value.round(),
+            };
+            kept(format!("{} {unit}", told(value)), &c[0])
+        })
     }
 
     /// "Jul 13, 2010" is "13 Jul 2010".
@@ -432,6 +499,53 @@ fn everyone_reads_their_own_measures() {
         assert_eq!(us.value(raw), want);
     }
     assert_eq!(gb.value("5′ 9″"), "1.75 m");
+}
+
+#[test]
+fn running_text_has_their_measures() {
+    let (us, gb, de) = (
+        Person::of("en-US"),
+        Person::of("en-GB"),
+        Person::of("de-DE"),
+    );
+    for (raw, want) in [
+        (
+            "keep the dough around 75–80°F and wait",
+            "keep the dough around 24–27 °C and wait",
+        ),
+        ("At 75°F or above", "At 24 °C or above"),
+        ("Bake at 450 °F to 475 °F", "Bake at 230 to 245 °C"),
+        (
+            "Bake at 230°C (450°F) for 20 minutes",
+            "Bake at 230°C for 20 minutes",
+        ),
+        ("70 degrees Fahrenheit", "21 °C"),
+        ("a walk of 5 miles, 300 feet up", "a walk of 8 km, 91 m up"),
+        (
+            "8 oz of flour, 2 lb of meat",
+            "227 g of flour, 0.9 kg of meat",
+        ),
+        ("It costs 250 pounds", "It costs 250 pounds"),
+        ("6.7 inches, 24°C", "6.7 inches, 24°C"),
+        (
+            "Vitamin C, 3 Feet Under, page 40 F",
+            "Vitamin C, 3 Feet Under, page 40 F",
+        ),
+    ] {
+        assert_eq!(de.text(raw, false), want);
+    }
+    assert_eq!(
+        de.text("At 75°F or above", true),
+        "At 24 °C (75°F) or above"
+    );
+    assert_eq!(
+        us.text("10–15 °C, 20 km away", false),
+        "50–59 °F, 12 miles away"
+    );
+    assert_eq!(
+        gb.text("10 °C, 5 miles, 20 km/h", false),
+        "10 °C, 5 miles, 12 mph"
+    );
 }
 
 #[test]

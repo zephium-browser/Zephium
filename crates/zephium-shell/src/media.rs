@@ -143,6 +143,16 @@ impl<K: Eq + std::hash::Hash, V> Previous<K, V> {
     }
 }
 
+/// The ground a thing can be seen on that was taken off its own. The darker it
+/// is, the lighter it has to stand.
+pub(crate) fn stand(light: f32, dark: bool) -> gpui::Hsla {
+    let (white, black) = (gpui::white(), gpui::black());
+    match dark {
+        true => black.blend(white.opacity(0.15 + 0.2 * (0.45 - light).max(0.))),
+        false => white.blend(black.opacity(0.045 + 0.1 * (light - 0.7).max(0.))),
+    }
+}
+
 pub(crate) fn bytes(image: &RenderImage) -> usize {
     image.as_bytes(0).map_or(0, <[u8]>::len)
 }

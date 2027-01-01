@@ -214,6 +214,7 @@ async fn ends(product: &Product, scope: Scope, run: ResourceId, work: &Work) -> 
         _ => None,
     });
     let result = ResultBoard {
+        shows: vec![],
         came: Came::files(changed),
         picture: None,
         summary: said.context("it said nothing in the end")?,

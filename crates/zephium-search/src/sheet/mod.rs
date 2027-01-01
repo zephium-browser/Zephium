@@ -33,6 +33,7 @@ pub fn same(a: &str, b: &str) -> bool {
     joined(a) == joined(b)
 }
 
+pub(crate) use list::row;
 use list::translated;
 
 use crate::answers::{Answer, ConversionKind, PanelKind, TemperatureUnit, Weather};
@@ -317,6 +318,20 @@ pub struct Sheet {
     pub is_chain: bool,
     /// Pages about the thing itself, where what happened to it stands first.
     pub about_it: Vec<Page>,
+    /// What its pages are read for.
+    pub seek: crate::form::Seek,
+    /// What open sources know of it, in the order it was asked.
+    pub things: Vec<zephium_core::thing::Thing>,
+    /// Where its clocks are set, of a town: "Europe/Warsaw".
+    pub zone: Option<String>,
+    /// The page of them that answers what it was read for.
+    pub answered_by: Option<usize>,
+    /// What tells the two apart that were asked for, and who says so where that
+    /// is not one of these pages.
+    pub held: Vec<crate::Row>,
+    pub held_by: Vec<crate::form::By>,
+    /// Those that are named as the best.
+    pub picks: Vec<Page>,
     /// What is sold under these words, each with its price and no page.
     pub wares: Vec<Page>,
     /// What the service added to the free results, and which source did.
@@ -347,7 +362,7 @@ const AFTER_LIST: usize = 2;
 const LEAST_SHOTS: usize = 4;
 const MOST_JUMPS: usize = 10;
 
-fn picture(url: &Url) -> Picture {
+pub(crate) fn picture(url: &Url) -> Picture {
     Picture {
         url: url.clone(),
         width: None,
@@ -484,9 +499,10 @@ impl Sheet {
         });
         // What an encyclopedia tells of has no home, unless somebody gave it
         // one: a shop that took the name of a drink is not the drink.
-        let told = |answer: &Answer| matches!(answer, Answer::Panel(p) if p.text.is_some());
+        let told = |answer: &Answer| matches!(answer, Answer::Panel(p) if p.text.is_some() || !p.facts.is_empty());
+        let is_in_book = |p: &Page| names::is_book(&p.site) && same(&p.title, query);
         let is_common = sheet.panel == Some(PanelKind::Other)
-            && subject.answers().iter().any(told)
+            && (subject.answers().iter().any(told) || sheet.pages.iter().any(is_in_book))
             && sheet.home.is_none()
             && spot.is_none()
             && crate::catalog::exact(query).is_empty();
@@ -578,6 +594,8 @@ impl Sheet {
         if let Some(person) = person {
             sheet.tell_to(person);
         }
+        sheet.seek = crate::form::Seek::of(query, &sheet);
+        sheet.name_best();
         // A film without its picture stands beside those that have one.
         if sheet.clips.iter().filter(|c| c.picture.is_some()).count() > 1 {
             sheet.clips.retain(|c| c.picture.is_some());
@@ -667,9 +685,16 @@ impl Sheet {
                 ask: None,
             })
         });
+        let figures = figures.collect();
+        // "Krakow" is Kraków where it is written about.
+        let books = self.pages.iter().filter(|page| names::is_book(&page.site));
+        let mut titles = books.map(|page| page.title.as_str());
+        if let Some(title) = titles.find(|title| names::is_accented(title, &self.name)) {
+            self.name = title.to_owned();
+        }
         self.know(Known {
             words,
-            figures: figures.collect(),
+            figures,
             ..Known::default()
         });
         self.weigh();

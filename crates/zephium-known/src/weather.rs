@@ -1,14 +1,18 @@
 //! The weather of a place: MET Norway's forecast for the days it reaches
-//! (CC BY 4.0) where [`FORECAST_ON`], and otherwise what those days were like
-//! in the ten years before, from NASA POWER. The two are never mixed.
+//! (CC BY 4.0) where [`FORECAST_ON`], and otherwise what is usual then: from
+//! the climate table of the town's Wikipedia page, and where there is none
+//! from the ten years before by NASA POWER. No two are ever mixed.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, pin::pin, time::Duration};
 
+use futures_util::future::{select, Either};
 use jiff::{civil::Date, tz, tz::TimeZone, Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
+use tokio::time::{timeout, timeout_at, Instant};
 use zephium_core::thing::{Credit, Day, Sky, Weather};
 
 use crate::{
+    climate::{self, Usual},
     kept,
     net::{self, Failed},
     places::Place,
@@ -27,9 +31,16 @@ const USUAL_KEPT: i64 = 60 * DAY;
 const YEARS: i16 = 10;
 /// Days on either side of a date that are counted as that time of year.
 const AROUND: i8 = 3;
+/// How long the table is waited for before the years are asked beside it.
+const TABLE_ALONE: Duration = Duration::from_millis(1500);
+/// The table is given up this long before the whole answer is, so that the
+/// years' answer still arrives.
+const SPARE: Duration = Duration::from_millis(500);
 
 pub(crate) struct Spot {
     name: String,
+    /// The encyclopedia's page to look on for its climate.
+    page: String,
     lat: f64,
     lon: f64,
     zone: TimeZone,
@@ -38,7 +49,12 @@ pub(crate) struct Spot {
 impl From<Place> for Spot {
     fn from(place: Place) -> Self {
         let zone = TimeZone::get(&place.zone).unwrap_or_else(|_| solar(place.lon));
+        let page = match place.state.as_str() {
+            "" => place.name.clone(),
+            state => format!("{}, {state}", place.name),
+        };
         Self {
+            page,
             name: place.name,
             lat: place.lat,
             lon: place.lon,
@@ -51,6 +67,7 @@ impl Spot {
     /// A place only its position is known of: its clock is the sun's.
     pub fn at(name: String, (lat, lon): (f64, f64)) -> Self {
         Self {
+            page: name.clone(),
             name,
             lat,
             lon,
@@ -74,6 +91,7 @@ pub(crate) async fn of(
     spot: &Spot,
     from: Date,
     to: Date,
+    deadline: Instant,
 ) -> Result<Weather, Failed> {
     let now = known.now();
     let today = Timestamp::from_second(now)
@@ -107,29 +125,79 @@ pub(crate) async fn of(
             ));
         }
     }
+    let table = async {
+        let table = climate::of(known, &spot.page, &spot.name, (spot.lat, spot.lon));
+        let usual = timeout_at(deadline - SPARE, table).await.ok()?.ok()??;
+        let days = tabled(&usual, &wanted)?;
+        let credit = Credit::new("Wikipedia, CC BY-SA 4.0", usual.url);
+        Some(answer(spot, days, true, credit, now))
+    };
+    let years = async {
+        let days = years(known, spot, &wanted, today, from, to).await?;
+        let page = "https://power.larc.nasa.gov/data-access-viewer/";
+        let credit = Credit::new("NASA POWER", page);
+        Ok(answer(spot, days, true, credit, now))
+    };
+    let mut table = pin!(table);
+    match timeout(TABLE_ALONE, &mut table).await {
+        Ok(Some(told)) => Ok(told),
+        Ok(None) => years.await,
+        // It is slow: the years are asked beside it, and it still goes first.
+        Err(_) => match select(table, pin!(years)).await {
+            Either::Left((Some(told), _)) => Ok(told),
+            Either::Left((None, years)) => years.await,
+            Either::Right((years, table)) => table.await.map_or(years, Ok),
+        },
+    }
+}
+
+fn tabled(usual: &Usual, wanted: &[Date]) -> Option<Vec<Day>> {
+    wanted
+        .iter()
+        .map(|day| {
+            let month = usual.on(*day)?;
+            Some(Day {
+                date: day.to_string(),
+                low: tenth(month.low),
+                high: tenth(month.high),
+                rain: month.rain,
+                sky: usual_sky(month.rain, month.high),
+            })
+        })
+        .collect()
+}
+
+/// NASA POWER's answer for these days, kept or asked.
+async fn years(
+    known: &Known,
+    spot: &Spot,
+    wanted: &[Date],
+    today: Date,
+    from: Date,
+    to: Date,
+) -> Result<Vec<Day>, Failed> {
+    let now = known.now();
     let key = kept::key(&(
-        "usual",
+        "usual/2",
         degrees(spot.lat),
         degrees(spot.lon),
         from.to_string(),
         to.to_string(),
     ));
-    let days = match known.kept.get::<Vec<Day>>(&key, now) {
-        Some((days, true)) => days,
-        _ => {
-            let days = usual(known, spot, &wanted, today).await?;
-            known.kept.put(&key, &days, now + USUAL_KEPT);
-            days
-        }
-    };
-    let page = "https://power.larc.nasa.gov/data-access-viewer/";
-    Ok(answer(
-        spot,
-        days,
-        true,
-        Credit::new("NASA POWER", page),
-        now,
-    ))
+    if let Some((days, true)) = known.kept.get::<Vec<Day>>(&key, now) {
+        return Ok(days);
+    }
+    let days = measured(known, spot, wanted, today).await?;
+    known.kept.put(&key, &days, now + USUAL_KEPT);
+    Ok(days)
+}
+
+fn usual_sky(rain: Option<f32>, high: f32) -> Sky {
+    match rain {
+        Some(rain) if rain > 0.5 && high < 1.0 => Sky::Snow,
+        Some(rain) if rain > 0.5 => Sky::Rain,
+        _ => Sky::Broken,
+    }
 }
 
 fn answer(spot: &Spot, days: Vec<Day>, usual: bool, from: Credit, asked: i64) -> Weather {
@@ -366,7 +434,7 @@ struct Parameters {
     prectotcorr: BTreeMap<String, f32>,
 }
 
-async fn usual(
+async fn measured(
     known: &Known,
     spot: &Spot,
     wanted: &[Date],
@@ -422,18 +490,15 @@ fn like(measured: &Parameters, day: Date, first: i16, last: i16) -> Option<Day> 
     }
     let mean = |of: &[f32]| (!of.is_empty()).then(|| of.iter().sum::<f32>() / of.len() as f32);
     let (low, high) = (mean(&lows)?, mean(&highs)?);
-    let wet = rains.iter().filter(|mm| **mm > 1.0).count();
+    // A rainy day has a millimetre or more, as weather services count it: the
+    // model behind these numbers has a trace of drizzle on very many days.
+    let wet = rains.iter().filter(|mm| **mm >= 1.0).count();
     let rain = (!rains.is_empty()).then(|| wet as f32 / rains.len() as f32);
-    let sky = match rain {
-        Some(rain) if rain > 0.5 && high < 1.0 => Sky::Snow,
-        Some(rain) if rain > 0.5 => Sky::Rain,
-        _ => Sky::Broken,
-    };
     Some(Day {
         date: day.to_string(),
         low: tenth(low),
         high: tenth(high),
         rain,
-        sky,
+        sky: usual_sky(rain, high),
     })
 }

@@ -211,6 +211,7 @@ async fn main() -> Result<(), Error> {
         run,
         state: TaskState::NeedsYou,
         result: Some(ResultBoard {
+            shows: vec![],
             came: None,
             picture: None,
             summary: summary.into(),
@@ -235,6 +236,7 @@ async fn main() -> Result<(), Error> {
         run,
         state: TaskState::Done,
         result: Some(ResultBoard {
+            shows: vec![],
             came: None,
             picture: None,
             summary: summary.into(),

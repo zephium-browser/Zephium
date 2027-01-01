@@ -1297,8 +1297,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Learned(source));
             }
             Tool::Publish { block } => self.publish(block).await?,
-            Tool::Begin { parts, guide } => {
+            Tool::Begin {
+                parts,
+                guide,
+                needs,
+            } => {
                 let parts = blocks::Planned::read(parts).map_err(why)?;
+                let needs = needs.into_iter().map(|need| need.trim().to_owned());
+                let needs = needs.filter(|need| safe(need, 48));
+                self.needs = (needs.take(4).collect(), false);
                 if self.state.chat.skills.contains(&guide)
                     && !self.state.chat.closed.contains(&guide)
                     && !self.state.guides.contains(&guide)

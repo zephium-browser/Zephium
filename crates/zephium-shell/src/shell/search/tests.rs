@@ -149,12 +149,17 @@ fn a_day_shows_its_own_hours() -> anyhow::Result<()> {
         if let Some(now) = &mut layer.now {
             let mut sheet = (*now.row.sheet).clone();
             sheet.weather = Some(weather);
+            // What it is now is the answer that is read first.
+            sheet.said = Some(zephium_search::Said {
+                said: "0 °C".into(),
+                ..Default::default()
+            });
             now.row.sheet = Arc::new(sheet);
         }
         layer.lay(cx);
         let one = Scale(1.);
         let shown = |layer: &SearchLayer| {
-            let course = layer.course(one).unwrap();
+            let course = layer.course(600., one).unwrap();
             let first = course.moments[0].clone();
             (course.name, course.moments.len(), first.at, first.shown)
         };
@@ -822,6 +827,41 @@ fn steps(layer: &SearchLayer) -> usize {
 
 fn offers(layer: &SearchLayer) -> bool {
     spots(layer, |s| *s == Spot::Steps) == 1
+}
+
+#[test]
+fn a_question_gets_two_sentences_of_ours_only_where_they_are_asked_for() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let offers = |layer: &SearchLayer| spots(layer, |s| *s == Spot::Brief);
+        let from = |layer: &SearchLayer| spots(layer, |s| matches!(s, Spot::By(_)));
+        look(layer, "kettle", KETTLES, cx)?;
+        assert_eq!(offers(layer), 0, "nobody asked anything");
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        let was = pages(layer).len();
+        assert_eq!((offers(layer), from(layer)), (1, 0));
+        layer.press(Spot::Brief, cx);
+        assert_eq!((offers(layer), pages(layer).len()), (0, was));
+        let said = ("Boil a lemon in it.".to_owned(), vec![0, 1]);
+        layer.briefed(Some(vec![said]), cx);
+        assert_eq!((from(layer), pages(layer).len()), (2, was));
+
+        // One that answers nothing is said once, one that failed is tried again.
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        layer.press(Spot::Brief, cx);
+        layer.briefed(None, cx);
+        assert_eq!((offers(layer), from(layer)), (1, 0));
+        layer.press(Spot::Brief, cx);
+        layer.briefed(Some(vec![]), cx);
+        assert_eq!((offers(layer), from(layer)), (0, 0));
+
+        // No model reads along in a private window.
+        layer.offers_agent = false;
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        assert_eq!(offers(layer), 0);
+        layer.be_brief(cx);
+        assert_eq!(layer.ours_words(0), None);
+        Ok(())
+    })
 }
 
 #[test]

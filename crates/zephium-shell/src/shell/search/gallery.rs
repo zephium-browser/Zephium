@@ -805,6 +805,7 @@ impl SearchLayer {
             end: SharedString::default(),
             picture: still,
             most: 2,
+            story: true,
             wide: 0.,
             shelf: Shelf {
                 open: false,

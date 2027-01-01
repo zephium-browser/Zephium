@@ -36,6 +36,8 @@ pub(super) enum Beside {
     Asks,
     /// Its shops that are near.
     Near,
+    /// Those a page names as the best.
+    Picks,
 }
 
 impl Beside {
@@ -49,6 +51,7 @@ impl Beside {
             Self::Clips => "Videos",
             Self::Asks => "People ask",
             Self::Near => "Near you",
+            Self::Picks => "The best",
         }
     }
     /// The pages it stands for, where it does.
@@ -58,6 +61,7 @@ impl Beside {
             Self::Voices => Some(&sheet.voices),
             Self::Wares => Some(&sheet.wares),
             Self::Near => Some(&sheet.nearby),
+            Self::Picks => Some(&sheet.picks),
             _ => None,
         }
     }
@@ -72,11 +76,12 @@ impl Beside {
             Self::Clips => &sheet.clips[i].id,
             Self::Asks => &sheet.asks[i],
             Self::Near => &sheet.nearby[i].id,
+            Self::Picks => &sheet.picks[i].id,
         }
     }
     fn most(self) -> usize {
         match self {
-            Self::Offers => 5,
+            Self::Offers | Self::Picks => 5,
             Self::Added(_) => 6,
             Self::Voices | Self::Clips => 3,
             Self::About | Self::Wares | Self::Asks | Self::Near => 4,
@@ -92,6 +97,7 @@ impl Beside {
             (Self::Clips, sheet.clips.len()),
             (Self::Asks, sheet.asks.len()),
             (Self::Near, sheet.nearby.len()),
+            (Self::Picks, sheet.picks.len()),
         ];
         all.into_iter().filter(|(_, count)| *count > 0).collect()
     }
@@ -718,7 +724,9 @@ impl SearchLayer {
         };
         let known = self.breadth.known().unwrap_or(whole);
         if let Some(weather) = &sheet.weather {
-            plan.course = self.course(one).map_or(0., |_| Course::HEIGHT);
+            plan.course = self
+                .course(self.breadth.list, one)
+                .map_or(0., |_| Course::HEIGHT);
             plan.days = Group {
                 rows: vec![Span::HEIGHT; weather.days.len()],
                 ..Group::default()
@@ -962,7 +970,10 @@ impl SearchLayer {
                     Spot::Grow(i) => salted("grow", &i.to_string()),
                     Spot::Foot(i) => salted("foot", self.laid.below[i].key()),
                     Spot::Steps => salted("steps", ""),
+                    Spot::Brief => salted("brief", ""),
+                    Spot::By(i) => salted("by", &i.to_string()),
                     Spot::Own => salted("own", ""),
+                    Spot::Day(i) => salted("day", &i.to_string()),
                     _ => continue,
                 };
                 out.push((spot, id, r));

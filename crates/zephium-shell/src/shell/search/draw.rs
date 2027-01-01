@@ -97,6 +97,22 @@ impl SearchLayer {
         }
     }
 
+    /// The same for something that is sold: it stands by itself, as all that is
+    /// sold does, and not in the white of its shop.
+    pub(super) fn goods(&self, picture: Option<&Found>, dark: bool) -> Still {
+        let url = picture.map(|picture| &picture.url);
+        let alone = url.and_then(|url| Some((url, self.reads.alone(url, dark)?)));
+        match alone {
+            Some((url, (image, ground))) => Still::Ready {
+                image,
+                ground: Some(ground),
+                seen: self.reads.seen(url),
+            },
+            None if url.is_some_and(|url| self.reads.is_cut(url)) => Still::Coming,
+            None => self.picture(picture),
+        }
+    }
+
     /// The same for one that was read from the page itself.
     pub(super) fn still_at(&self, url: Url) -> Still {
         self.picture(Some(&Found {
@@ -293,6 +309,8 @@ impl SearchLayer {
             }
             Spot::Name
             | Spot::Own
+            | Spot::By(_)
+            | Spot::Brief
             | Spot::Grow(_)
             | Spot::Piece(_)
             | Spot::Cast(_)
@@ -462,12 +480,14 @@ impl SearchLayer {
             });
             let told = self.told(sight.scale);
             let told = told.map(|told| (place.words, told.into_any_element()));
-            let course = self.course(sight.scale).map(|mut course| {
-                course.wide = place.course.size.x;
-                (place.course, course.into_any_element())
-            });
+            let course = self
+                .course(self.breadth.list, sight.scale)
+                .map(|mut course| {
+                    course.wide = place.course.size.x;
+                    (place.course, course.into_any_element())
+                });
             let days = (!place.days.1.is_empty()).then(|| {
-                let days = match self.course(sight.scale) {
+                let days = match self.course(self.breadth.list, sight.scale) {
                     Some(_) => format!("Next {} days", place.days.1.len()),
                     None => "Other matches".to_owned(),
                 };

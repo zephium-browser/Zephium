@@ -229,6 +229,7 @@ impl SearchLayer {
             }
             Spot::Half(i) => self.look_at(i, cx),
             Spot::Steps => self.ask_steps(cx),
+            Spot::Brief => self.be_brief(cx),
             Spot::Step(i) => self.look_alone(Some(i), cx),
             Spot::Kind(i) => self.choose_kind(i, cx),
             // The film has all the room it can have.
@@ -394,7 +395,9 @@ impl SearchLayer {
                 formed.form.turns.get(i).map(|(_, words)| words.clone())
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
-                kind @ (Beside::Wares | Beside::Near) => kind.pages(sheet)?.get(i)?.ask.clone(),
+                kind @ (Beside::Wares | Beside::Near | Beside::Picks) => {
+                    kind.pages(sheet)?.get(i)?.ask.clone()
+                }
                 _ => None,
             },
             _ => None,
@@ -455,8 +458,13 @@ impl SearchLayer {
                     let offer = sheet.offers.get(i)?;
                     (key(&offer.id), &offer.url, offer.shop.clone().into(), None)
                 }
-                Beside::Wares | Beside::Asks | Beside::Near => return None,
+                Beside::Wares | Beside::Asks | Beside::Near | Beside::Picks => return None,
             },
+            Spot::By(i) => {
+                let form = &self.laid.form.as_ref()?.form;
+                let (name, url) = form.credits(sheet).chain(self.ours_by()).nth(i)?;
+                (key(url.as_str()), url, name.clone().into(), None)
+            }
             Spot::Own => {
                 let (key, url, name) = self.own_thing(sheet)?;
                 (key, url, name, None)
@@ -474,6 +482,7 @@ impl SearchLayer {
             | Spot::Half(_)
             | Spot::Held(..)
             | Spot::Steps
+            | Spot::Brief
             | Spot::Step(_)
             | Spot::Kind(_)
             | Spot::Film
