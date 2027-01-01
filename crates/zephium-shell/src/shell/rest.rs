@@ -15,7 +15,7 @@ use super::{camera, Place, Shell};
 const NEAR: f32 = 12.;
 /// So much smaller an answer may stand to be seen whole. Below it one that is
 /// longer begins at its first line and at its full size.
-pub(super) const LEAST: f32 = 0.9;
+pub(super) const LEAST: f32 = 0.88;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Asked {
@@ -65,12 +65,9 @@ pub(super) fn near(
     /// Smaller than this it is read with some effort, and the last of it is
     /// not worth that.
     const EASY: f32 = 0.8;
-    /// So much smaller than its width allows it may be, before its last line
-    /// waits behind the bar.
-    const GIVES: f32 = 0.88;
     let wide = (free.x / size.x).clamp(0.5, 1.);
     let easy = if enough[0] > 0. {
-        least.max(EASY).min(wide * GIVES)
+        least.max(EASY).min(wide * LEAST)
     } else {
         least
     };

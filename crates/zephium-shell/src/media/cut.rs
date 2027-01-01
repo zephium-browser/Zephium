@@ -296,7 +296,7 @@ fn what_is_as_light_as_its_ground_keeps_it() {
         if !(30..90).contains(&x) || !(10..110).contains(&y) {
             continue;
         }
-        let is_dark = y < 25 || y > 104 || (x < 32 || x > 87) && y % 9 > 1;
+        let is_dark = !(25..=104).contains(&y) || !(32..=87).contains(&x) && y % 9 > 1;
         *p = match is_dark {
             true => Rgba([60, 60, 60, 255]),
             false => Rgba([250, 250, 250, 255]),
