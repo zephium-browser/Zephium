@@ -39,10 +39,12 @@ function zephiumRefuseQuestion() {
     // Held behind a question that is out of sight, with more below and nothing else in front.
     const free = () => {
         const root = document.documentElement, body = document.body;
-        if (framed || !body || root.scrollHeight <= innerHeight * 1.2 && body.scrollHeight <= innerHeight * 1.2) return;
+        if (framed || !body) return;
         const held = [root, body].filter((one) => /hidden|clip/.test(getComputedStyle(one).overflowY));
         const fixed = getComputedStyle(body).position === 'fixed';
         if (held.length === 0 && !fixed) return;
+        // Asked last, for it has the page laid out.
+        if (root.scrollHeight <= innerHeight * 1.2 && body.scrollHeight <= innerHeight * 1.2) return;
         const spots = [...document.querySelectorAll(SPOTS)].filter((spot) => spot !== root && spot !== body);
         const asks = (spot) => getComputedStyle(spot).display === 'none'
             && (/cookie|consent|gdpr|cmp|sp_message|didomi|usercentrics/i.test(`${spot.id} ${spot.getAttribute('class') ?? ''}`) || TOPIC.test((spot.textContent ?? '').slice(0, MOST)));
