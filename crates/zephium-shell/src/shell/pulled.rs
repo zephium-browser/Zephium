@@ -308,6 +308,7 @@ mod tests {
                 }
                 let asks = canvas.bindings.anonymous.contains(&next.id);
                 assert!(!asks, "they mean to go there");
+                assert!(canvas.outline.contains(&next.id), "the list has no row");
             });
             Ok(())
         })
