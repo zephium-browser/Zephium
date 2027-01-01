@@ -1,0 +1,25 @@
+{
+ "source": "https://en.wikipedia.org/wiki/Boston",
+ "licence": "Wikipedia, CC BY-SA 4.0",
+ "parse": {
+  "title": "Boston",
+  "sections": [
+   {
+    "index": "2",
+    "line": "History"
+   },
+   {
+    "index": "10",
+    "line": "Geography"
+   },
+   {
+    "index": "13",
+    "line": "Climate"
+   }
+  ],
+  "properties": {
+   "wikibase-shortdesc": "Capital and largest city in Massachusetts, United States"
+  },
+  "headhtml": "<script>RLCONF={\"wgCoordinates\":{\"lat\":42.36027777777778,\"lon\":-71.05777777777777}};</script>"
+ }
+}

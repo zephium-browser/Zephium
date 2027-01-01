@@ -3,6 +3,7 @@
 //! of who said it, and nothing in it is followed.
 
 mod about;
+mod climate;
 mod facts;
 mod find;
 mod kept;
@@ -11,6 +12,7 @@ mod now;
 mod others;
 mod places;
 mod say;
+mod sides;
 mod weather;
 mod whose;
 mod wiki;
@@ -28,6 +30,7 @@ use zephium_public_fetch::RouteSource;
 
 pub use about::{about, About};
 pub use places::{place, Place};
+pub use sides::Sides;
 
 use kept::{Flight, Flights, Join, Kept, Once};
 use net::Net;
@@ -199,7 +202,7 @@ impl Known {
                             weather::Spot::at(thing.name, thing.at?)
                         }
                     };
-                    weather::of(self, &spot, from, to).await.ok()
+                    weather::of(self, &spot, from, to, deadline).await.ok()
                 };
                 timeout_at(deadline, ask).await.ok().flatten()
             })

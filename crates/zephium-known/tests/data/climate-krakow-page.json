@@ -1,0 +1,25 @@
+{
+ "source": "https://en.wikipedia.org/wiki/Krak%C3%B3w",
+ "licence": "Wikipedia, CC BY-SA 4.0",
+ "parse": {
+  "title": "Kraków",
+  "sections": [
+   {
+    "index": "2",
+    "line": "History"
+   },
+   {
+    "index": "7",
+    "line": "Geography"
+   },
+   {
+    "index": "8",
+    "line": "Climate"
+   }
+  ],
+  "properties": {
+   "wikibase-shortdesc": "City in Poland"
+  },
+  "headhtml": "<script>RLCONF={\"wgCoordinates\":{\"lat\":50.061388888888885,\"lon\":19.93722222222222}};</script>"
+ }
+}

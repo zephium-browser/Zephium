@@ -580,6 +580,134 @@ async fn days_beyond_the_forecast_are_as_the_years_before_over_a_years_end() {
         .is_none());
 }
 
+/// The two requests for a town's climate table, as recorded.
+macro_rules! table {
+    ($asked:literal, $title:literal, $section:literal, $file:literal) => {
+        [
+            (
+                &[concat!("page=", $asked, "&prop=sections")][..],
+                include_str!(concat!("../tests/data/climate-", $file, "-page.json")),
+            ),
+            (
+                &[concat!("page=", $title, "&prop=text&section=", $section)][..],
+                include_str!(concat!("../tests/data/climate-", $file, "-climate.json")),
+            ),
+        ]
+    };
+}
+
+async fn usually(known: &Known, place: &str, from: Date, to: Date) -> Weather {
+    let weather = known.weather(place, from, to).await.unwrap();
+    assert!(weather.usual);
+    weather
+}
+
+fn numbers(weather: &Weather) -> Vec<(f32, f32, f32)> {
+    let of = |d: &zephium_core::thing::Day| (d.low, d.high, (d.rain.unwrap() * 100.0).round());
+    weather.days.iter().map(of).collect()
+}
+
+#[tokio::test]
+async fn what_is_usual_is_read_from_the_towns_climate_table() {
+    let known = known(table!("Lisbon", "Lisbon", "11", "lisbon").to_vec());
+    let march = |day| date(2027, 3, day);
+    let weather = usually(&known, "Lisbon", march(12), march(15)).await;
+    assert_eq!(
+        weather.from,
+        Credit::new(
+            "Wikipedia, CC BY-SA 4.0",
+            "https://en.wikipedia.org/wiki/Lisbon"
+        )
+    );
+    assert_eq!(
+        days(&weather),
+        ["2027-03-12", "2027-03-13", "2027-03-14", "2027-03-15"]
+    );
+    assert_eq!(numbers(&weather)[0], (10.7, 18.6, 25.0));
+    assert_eq!(weather.days[0].sky, Sky::Broken);
+    // The middle of the month has the month's own numbers, its ends lean to
+    // the months beside it. Other days ask nothing again.
+    for (day, told) in [
+        (1, (10.0, 17.6, 26.0)),
+        (16, (11.0, 18.9, 25.0)),
+        (28, (11.5, 19.5, 25.0)),
+    ] {
+        let weather = usually(&known, "Lisbon", march(day), march(day)).await;
+        assert_eq!(numbers(&weather), [told], "{day} March");
+    }
+    assert_eq!(asked(&known).len(), 2);
+}
+
+#[tokio::test]
+async fn a_table_in_fahrenheit_is_told_in_celsius() {
+    let answers = table!("Boston, Massachusetts", "Boston", "13", "boston");
+    let known = known(answers.to_vec());
+    let day = date(2027, 3, 16);
+    let weather = usually(&known, "Boston", day, day).await;
+    assert_eq!(numbers(&weather), [(-0.5, 7.5, 37.0)]);
+    assert_eq!(asked(&known).len(), 2);
+}
+
+#[tokio::test]
+async fn south_of_the_equator_the_year_is_turned_round() {
+    let known = known(table!("Cape Town", "Cape Town", "11", "cape-town").to_vec());
+    let day = date(2027, 7, 16);
+    let winter = usually(&known, "Cape Town", day, day).await;
+    assert_eq!(numbers(&winter), [(7.4, 17.9, 29.0)]);
+    // Over a year's end December goes over into January.
+    let summer = usually(&known, "Cape Town", date(2027, 12, 31), date(2028, 1, 1)).await;
+    for (low, high, _) in numbers(&summer) {
+        assert!((15.6..16.6).contains(&low) && (25.8..27.0).contains(&high));
+    }
+}
+
+#[tokio::test]
+async fn a_winter_below_zero_is_read_from_the_towns_first_table() {
+    let known = known(table!("Kraków", "Kraków", "8", "krakow").to_vec());
+    let day = date(2027, 1, 16);
+    let weather = usually(&known, "Kraków", day, day).await;
+    // The observatory's, which stands above the airport's.
+    assert_eq!(numbers(&weather), [(-3.5, 2.3, 55.0)]);
+    assert_eq!(weather.days[0].sky, Sky::Rain);
+}
+
+#[tokio::test]
+async fn a_page_without_a_table_leaves_it_to_the_years_before() {
+    const PAGE: &str = r#"{"parse":{"title":"London","sections":[{"index":"12","line":"Climate"}],
+        "headhtml":"RLCONF={\"wgCoordinates\":{\"lat\":51.507,\"lon\":-0.128}};"}}"#;
+    let known = known(vec![
+        (&["page=London&prop=sections"], PAGE),
+        (
+            &["page=London&prop=text&section=12"],
+            recorded!("climate-glastonbury-climate.json"),
+        ),
+        (&["power.larc"], recorded!("london-years.json")),
+    ]);
+    let day = date(2027, 1, 1);
+    let weather = usually(&known, "London", day, day).await;
+    assert_eq!(weather.from.name, "NASA POWER");
+    assert_eq!(asked(&known).len(), 3);
+    // That there is no table is kept too.
+    let next = date(2027, 1, 2);
+    usually(&known, "London", next, next).await;
+    assert_eq!(asked(&known).len(), 4);
+}
+
+#[tokio::test]
+async fn a_page_that_stands_elsewhere_is_not_the_towns() {
+    let known = known(vec![
+        (
+            &["page=London&prop=sections"],
+            recorded!("climate-lisbon-page.json"),
+        ),
+        (&["power.larc"], recorded!("london-years.json")),
+    ]);
+    let day = date(2027, 1, 1);
+    let weather = usually(&known, "London", day, day).await;
+    assert_eq!(weather.from.name, "NASA POWER");
+    assert_eq!(asked(&known).len(), 2);
+}
+
 #[test]
 fn towns_are_found_by_their_spellings_and_the_largest_wins() {
     let country = |name: &str| crate::place(name).map(|p| (p.name, p.country));
@@ -716,6 +844,32 @@ async fn live() {
             None => println!("  nothing"),
             Some(w) => {
                 println!("  {} usual={} from {}", w.place, w.usual, w.from.name);
+                for d in w.days {
+                    println!(
+                        "  {} {:>5} {:>5} rain {:?} {:?}",
+                        d.date, d.low, d.high, d.rain, d.sky
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real sources"]
+async fn live_usual() {
+    let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let known = Known::new(routes, None);
+    for place in ["Lisbon", "Porto", "Kraków", "Boston", "Reykjavík"] {
+        let started = std::time::Instant::now();
+        let (from, to) = (date(2027, 3, 12), date(2027, 3, 15));
+        let weather = known.weather(place, from, to).await;
+        println!("\n{place} in {:?}", started.elapsed());
+        match weather {
+            None => println!("  nothing"),
+            Some(w) => {
+                println!("  usual={} from {} {}", w.usual, w.from.name, w.from.url);
                 for d in w.days {
                     println!(
                         "  {} {:>5} {:>5} rain {:?} {:?}",
