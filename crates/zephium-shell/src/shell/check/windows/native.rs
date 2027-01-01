@@ -275,7 +275,32 @@ impl Walk<'_> {
         ensure!(zephium_page_surface::check_fixture(profile, port));
         let url = format!("{}workflow", self.url);
         let page = self.at(0).enter(&url).await?;
-        self.at(0).click_page(page, &url, 60.).await?;
+        // A presented controller and a completed navigation do not prove the
+        // button has painted. Keep the URL check and send exactly one press.
+        let mut main = self.at(0);
+        main.before_press().await?;
+        let start = Instant::now();
+        let host = main.host()?;
+        let send = loop {
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "notification paint"
+            );
+            if let Some(send) = host.borrow().press(page, Some(&url), 60.)? {
+                break send;
+            }
+            main.pause(35).await;
+        };
+        main.in_front()?;
+        let focused = main
+            .update(|s, _, _| {
+                let pages = s.pages.borrow();
+                (s.page_state(page).is_some_and(|p| !p.loading) && pages.ready_for_input(page))
+                    .then(|| pages.native_keyboard(page))
+            })?
+            .context("notification page no longer ready")?;
+        send()?;
+        println!("SEEN notification press painted=true focused_before={focused}");
         let question = |s: &Shell| {
             s.asking
                 .iter()
@@ -284,11 +309,35 @@ impl Walk<'_> {
                 })
                 .map(|q| q.id)
         };
-        ensure!(
-            self.at(0)
-                .wait("notification question", |s| question(s).is_some())
-                .await?
-        );
+        if !main
+            .wait("notification question", |s| question(s).is_some())
+            .await?
+        {
+            main.update(|s, _, _| {
+                let title = title(s, page);
+                // Only the fixture's fixed states may reach the check log.
+                if let Some((stage @ ("Request" | "Denied" | "Default" | "Exception"), bits)) =
+                    title.split_once(' ')
+                    && let [focus, gesture, visible, loaded] = bits.as_bytes()
+                    && bits.bytes().all(|b| matches!(b, b'0' | b'1'))
+                {
+                    println!(
+                        "SEEN notification {stage} focus={} gesture={} visible={} loaded={}",
+                        *focus == b'1',
+                        *gesture == b'1',
+                        *visible == b'1',
+                        *loaded == b'1'
+                    );
+                } else {
+                    println!(
+                        "SEEN notification fixture initial={} granted={}",
+                        title == "Coastal path",
+                        title == "Allowed"
+                    );
+                }
+            })?;
+            anyhow::bail!("notification question missing");
+        }
         self.at(0)
             .picture("windows-notification-question", Some(page))
             .await?;

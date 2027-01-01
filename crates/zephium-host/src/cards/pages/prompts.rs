@@ -103,6 +103,18 @@ impl CardPages {
         }) {
             self.withdraw_device(card);
         }
+        #[cfg(all(windows, debug_assertions, feature = "notice-check"))]
+        if matches!(request.panel, Panel::Notifications { .. }) {
+            let page = self.live.values().find(|r| r.item == request.item);
+            println!(
+                "SEEN notification host active={} current={} busy={} visible={} prompt={}",
+                self.active,
+                request.current(),
+                self.live.values().any(|r| r.panel.is_some()),
+                page.is_some_and(|p| p.visible),
+                page.is_some_and(|p| p.prompt.is_some())
+            );
+        }
         if !self.active || !request.current() || self.live.values().any(|r| r.panel.is_some()) {
             return;
         }
@@ -263,6 +275,13 @@ impl CardPages {
             })
             .collect();
         entries.sort_by_key(|p| p.ticket.id());
+        #[cfg(all(windows, debug_assertions, feature = "notice-check"))]
+        if entries
+            .iter()
+            .any(|p| matches!(p.question, Question::Panel(Panel::Notifications { .. })))
+        {
+            println!("SEEN notification host publishing");
+        }
         publish(entries);
     }
     pub(super) fn deny(&self, item: ItemId, q: &Question) -> bool {
