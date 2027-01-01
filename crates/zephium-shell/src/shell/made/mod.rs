@@ -78,6 +78,8 @@ pub struct MadeView {
     ended: Option<Instant>,
     /// The part of a drawing that is open.
     open: HashMap<String, usize>,
+    /// The column a table is ordered by, and whether from the most down.
+    sorted: HashMap<String, (usize, bool)>,
     /// As it was last laid out. What waits for something has no place yet.
     laid: Vec<Option<Rect>>,
     /// Itself, for what is moved by hand.
@@ -128,6 +130,7 @@ impl MadeView {
             steps: HashMap::new(),
             ended: None,
             open: HashMap::new(),
+            sorted: HashMap::new(),
             laid: vec![],
             mover: Some(cx.entity().downgrade()),
         }
@@ -247,6 +250,10 @@ impl MadeView {
             if matches!(made.what, What::Map(_)) && !self.mapped(made) {
                 continue;
             }
+            // It stands once something is there to see, and else not at all.
+            if matches!(made.what, What::Films(_) | What::Pictures(_)) && !self.is_shown(made) {
+                continue;
+            }
             let hangs = |m: &&Made| m.hangs_on(&made.id);
             if control(made) {
                 if self.made[..at].iter().any(|m| hangs(&m)) {
@@ -262,6 +269,19 @@ impl MadeView {
             }));
         }
         out
+    }
+
+    /// Whether there is a film in it, or a picture that comes.
+    fn is_shown(&self, made: &Made) -> bool {
+        let clips = self.board().shown(made).unwrap_or_default();
+        let comes = |clip: &blocks::Clip| {
+            let all: Vec<_> = clip.pictures.iter().cloned().map(From::Picture).collect();
+            self.may_show(&all)
+        };
+        match made.what {
+            What::Films(_) => !clips.is_empty(),
+            _ => clips.iter().any(comes),
+        }
     }
 
     fn places(&self, cx: &App) -> Vec<Option<Rect>> {
@@ -443,6 +463,16 @@ impl MadeView {
             Deed::Back => {}
             Deed::Step(n) => match &self.made[at].what {
                 What::FindOut(_) => self.turn(block, Turn::Back(n), cx),
+                What::Table(table) => {
+                    // What costs or takes the least is looked for first, and
+                    // of anything else that is counted the most.
+                    let down = match self.sorted.get(block) {
+                        Some((by, down)) if *by == n => !down,
+                        _ => draw::is_of_figures(table, n) && !draw::is_spent(table, n),
+                    };
+                    self.sorted.insert(block.to_owned(), (n, down));
+                    cx.notify();
+                }
                 _ => {
                     self.open.remove(block);
                     self.steps.insert(block.to_owned(), (n, Instant::now()));
@@ -466,15 +496,47 @@ impl MadeView {
         }
     }
 
+    fn address_of(&self, page: Option<u16>) -> Option<String> {
+        let source = self.sources.get(usize::from(page?).checked_sub(1)?)?;
+        Some(source.url.as_ref()?.to_string())
+    }
+
+    /// The rows of a table as they are wanted. Those that say nothing in that
+    /// column stand last, whichever way round.
+    fn ordered(&self, table: &blocks::Table, by: Option<(usize, bool)>) -> Vec<usize> {
+        let mut all: Vec<usize> = (0..table.rows.len()).collect();
+        let Some((column, down)) = by else {
+            return all;
+        };
+        let said = |at: usize| match column.checked_sub(1) {
+            None => table.rows[at].name.clone(),
+            Some(cell) => {
+                let cell = table.rows[at].cells.get(cell);
+                let cell = cell.map(|cell| self.board().value(cell, None, None));
+                cell.and_then(|cell| cell.text().map(str::to_owned))
+                    .unwrap_or_default()
+            }
+        };
+        let keys: Vec<_> = all.iter().map(|at| said(*at)).collect();
+        all.sort_by(|a, b| {
+            let (a, b) = (&keys[*a], &keys[*b]);
+            let order = blocks::in_order(a, b);
+            let order = if down { order.reverse() } else { order };
+            a.is_empty().cmp(&b.is_empty()).then(order)
+        });
+        all
+    }
+
     /// Where one reads more of the thing at `n` of a block.
     fn address(&self, at: usize, n: usize) -> Option<String> {
         let made = self.made.get(at)?;
-        let page = |page: Option<u16>| {
-            let source = self.sources.get(usize::from(page?).checked_sub(1)?)?;
-            Some(source.url.as_ref()?.to_string())
-        };
+        let page = |page: Option<u16>| self.address_of(page);
         match &made.what {
             What::Journey(journey) => page(journey.ways.get(n)?.page),
+            What::Table(table) => page(table.rows.get(n)?.page),
+            What::Films(_) | What::Pictures(_) => {
+                Some(self.board().shown(made)?.get(n)?.url.clone())
+            }
             What::Days(days) => {
                 let stop = days.days.iter().flat_map(|d| &d.stops).nth(n)?;
                 page(stop.page)

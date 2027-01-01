@@ -611,3 +611,72 @@ fn another_money_is_told_in_theirs() {
     assert_eq!(kit.total.text(), Some("132 zł"));
     assert!((kit.shares[1] - 0.757).abs() < 0.01);
 }
+
+#[test]
+fn a_place_is_called_as_on_a_map_and_stands_there_once() {
+    let called = |names: [&str; 3]| {
+        let items = names.map(|name| json!({"name":name,"kind":"place","why":"By the sea"}));
+        let told = put("choose", json!({"id":"where","items":items}), &[]);
+        let names = told.made.items().iter().map(|item| item.name.clone());
+        names.collect::<Vec<_>>()
+    };
+    let two = "Gràcia, Barcelona — Fontana by the market";
+    let names = called([
+        "Poblenou, Barcelona — near the beach",
+        "Gràcia, Barcelona — Lesseps near the park",
+        two,
+    ]);
+    let want = [
+        "Poblenou, Barcelona",
+        "Lesseps, Barcelona",
+        "Fontana by the market, Barcelona",
+    ];
+    assert_eq!(names, want);
+    let twice = called([
+        "Sants, Barcelona",
+        "Sants (Barcelona)",
+        "Poblenou, Barcelona",
+    ]);
+    assert_eq!(twice, ["Sants, Barcelona", "Poblenou, Barcelona"]);
+}
+
+#[test]
+fn a_curve_is_worked_out_step_by_step_and_tells_where_two_meet() {
+    let rides = json!({"id":"rides","says":"Rides","min":1,"max":9,"value":2});
+    let rides = put("control", rides, &[]).made;
+    let cost = json!({"id":"cost","step":"Month","upto":12,"lines":[
+        {"name":"Own","start":"100 €","each":"= was + 5"},
+        {"name":"Hired","start":"0 €","each":"= was + 10 * rides"}]});
+    let mut made = [rides, put("curve", cost, &[]).made];
+    let course = board(&made, &[]).course(&made[1]).unwrap();
+    let ends = |course: &Courses| -> Vec<f64> {
+        let last = course.lines.iter().map(|line| line.last().unwrap().0);
+        last.collect()
+    };
+    assert_eq!(ends(&course), [160., 240.]);
+    // 100 + 5 n is less than 20 n from the seventh on.
+    let meets = course.meets.map(|at| course.names[at].as_str());
+    assert_eq!(meets, Some("Month 7"));
+    made[0].turn(&Turn::Set(1_000_000)).unwrap();
+    assert_eq!(board(&made, &[]).course(&made[1]).unwrap().meets, None);
+    // What a page gives is taken as it stands.
+    let years = json!({"id":"years","step":"Year","names":["2020","2021"],"lines":[
+        {"name":"Visitors","points":["1200","900"]}]});
+    let years = [put("curve", years, &[]).made];
+    let course = board(&years, &[]).course(&years[0]).unwrap();
+    assert_eq!((ends(&course), &*course.names[1]), (vec![900.], "2021"));
+}
+
+#[test]
+fn what_stands_under_each_other_is_ordered_by_how_much_it_is() {
+    for all in [
+        ["45 min", "1 h 10 min", "2 h 5 min", "2 h 30 min"],
+        ["89 zł", "149 zł", "1 200 zł", "on request"],
+        ["3:07", "3:28", "10:05", "both"],
+        ["Line 2", "Line 10", "line 11", "Square"],
+    ] {
+        let mut mixed = [all[2], all[0], all[3], all[1]];
+        mixed.sort_by(|a, b| in_order(a, b));
+        assert_eq!(mixed, all);
+    }
+}

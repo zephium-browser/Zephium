@@ -16,10 +16,10 @@ mod work;
 mod worth;
 pub use tools::{call, is_block, tools, Told, ToolSpec};
 pub(in crate::workspace) use value::says_nothing;
-pub use value::{figure, key, priced, Number, Value, THEIRS};
-pub use want::{about, is_sign, same_model, Got, Want};
+pub use value::{figure, in_order, key, lasts, priced, Number, Value, THEIRS};
+pub use want::{about, is_sign, same_model, Clip, Got, Want};
 pub(crate) use words::written;
-pub use work::{distance, Amount, Board, Cell, Held, Kit, Line, Place, Row};
+pub use work::{distance, Amount, Board, Cell, Courses, Held, Kit, Line, Place, Row};
 pub use worth::{begin, Planned};
 pub(in crate::workspace) use worth::{month_meant, spelled, Calls};
 
@@ -77,6 +77,10 @@ pub enum What {
     FindOut(FindOut),
     Steps(Steps),
     Letter(Letter),
+    Films(Show),
+    Pictures(Show),
+    Curve(Curve),
+    Table(Table),
 }
 
 impl What {
@@ -98,6 +102,10 @@ impl What {
             Self::FindOut(_) => "find_out",
             Self::Steps(_) => "steps",
             Self::Letter(_) => "letter",
+            Self::Films(_) => "films",
+            Self::Pictures(_) => "pictures",
+            Self::Curve(_) => "curve",
+            Self::Table(_) => "table",
         }
     }
 }
@@ -203,6 +211,13 @@ pub struct Set {
     pub limit: Value,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub checks: Vec<Check>,
+}
+
+/// Something one has to see. The app finds what shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Show {
+    pub about: String,
 }
 
 /// Something that has to hold for the whole.
@@ -401,6 +416,55 @@ pub struct Chart {
     pub line_says: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub better: Option<Better>,
+}
+
+/// How amounts go from step to step. Each step is worked out from the one
+/// before, or a page gives them all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Curve {
+    pub lines: Vec<Course>,
+    /// How many steps there are after the first.
+    pub upto: u16,
+    /// What one of them is called: "Month".
+    pub step: String,
+    /// What each is called, where they are no numbers: "2020".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Course {
+    pub name: String,
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub start: Value,
+    /// What it is a step later, with `was` for what it was and `at` for the
+    /// number of the step.
+    #[serde(skip_serializing_if = "Value::is_empty")]
+    pub each: Value,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
+}
+
+/// Many of a kind with the same few things said of each, to find one in or
+/// to put in another order.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Table {
+    pub columns: Vec<String>,
+    pub rows: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Entry {
+    pub name: String,
+    pub cells: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Citation>,
 }
 
 /// Something a person can move. All of its numbers are in millionths.
@@ -787,6 +851,11 @@ impl Made {
                 out.push(&chart.line);
                 out.extend(chart.rows.iter().map(|r| &r.value));
             }
+            What::Curve(curve) => {
+                let lines = curve.lines.iter();
+                out.extend(lines.flat_map(|l| [&l.start, &l.each].into_iter().chain(&l.points)));
+            }
+            What::Table(table) => out.extend(table.rows.iter().flat_map(|row| &row.cells)),
             What::Journey(journey) => out.extend(journey.ways.iter().map(|w| &w.price)),
             What::Days(days) => {
                 let stops = days.days.iter().flat_map(|d| &d.stops);

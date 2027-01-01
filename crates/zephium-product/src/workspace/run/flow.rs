@@ -1278,7 +1278,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let mut beside = vec![];
         let again = call.name == "begin"
             && (self.state.searches() > 0 || !self.answer().planned().is_empty());
-        if call.name == "begin" && !again {
+        if call.name == "begin" {
             beside = beside_the_beginning(&mut call);
         }
         let mut reply = Reply {
@@ -1318,9 +1318,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let shows = call.name.starts_with("show_");
         if again {
-            reply.refuse("It has begun. Put the parts up as you have them, and look up what is missing with web_search.");
+            match beside.is_empty() {
+                true => reply.refuse("It has begun. Put the parts up as you have them, and look up what is missing with web_search."),
+                false => reply.body = json!("It had begun. What you look for with this runs."),
+            }
+            turn.begun.extend(beside.iter().cloned());
             turn.replies.push(reply);
             self.turn = Some(turn);
+            for call in beside {
+                Box::pin(self.call(call)).await?;
+            }
             return Ok(());
         }
         if turn.asks {

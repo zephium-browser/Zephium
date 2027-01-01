@@ -2751,7 +2751,7 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
 /// What one could not act on is mended once, and what is said over it and what
 /// stands large under it are one choice.
 #[tokio::test]
-async fn it_is_read_as_they_will_before_they_see_it() {
+async fn it_is_read_once_as_they_will_and_mended_once() {
     let kinds = json!({"id":"one","title":"Machines","items":[
         {"name":"Front loader","facts":{"Washes":"generally well"}},
         {"name":"Top loader","facts":{"Washes":"generally well"}},
@@ -2760,7 +2760,7 @@ async fn it_is_read_as_they_will_before_they_see_it() {
         {"name":"Harbour W7","price":"€450","facts":{"Opening":"60 cm up"}},
         {"name":"Tide L3","price":"€520","facts":{"Opening":"85 cm up"}},
         {"name":"Mill S1","price":"€380","facts":{"Opening":"50 cm up"}}]});
-    let asks = json!({"open":[{"asks":"Which one do I order?","look":"easy machine price"}],"idle":["Washes"]});
+    let asks = json!({"open":[{"asks":"Which one do I order?","look":"easy machine price","stops":true}],"idle":["Washes"]});
     let script = vec![
         (0, vec![("web_search", json!({"query":"machine"}))]),
         (0, vec![("choose", kinds)]),
@@ -2817,7 +2817,7 @@ async fn what_was_mended_holds_no_less() {
         {"name":"A quiet kettle","facts":{"Boils":"slowly"}},
         {"name":"A loud kettle","facts":{"Boils":"fast"}},
         {"name":"A small kettle","facts":{"Boils":"often"}}]});
-    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise"}]});
+    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise","stops":true}]});
     let script = vec![
         (0, vec![("web_search", json!({"query":"kettle"}))]),
         (0, vec![("choose", models)]),
@@ -2847,7 +2847,7 @@ async fn a_mend_adds_and_keeps_its_sentence() {
     };
     let first = kettles("Kettle 4", json!({"Boils":"2 minutes","Family size":"1 l"}));
     let then = kettles("Kettle 5", json!({"Quiet":"hardly heard","Size":"1 litre"}));
-    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise"}]});
+    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise","stops":true}]});
     let script = vec![
         (0, vec![("web_search", json!({"query":"kettle"}))]),
         (0, vec![("choose", first)]),

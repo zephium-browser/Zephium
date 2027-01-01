@@ -16,6 +16,9 @@ pub(in crate::workspace) struct Open {
     /// The search that answers it.
     #[serde(default)]
     pub look: String,
+    /// Without it they would take nothing of what stands there.
+    #[serde(default)]
+    pub stops: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
@@ -79,11 +82,12 @@ fn only_what_was_asked_for_is_taken_from_the_reading() {
     assert_eq!(read("It is fine."), Read::default());
     assert_eq!(read("{\"open\":[]}"), Read::default());
     let said = read(
-        "Here: {\"open\":[{\"asks\":\"Which one do I order?\",\"look\":\"pralka slim cena\"},{\"asks\":\" \"}],\"idle\":[\"Wash quality\"]}",
+        "Here: {\"open\":[{\"asks\":\"Which one do I order?\",\"look\":\"pralka slim cena\",\"stops\":true},{\"asks\":\" \"}],\"idle\":[\"Wash quality\"]}",
     );
     let open = Open {
         asks: "Which one do I order?".into(),
         look: "pralka slim cena".into(),
+        stops: true,
     };
     assert_eq!(
         (said.open, said.idle),

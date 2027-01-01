@@ -769,6 +769,59 @@ impl Search {
         let shown: Vec<_> = shown.take(MOST).collect();
         (!shown.is_empty()).then_some(shown)
     }
+    /// Films or pictures that show this, and the pages they are on.
+    pub(super) async fn to_look_at(
+        &self,
+        about: &str,
+        films: bool,
+    ) -> Option<Vec<zephium_product::workspace::blocks::Clip>> {
+        /// Smaller ones show nothing at the size they stand there.
+        const WIDE: u32 = 300;
+        if self.private || !self.can_map() {
+            return None;
+        }
+        let page = HiddenPage {
+            reader: &ForAgent(self),
+            engine: asked_by_agents(self.engine_choice())[0],
+        };
+        let found = match films {
+            true => self.looks.take(page.films(about)).await?,
+            false => self.looks.take(page.pictures(about)).await?,
+        };
+        let clip = |piece: zephium_search::Piece| {
+            let small = piece.picture.as_ref().map(|p| p.url.to_string());
+            let pictures: Vec<_> = { piece.full.map(String::from).into_iter() }
+                .chain(small)
+                .collect();
+            let size = piece.picture.and_then(|p| p.width.zip(p.height));
+            let shape = size.and_then(|(wide, high)| (wide * 100).checked_div(high));
+            let clip = piece.clip;
+            let by = clip
+                .iter()
+                .flat_map(|clip| [Some(&clip.by), clip.when.as_ref()]);
+            let by = by.flatten().filter(|by| !by.is_empty()).cloned().collect();
+            Some(zephium_product::workspace::blocks::Clip {
+                url: piece.url.filter(|_| !pictures.is_empty())?.into(),
+                title: piece.title,
+                site: piece.site,
+                by,
+                length: clip
+                    .and_then(|clip| clip.length.clone())
+                    .unwrap_or_default(),
+                pictures,
+                shape: shape.unwrap_or(0),
+            })
+        };
+        let mut seen = std::collections::HashSet::new();
+        let found = found
+            .into_iter()
+            .filter(|p| p.wide.is_none_or(|wide| wide >= WIDE));
+        let found = found
+            .filter_map(clip)
+            .filter(|c| seen.insert(c.url.clone()));
+        let found: Vec<_> = found.take(if films { 4 } else { 8 }).collect();
+        (!found.is_empty()).then_some(found)
+    }
     /// Whose session its pages are read in.
     pub(super) fn partition(&self) -> Partition {
         self.partition

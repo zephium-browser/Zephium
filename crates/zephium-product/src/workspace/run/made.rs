@@ -327,7 +327,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// What is still to be done before they can act on it, said once.
     pub(super) fn repair(&self, read: &model::eyes::Read) -> Option<String> {
-        let open = read.open.iter().map(|open| match open.look.is_empty() {
+        // What they can ask on the way keeps nobody waiting.
+        let stops = read.open.iter().filter(|open| open.stops);
+        let open = stops.map(|open| match open.look.is_empty() {
             true => open.asks.clone(),
             false => format!("{} Look for: {}", open.asks, open.look),
         });
@@ -779,9 +781,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 theirs.name
             )
         });
-        format!(
-            "{stands}{still} Put up now, all in one turn, every part these pages give what it needs, and after them only the searches whose outcome would change one.{language}"
-        )
+        let now = match (self.looked >= self.rounds, self.before.is_some()) {
+            (false, _) => "Put up now, all in one turn, every part these pages give what it needs, and after them only the searches whose outcome would change one.",
+            (true, false) => "You have looked as long as they wait, so look for nothing more. Put up now, all in one turn, every part that is still missing or comes out different with these pages, or if none does, write your words.",
+            (true, true) => "Look for nothing more. Put up now, in one turn, the parts that come out different with these pages, whole and with the same ids, or if none does, write your words.",
+        };
+        format!("{stands}{still} {now}{language}")
     }
 
     /// The words over the blocks, and nothing beyond them.
@@ -845,13 +850,28 @@ pub(super) fn over(text: &str) -> String {
     let under = lines.find(|l| !l.starts_with('#')).unwrap_or(rest);
     if !under.is_empty() {
         out.push_str("\n\n");
-        out.push_str(&within(under, WHY));
+        out.push_str(&within(&what_is_known(under), WHY));
     }
     if let Some(taken) = taken {
         out.push_str("\n\n");
         out.push_str(taken);
     }
     out
+}
+
+/// What decides it for them, without what could not be found out.
+fn what_is_known(under: &str) -> String {
+    const JOINTS: [&str; 5] = ["; ", ", but ", ", though ", ", although ", ", while "];
+    let sentence = |said: &str| -> Option<String> {
+        if !blocks::says_nothing(said) {
+            return Some(said.to_owned());
+        }
+        let joints = JOINTS.iter().filter_map(|joint| said.find(joint));
+        let first = said.get(..joints.min()?)?;
+        (!blocks::says_nothing(first)).then(|| format!("{}. ", first.trim_end()))
+    };
+    let known: String = under.split_inclusive(". ").filter_map(sentence).collect();
+    known.trim_end().to_owned()
 }
 
 /// Nobody speaks of what the answer stands on: "the canvas shows both".
@@ -953,5 +973,23 @@ fn within(text: &str, most: usize) -> String {
     match whole {
         Some((at, _)) if at > most / 3 => cut[..=at].to_owned(),
         _ => format!("{}…", &cut[..cut.rfind(' ').unwrap_or(cut.len())]),
+    }
+}
+
+#[test]
+fn what_could_not_be_found_is_not_said() {
+    for (said, known) in [
+        (
+            "It takes six minutes; the walks remain unresolved.",
+            "It takes six minutes.",
+        ),
+        (
+            "The shop has it, but its depth is not stated. It opens softly.",
+            "The shop has it. It opens softly.",
+        ),
+        ("Opening hours are not known.", ""),
+        ("It is not loud.", "It is not loud."),
+    ] {
+        assert_eq!(what_is_known(said), known);
     }
 }

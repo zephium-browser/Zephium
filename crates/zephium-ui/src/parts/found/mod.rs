@@ -48,6 +48,7 @@ pub use things::{Mark, PageCard, Way, Whose};
 pub use versus::{Party, Versus, VersusRow};
 pub use wall::{WallButton, WallName, WallTold};
 pub use watch::ClipCard;
+pub(in crate::parts) use watch::Film as Filmed;
 
 use std::sync::Arc;
 

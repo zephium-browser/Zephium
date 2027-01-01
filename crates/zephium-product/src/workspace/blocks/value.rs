@@ -312,6 +312,60 @@ pub fn figure(text: &str) -> Option<Number> {
     Some(Number { is, unit })
 }
 
+/// How long something takes, in seconds: "2 h 31 min", "45 min", "3 days".
+pub fn lasts(text: &str) -> Option<i128> {
+    const UNITS: [(&[&str], i128); 4] = [
+        (&["d", "day", "days", "dni", "dzień", "tag", "tage"], 86_400),
+        (&["h", "hr", "hrs", "hour", "hours", "godz", "std"], 3600),
+        (&["min", "mins", "minute", "minutes", "minut"], 60),
+        (&["s", "sec", "second", "seconds", "sek"], 1),
+    ];
+    let mut all = pieces(text).into_iter().peekable();
+    let (mut out, mut any) = (0, false);
+    while let Some(piece) = all.next() {
+        let (Piece::Number(number), Some(Piece::Word(unit))) = (piece, all.next()) else {
+            return None;
+        };
+        let (_, one) = UNITS.iter().find(|(words, _)| words.contains(&&*unit))?;
+        (out, any) = (number.checked_mul(*one)?.checked_add(out)?, true);
+    }
+    any.then_some(out)
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Piece {
+    Number(i128),
+    Word(String),
+}
+
+fn pieces(text: &str) -> Vec<Piece> {
+    let mut out = vec![];
+    let mut rest = text.trim_start_matches(|c: char| !c.is_alphanumeric());
+    while let Some(first) = rest.chars().next() {
+        let of = |c: char| c.is_alphanumeric() && c.is_ascii_digit() == first.is_ascii_digit();
+        let end = rest.find(|c| !of(c)).unwrap_or(rest.len());
+        let (piece, left) = rest.split_at(end);
+        out.push(match piece.parse() {
+            Ok(number) => Piece::Number(number),
+            Err(_) => Piece::Word(piece.to_lowercase()),
+        });
+        rest = left.trim_start_matches(|c: char| !c.is_alphanumeric());
+    }
+    out
+}
+
+/// Which of two comes first where they stand under each other: amounts and
+/// times by how much they are and before words, words as in a book, and
+/// numbers within them as numbers.
+pub fn in_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let much = |text: &str| lasts(text).map(|s| s * ONE).or(figure(text).map(|n| n.is));
+    let key = |text: &str| {
+        let much = much(text);
+        (much.is_none(), much, pieces(text))
+    };
+    key(a).cmp(&key(b))
+}
+
 /// What a formula would call it: "Battery life" is `battery_life`.
 pub fn key(name: &str) -> String {
     let mut out = String::new();
@@ -416,8 +470,11 @@ pub(super) fn known_part(text: &str) -> Option<String> {
 }
 
 pub(in crate::workspace) fn says_nothing(text: &str) -> bool {
-    const WHOLE: [&str; 13] = [
+    const WHOLE: [&str; 16] = [
         "unknown",
+        "unresolved",
+        "unpublished",
+        "unconfirmed",
         "unclear",
         "unspecified",
         "no data",

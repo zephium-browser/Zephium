@@ -45,6 +45,36 @@ fn day(date: &str, whole: bool) -> Option<String> {
     Some(shown.to_string())
 }
 
+/// Whether most of what stands in a column of a table are amounts. The first
+/// one holds the names.
+pub(super) fn is_of_figures(table: &blocks::Table, column: usize) -> bool {
+    mostly(table, column, |cell| match cell {
+        blocks::Value::Said { text, .. } => {
+            blocks::figure(text).is_some() || blocks::lasts(text).is_some()
+        }
+        blocks::Value::Sum { .. } => true,
+    })
+}
+
+/// Whether it is money or time, of which one wants to give little.
+pub(super) fn is_spent(table: &blocks::Table, column: usize) -> bool {
+    mostly(table, column, |cell| match cell {
+        blocks::Value::Said { text, .. } => {
+            blocks::priced(text).is_some() || blocks::lasts(text).is_some()
+        }
+        blocks::Value::Sum { .. } => false,
+    })
+}
+
+fn mostly(table: &blocks::Table, column: usize, is: impl Fn(&blocks::Value) -> bool) -> bool {
+    let Some(at) = column.checked_sub(1) else {
+        return false;
+    };
+    let cells = table.rows.iter().filter_map(|row| row.cells.get(at));
+    let (yes, no): (Vec<_>, Vec<_>) = cells.filter(|cell| !cell.is_empty()).partition(|c| is(c));
+    yes.len() > no.len()
+}
+
 fn starts_with_a_figure(text: &str) -> bool {
     let after = text.trim_start_matches(|c: char| !c.is_alphanumeric());
     let figure = after.split_whitespace().next().unwrap_or_default();
@@ -110,6 +140,10 @@ enum Drawn {
     Letter(Letter),
     Steps(Steps),
     One(One),
+    Films(Films),
+    Pictures(Pictures),
+    Curve(Curve),
+    Table(Table),
     Dial(Dial, bool),
 }
 
@@ -130,6 +164,10 @@ impl Drawn {
             Self::Letter(it) => (it.wide, it.height(cx)),
             Self::Steps(it) => (it.wide, it.height(cx)),
             Self::One(it) => (it.wide, it.height(cx)),
+            Self::Films(it) => (it.wide(), it.height(cx)),
+            Self::Pictures(it) => (Pictures::WIDE, it.height()),
+            Self::Curve(it) => (Curve::WIDE, it.height()),
+            Self::Table(it) => (it.wide, it.height()),
             Self::Dial(_, choice) => (DIAL, if *choice { 60. } else { 76. }),
         }
     }
@@ -150,6 +188,10 @@ impl Drawn {
             Self::Letter(it) => it.into_any_element(),
             Self::Steps(it) => it.into_any_element(),
             Self::One(it) => it.into_any_element(),
+            Self::Films(it) => it.into_any_element(),
+            Self::Pictures(it) => it.into_any_element(),
+            Self::Curve(it) => it.into_any_element(),
+            Self::Table(it) => it.into_any_element(),
             Self::Dial(it, _) => div().w(s.at(DIAL)).child(it).into_any_element(),
         }
     }
@@ -166,6 +208,9 @@ pub(super) fn to_come(planned: &Planned, s: Scale) -> ToCome {
         "days" => (Form::Columns(4), days),
         "journey" | "weather" => (Form::Lines(2), PLAIN),
         "map" => (Form::Ground, super::ground::SIZE.0),
+        "films" | "pictures" => (Form::First(2), Pictures::WIDE),
+        "table" => (Form::Lines(7), PLAIN),
+        "curve" => (Form::Ground, Curve::WIDE),
         "works" => (Form::Drawing, DRAWING),
         "compare" => (Form::Lines(5), Duel::WIDE),
         "steps" | "find_out" => (Form::Lines(4), LETTER),
@@ -259,7 +304,12 @@ impl MadeView {
                 true => self.pictures_of(&stop.item(place), false),
                 false => (vec![], false),
             });
-        items.chain(stops).chain(placed)
+        let clips = self.board().shown(made).unwrap_or_default();
+        let clips = clips.iter().map(|clip| {
+            let all = clip.pictures.iter().cloned().map(From::Picture);
+            (all.collect(), false)
+        });
+        items.chain(stops).chain(placed).chain(clips)
     }
 
     /// Only what shows this very thing: a page about it alone, whichever of
@@ -512,6 +562,112 @@ impl MadeView {
                 })
             }
             What::Map(_) => Drawn::Places(self.map(made, name, stills, does, s)),
+            What::Curve(curve) => {
+                let course = board.course(made).unwrap_or_default();
+                let all = course.lines.iter().flatten().map(|(amount, _)| *amount);
+                let most = all.clone().fold(0., f64::max);
+                let least = all.fold(0., f64::min);
+                let high = |amount: f64| ((amount - least) / (most - least).max(1e-9)) as f32;
+                let at_most = course
+                    .lines
+                    .iter()
+                    .flatten()
+                    .find(|(amount, _)| *amount == most);
+                let ends: Vec<_> = course.lines.iter().filter_map(|line| line.last()).collect();
+                let lines = curve
+                    .lines
+                    .iter()
+                    .zip(&course.lines)
+                    .map(|(line, points)| Course {
+                        name: told(&line.name),
+                        points: { points.iter() }
+                            .map(|(amount, said)| (high(*amount), told(said)))
+                            .collect(),
+                    });
+                Drawn::Curve(Curve {
+                    name,
+                    lines: lines.collect(),
+                    steps: course.names.iter().map(|name| told(name)).collect(),
+                    meets: course.meets,
+                    // It stands at the end of a line already, if it is there.
+                    most: { at_most.filter(|most| !ends.contains(most)) }
+                        .map_or("".into(), |(_, said)| told(said)),
+                    scale: s,
+                })
+            }
+            What::Table(table) => {
+                let value = |cell: &blocks::Value| board.value(cell, Some(made), None);
+                let order = self.sorted.get(&made.id).copied();
+                let says = &self.head.says;
+                let rows = self.ordered(table, order);
+                let all = self.open.contains_key(&made.id) || rows.len() <= Table::FIRST + 2;
+                // The one that is told of over it is never among the rest.
+                let told_of = |at: &usize| says.contains(&table.rows[*at].name);
+                let told_of = rows.iter().position(told_of).map_or(0, |at| at + 1);
+                let first = if all {
+                    rows.len()
+                } else {
+                    Table::FIRST.max(told_of)
+                };
+                let entry = |at: &usize| Entry {
+                    at: *at,
+                    name: told(&table.rows[*at].name),
+                    cells: table.rows[*at]
+                        .cells
+                        .iter()
+                        .map(|cell| val(&value(cell)))
+                        .collect(),
+                    opens: self.address_of(table.rows[*at].page).is_some(),
+                    lit: says.contains(&table.rows[*at].name),
+                };
+                let figures = (0..table.columns.len()).map(|column| is_of_figures(table, column));
+                Drawn::Table(Table {
+                    name,
+                    columns: table.columns.iter().map(|column| told(column)).collect(),
+                    more: rows.len() - first,
+                    rows: rows[..first].iter().map(entry).collect(),
+                    figures: figures.collect(),
+                    by: order,
+                    wide: PLAIN.max(190. * table.columns.len() as f32),
+                    does,
+                    scale: s,
+                })
+            }
+            What::Films(_) => {
+                let clips = board.shown(made).unwrap_or_default().iter();
+                let film = |(n, clip): (usize, &blocks::Clip)| Film {
+                    title: clip.title.clone().into(),
+                    by: clip.by.iter().map(|by| by.clone().into()).collect(),
+                    length: clip.length.clone().into(),
+                    picture: still(n),
+                };
+                Drawn::Films(Films {
+                    name,
+                    all: clips.enumerate().map(film).collect(),
+                    does,
+                    scale: s,
+                })
+            }
+            What::Pictures(_) => {
+                let clips = board.shown(made).unwrap_or_default().iter();
+                let clips = clips.enumerate().filter(|(n, _)| !still(*n).is_none());
+                let shot = |(n, clip): (usize, &blocks::Clip)| Shot {
+                    at: n,
+                    title: clip.title.clone().into(),
+                    site: clip.site.clone().into(),
+                    picture: still(n),
+                    shape: match clip.shape {
+                        0 => 4. / 3.,
+                        shape => shape as f32 / 100.,
+                    },
+                };
+                Drawn::Pictures(Pictures {
+                    name,
+                    all: clips.map(shot).collect(),
+                    does,
+                    scale: s,
+                })
+            }
             What::Chart(chart) => {
                 let (rows, line) = board.amounts(made);
                 let rows = rows.iter().zip(&chart.rows);

@@ -171,11 +171,23 @@ impl Made {
     pub(super) fn worth(&mut self, seen: &Evidence) -> std::result::Result<(), String> {
         // The same thing in another colour is no other choice.
         if let What::Choose(Choose { items, .. }) | What::Compare(Compare { items, .. }) =
-            &self.what
+            &mut self.what
         {
             let kinds = items.iter().map(|i| plain_name(&i.name));
             let kinds: std::collections::HashSet<_> = kinds.collect();
-            if kinds.len() < items.len() {
+            if kinds.len() < items.len() && kinds.len() > 1 {
+                let mut had = std::collections::HashSet::new();
+                items.retain(|item| {
+                    let is_new = had.insert(plain_name(&item.name));
+                    if !is_new {
+                        seen.note(format!(
+                            "{}: left out, for it stands there already",
+                            item.name
+                        ));
+                    }
+                    is_new
+                });
+            } else if kinds.len() < items.len() {
                 return Err("Two of them are the same thing. Give them others they could take instead, that differ in what matters to them; if only one is right, put it up alone as a thing.".into());
             }
         }

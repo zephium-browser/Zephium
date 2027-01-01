@@ -143,6 +143,26 @@ pub fn tools() -> Vec<ToolSpec> {
         json!({"rows":list(&bar),"line":value,"line_says":string,"better":better}),
         "rows",
     );
+    let course = object(
+        json!({"name":{"type":"string","description":"What goes there, one to three words"},"start":{"type":["string","number"],"description":"Where it begins: a figure or a sum over names"},"each":{"type":"string","description":"The sum for every next step, with was for the step before and at for the number of the step: \"= was + fee.price\", \"= was * 1.05 + save\", \"= was - pays\""},"points":{"type":"array","items":{"type":["string","number"]},"description":"Only where a page gives the figures of every step, and then without start and each"},"page":integer}),
+        "name",
+    );
+    add(
+        "curve",
+        "How an amount goes from step to step, one to three lines: what two ways cost month by month and from when the other one is cheaper, a loan that melts, savings that grow, weeks of training, a figure over the years. They read every step off it, and where two lines meet is marked. With a control in its sums it bends as they move that.",
+        json!({"lines":list(&course),"upto":{"type":"integer","minimum":2,"maximum":60},"step":{"type":"string","description":"What one step is: \"Month\", \"Year\", \"Week\""},"names":{"type":"array","items":string,"description":"What each step is called, where points has them: \"2020\""}}),
+        "lines step",
+    );
+    let row = object(
+        json!({"name":string,"cells":{"type":"array","items":{"type":["string","number"]},"description":"One for each column, a figure or up to four words, in their order"},"page":integer}),
+        "name cells",
+    );
+    add(
+        "table",
+        "Six to forty of a kind with the same few things said of each, to find theirs in or to put in another order: trains of a day, foods, countries, results, sizes. They sort it by any column. Never for two to five things, which are compared, nor for what would fit in a sentence.",
+        json!({"columns":{"type":"array","items":string,"description":"Two to five, one or two words each, the first for the names"},"rows":list(&row)}),
+        "columns rows",
+    );
     add(
         "control",
         "Something only they know or may want otherwise, that others hang on: people, nights, memory, km a year. Every sum with its id in it follows when they move it. Put it up before what uses it. choices instead of min and max for two to five ways, counted from 0.",
@@ -236,6 +256,19 @@ pub fn tools() -> Vec<ToolSpec> {
         json!({"steps":list(&step)}),
         "steps",
     );
+    let about = json!({"about":{"type":"string","description":"What they should see, in the three to seven plain words one searches for, in the language that has the best of it. Not the name of one film or one page"}});
+    add(
+        "films",
+        "Where a few minutes of watching say more than words: something done by hand, a movement, a place or a machine in use, a talk. Two to four films come by themselves, the best large, and play from there. Beside the steps and not in their place.",
+        about.clone(),
+        "about",
+    );
+    add(
+        "pictures",
+        "Where one has to see several of something to know or to choose: how an illness looks on a leaf, a haircut, a style, a colour on a wall. Six to eight come by themselves. Not for things that stand there already with a picture of their own.",
+        about,
+        "about",
+    );
     add(
         "letter",
         "A text they asked you to write: a letter, a mail, a message, a speech, a script. Whole and ready to use. What only they know stands as [what belongs there]. Never to explain or report something.",
@@ -310,6 +343,44 @@ fn line(text: &mut String) {
 }
 
 impl Made {
+    /// "Gràcia, Barcelona — Lesseps near the park" is no name on a map: it is
+    /// Gràcia, or where two of them are there, Lesseps.
+    fn call_places_by_their_names(&mut self) {
+        let parts = |item: &Item| -> Option<(String, String)> {
+            let is_place = item.kind == Some(Kind::Place);
+            let at = [" — ", " – "]
+                .iter()
+                .find_map(|dash| item.name.split_once(dash));
+            let (name, more) = at.filter(|_| is_place)?;
+            let more = more.split(" near ").next().unwrap_or(more);
+            Some((name.trim().to_owned(), more.trim().to_owned()))
+        };
+        let names: Vec<_> = self
+            .items()
+            .iter()
+            .map(|i| parts(i).map_or(i.name.clone(), |p| p.0))
+            .collect();
+        let mut changed = vec![];
+        for item in self.items_mut() {
+            let Some((name, more)) = parts(item) else {
+                continue;
+            };
+            let is_one = names.iter().filter(|other| **other == name).count() == 1;
+            let town = name.rsplit_once(',').map(|(_, town)| town.trim());
+            let name = match (is_one || more.is_empty(), town) {
+                (true, _) => name,
+                (false, Some(town)) if !more.contains(',') => format!("{more}, {town}"),
+                (false, _) => more,
+            };
+            changed.push((std::mem::replace(&mut item.name, name.clone()), name));
+        }
+        if let What::Compare(compare) = &mut self.what
+            && let Some((_, name)) = changed.iter().find(|(had, _)| *had == compare.take)
+        {
+            compare.take = name.clone();
+        }
+    }
+
     /// Whether there is enough of it, and not more than one can look at.
     fn shape(&mut self) -> std::result::Result<(), String> {
         line(&mut self.title);
@@ -332,6 +403,7 @@ impl Made {
             within("others", item.others.len(), 0, 5)?;
             item.now = 0;
         }
+        self.call_places_by_their_names();
         match &mut self.what {
             What::Thing(_) => {}
             What::Set(set) | What::Costs(set) => {
@@ -372,6 +444,40 @@ impl Made {
                 }
                 let value = control.value;
                 control.set(value);
+            }
+            What::Curve(curve) => {
+                within("lines", curve.lines.len(), 1, 3)?;
+                line(&mut curve.step);
+                curve.names.iter_mut().for_each(line);
+                for one in &mut curve.lines {
+                    line(&mut one.name);
+                    if one.points.is_empty() {
+                        within("upto", usize::from(curve.upto), 2, 60)?;
+                        let Value::Sum { sum, .. } = &one.each else {
+                            return Err("each is a sum such as \"= was + fee.price\"".into());
+                        };
+                        zephium_search::formula::parse_named(sum)?;
+                    } else {
+                        within("points", one.points.len(), 2, 61)?;
+                    }
+                }
+            }
+            What::Table(table) => {
+                within("columns", table.columns.len(), 2, 6)?;
+                within("rows", table.rows.len(), 3, 48)?;
+                table.columns.iter_mut().for_each(line);
+                let cells = table.columns.len() - 1;
+                for row in &mut table.rows {
+                    line(&mut row.name);
+                    row.cells.resize(cells, Value::said(""));
+                }
+            }
+            What::Films(show) | What::Pictures(show) => {
+                line(&mut show.about);
+                let want = show.clone().want(&What::Films(Show::default()));
+                if !want.valid() {
+                    return Err("about is three to seven words one searches for".into());
+                }
             }
             What::Weather(ask) => {
                 let want = Want::Weather {

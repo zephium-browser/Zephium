@@ -185,6 +185,34 @@ impl Board<'_> {
                 let names: Vec<_> = places.into_iter().map(|place| place.item.name).collect();
                 add(&mut out, &called("On a map", &names.join(", ")));
             }
+            What::Curve(curve) => {
+                let Some(course) = self.course(made) else {
+                    return out;
+                };
+                for (line, points) in curve.lines.iter().zip(&course.lines) {
+                    let ends = [points.first(), points.last()];
+                    let ends = ends.map(|end| end.map_or("", |(_, said)| said));
+                    add(&mut out, &called(&line.name, &ends.join(" to ")));
+                }
+                let meets = course.meets.and_then(|at| course.names.get(at));
+                add(
+                    &mut out,
+                    &meets.map_or(String::new(), |at| called("They meet at", at)),
+                );
+            }
+            What::Table(table) => {
+                add(&mut out, &table.columns.join(", "));
+                for row in &table.rows {
+                    let cells = row.cells.iter().map(|cell| self.said(cell, made, None));
+                    let cells: Vec<_> = cells.collect();
+                    add(&mut out, &called(&row.name, &cells.join(", ")));
+                }
+            }
+            What::Films(_) | What::Pictures(_) => {
+                let all = self.shown(made).unwrap_or_default();
+                let titles: Vec<_> = all.iter().map(|clip| clip.title.as_str()).collect();
+                add(&mut out, &called("To look at", &titles.join("; ")));
+            }
             What::Weather(ask) => {
                 let when = format!("the weather of {}, {} to {}", ask.place, ask.from, ask.to);
                 add(&mut out, &joined(&[when, ask.says.clone()], ". "));

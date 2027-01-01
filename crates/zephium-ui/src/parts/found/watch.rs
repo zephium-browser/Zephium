@@ -76,7 +76,7 @@ impl ClipCard {
 }
 
 /// The still of something to watch, in a film's own shape.
-pub(super) struct Film {
+pub(in crate::parts) struct Film {
     pub picture: Still,
     pub length: SharedString,
     pub icon: Option<Arc<RenderImage>>,

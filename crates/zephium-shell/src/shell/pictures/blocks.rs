@@ -165,12 +165,13 @@ impl Stock {
     pub fn of(name: &str, got: &[(Want, Got)], told: &Value) -> Self {
         let mut wanted: Vec<(bool, String, String)> = vec![];
         for (_, got) in got {
-            let all = match got {
-                Got::Thing(thing) => &thing.pictures[..thing.pictures.len().min(1)],
-                Got::Seen(all) => all,
-                _ => &[],
+            let all: Vec<&String> = match got {
+                Got::Thing(thing) => thing.pictures.iter().take(1).collect(),
+                Got::Seen(all) => all.iter().collect(),
+                Got::Shown(all) => all.iter().flat_map(|clip| &clip.pictures).collect(),
+                _ => vec![],
             };
-            wanted.extend(all.iter().map(|url| (false, url.clone(), url.clone())));
+            wanted.extend(all.into_iter().map(|url| (false, url.clone(), url.clone())));
         }
         for source in list(&told["sources"]) {
             let page = text(&source["url"]);

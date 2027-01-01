@@ -46,6 +46,15 @@ impl Cell {
     }
 }
 
+/// Lines over the same steps, each amount with how it is written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Courses {
+    pub names: Vec<String>,
+    pub lines: Vec<Vec<(f64, String)>>,
+    /// The step from which the first two are the other way round.
+    pub meets: Option<usize>,
+}
+
 /// One value beside others of its kind.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
@@ -169,6 +178,89 @@ impl<'a> Board<'a> {
         let all = of(&|name| *name == item.name);
         let all = all.or_else(|| of(&|name| want::same_model(name, &item.name)));
         all.unwrap_or_default()
+    }
+
+    /// What a curve comes to at each of its steps. Nothing where one of them
+    /// cannot be worked out.
+    pub fn course(&self, made: &Made) -> Option<Courses> {
+        let What::Curve(curve) = &made.what else {
+            return None;
+        };
+        let mut lines = vec![];
+        for line in &curve.lines {
+            let number = |value: &Value| self.number(value, Some(made), None, 0);
+            let mut points: Vec<Number> = vec![];
+            if line.points.is_empty() {
+                points.push(number(&line.start)?);
+                let Value::Sum { sum, unit } = &line.each else {
+                    return None;
+                };
+                for at in 1..=i128::from(curve.upto) {
+                    let was = points.last()?.clone();
+                    let of = |name: &str| match name {
+                        "was" => Some(was.clone()),
+                        "at" => Some(Number {
+                            is: at * ONE,
+                            unit: String::new(),
+                        }),
+                        _ => self.name(name, Some(made), None, 1),
+                    };
+                    let mut next = value::work_out(sum, &of).ok()?;
+                    next.unit = match unit.is_empty() {
+                        true if next.unit.is_empty() => was.unit,
+                        true => next.unit,
+                        false => unit.clone(),
+                    };
+                    points.push(next);
+                }
+            } else {
+                points = line.points.iter().map(number).collect::<Option<_>>()?;
+            }
+            lines.push(points);
+        }
+        let all: Vec<Option<Number>> = lines.iter().flatten().cloned().map(Some).collect();
+        let all: Vec<_> = self.in_one(all).into_iter().collect::<Option<_>>()?;
+        let mut all = all.into_iter();
+        let lines: Vec<Vec<Number>> = { lines.iter() }
+            .map(|line| all.by_ref().take(line.len()).collect())
+            .collect();
+        let steps = lines.iter().map(Vec::len).min()?;
+        // Where the first two change places is what they came for.
+        let under = |at: usize| Some(lines.first()?[at].is.cmp(&lines.get(1)?[at].is));
+        let begins = (0..steps).find(|at| under(*at).is_some_and(std::cmp::Ordering::is_ne));
+        let meets = begins.and_then(|from| {
+            (from + 1..steps).find(|at| under(*at).is_some_and(|now| Some(now) != under(from)))
+        });
+        let called = |at: usize| match curve.names.get(at) {
+            Some(name) => name.clone(),
+            None => format!("{} {at}", curve.step).trim().to_owned(),
+        };
+        Some(Courses {
+            names: (0..steps).map(called).collect(),
+            lines: { lines.iter() }
+                .map(|line| {
+                    let of = |n: &Number| (n.is as f64 / ONE as f64, n.written(self.language));
+                    line.iter().take(steps).map(of).collect()
+                })
+                .collect(),
+            meets,
+        })
+    }
+
+    /// The films or pictures that were found for it. Nothing where they may
+    /// still come.
+    pub fn shown(&self, made: &Made) -> Option<&'a [Clip]> {
+        let (What::Films(show) | What::Pictures(show)) = &made.what else {
+            return None;
+        };
+        let want = show.want(&made.what);
+        let got = self.got.iter().find(|(had, _)| *had == want);
+        match got.map(|(_, got)| got) {
+            Some(Got::Shown(all)) => Some(all),
+            Some(_) => Some(&[]),
+            None if self.works => None,
+            None => Some(&[]),
+        }
     }
 
     /// Whether how it looks may still come: from those who know of it, or
@@ -744,10 +836,11 @@ impl<'a> Board<'a> {
                     Some(Better::Less) => *number == Some(least),
                     None => !measure.best.is_empty() && item.called() == key(&measure.best),
                 };
+                let is_said = value.text().is_some();
                 Held {
                     value,
                     part: number.filter(|_| drawn).map(|n| n as f32 / most as f32),
-                    best: best && (most > least || measure.better.is_none()),
+                    best: best && is_said && (most > least || measure.better.is_none()),
                 }
             });
             Row {

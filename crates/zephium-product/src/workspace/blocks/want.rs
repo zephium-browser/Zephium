@@ -27,6 +27,24 @@ pub enum Want {
     },
     /// What one of another money is worth in the one they pay with.
     Money { of: String },
+    /// Films or pictures of something, in the words one would search for it.
+    Shown { about: String, films: bool },
+}
+
+/// A film or a picture, and the page it is on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clip {
+    pub url: String,
+    pub title: String,
+    pub site: String,
+    /// Who made it, and when.
+    pub by: Vec<String>,
+    pub length: String,
+    /// Where it can be seen: itself, and a small one where that fails.
+    pub pictures: Vec<String>,
+    /// How wide it is for how high, in hundredths. Nobody may say.
+    pub shape: u32,
 }
 
 /// What came of it. What is still asked for is not there at all.
@@ -42,6 +60,7 @@ pub enum Got {
         one: f64,
         unit: String,
     },
+    Shown(Vec<Clip>),
     /// Nobody knows of it, or nobody answered in time.
     Nothing,
 }
@@ -66,6 +85,7 @@ impl Want {
                 named(place) && days.is_some_and(|days| days <= DAYS)
             }
             Self::Money { of } => of.len() <= 8 && money::currency(of),
+            Self::Shown { about, .. } => named(about),
         }
     }
 
@@ -82,6 +102,7 @@ impl Want {
             Self::Picture { name } => name.clone(),
             Self::Weather { place, .. } => place.clone(),
             Self::Money { of } => of.clone(),
+            Self::Shown { about, .. } => about.clone(),
         }
     }
 }
@@ -94,6 +115,15 @@ fn days_between(from: &str, to: &str) -> Option<usize> {
     let (from, to) = (date(from)?, date(to)?);
     let days = from.until(to).ok()?.get_days();
     usize::try_from(days).ok()
+}
+
+impl Show {
+    pub(super) fn want(&self, what: &What) -> Want {
+        Want::Shown {
+            about: self.about.clone(),
+            films: matches!(what, What::Films(_)),
+        }
+    }
 }
 
 impl Then {
@@ -123,6 +153,7 @@ impl Made {
             }
         };
         match &self.what {
+            What::Films(show) | What::Pictures(show) => add(show.want(&self.what)),
             What::Weather(ask) => add(Want::Weather {
                 place: ask.place.clone(),
                 from: ask.from.clone(),
