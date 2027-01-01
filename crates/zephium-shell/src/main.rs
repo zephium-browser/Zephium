@@ -144,22 +144,25 @@ fn main() -> Result<()> {
     let measuring = cfg!(feature = "measure") && flags().any(|a| a == "--measure");
     let unseen = windows::unseen();
     let background = measuring && flags().any(|a| a == "--measure-background");
-    let temporary = checking
-        || measuring
-        || flags().any(|arg| {
-            arg == "--temporary" || unseen || (cfg!(debug_assertions) && arg == "--agent-replay")
-        });
+    let temporary = !lasting(checking)?
+        && (checking
+            || measuring
+            || flags().any(|arg| {
+                arg == "--temporary"
+                    || unseen
+                    || (cfg!(debug_assertions) && arg == "--agent-replay")
+            }));
     let instance = runtime.block_on(Instance::start(
         temporary,
         env!("CARGO_PKG_VERSION"),
         #[cfg(windows)]
         &|| Box::pin(closing_notice::show()),
     ));
-    if !temporary && instance.is_err() {
-        host::platform::startup_error(
-            "Zephium couldn’t confirm that your window opened. If another window is closing, wait for it to finish, then try again.",
-            false,
-        );
+    if let (true, Err(error)) = (seen && !temporary, &instance) {
+        let said = error
+            .downcast_ref::<zephium_host::launch::Refused>()
+            .map_or("Zephium couldn’t confirm that your window opened. If another window is closing, wait for it to finish, then try again.", |refused| refused.0);
+        host::platform::startup_error(said, false);
     }
     let Some(Instance {
         profile: mut dir,
@@ -406,7 +409,7 @@ fn main() -> Result<()> {
                 });
             }
             let Ok(Ok(start)) = startup.await else {
-                if !temporary {
+                if seen && !temporary {
                     host::platform::startup_error("Zephium couldn’t open your profile. Close any other copy of Zephium and try again.", false);
                 }
                 eprintln!("Could not open the Zephium profile");
@@ -1014,6 +1017,24 @@ fn install_actions(cx: &mut gpui::App, send: async_channel::Sender<Request>, tem
             gpui::KeyBinding::new("ctrl-alt-l", ShowLogs, None),
         ]);
     }
+}
+
+/// The one check whose profile stays, in a home the script made for it.
+fn lasting(checking: bool) -> Result<bool> {
+    let asked = cfg!(all(
+        target_os = "macos",
+        debug_assertions,
+        feature = "check-app"
+    )) && checking
+        && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("lasts");
+    if asked {
+        let home = std::env::home_dir().unwrap_or_default().canonicalize()?;
+        anyhow::ensure!(
+            home.starts_with(std::env::temp_dir().canonicalize()?),
+            "never in the person's own home"
+        );
+    }
+    Ok(asked)
 }
 
 fn verifying() -> bool {

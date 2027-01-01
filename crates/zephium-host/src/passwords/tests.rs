@@ -379,3 +379,18 @@ async fn undo_survives_another_account_but_cannot_restore_another_windows_remova
     assert_eq!(owner.latest().value.logins[0].name, "bob");
     assert!(owner.drain().await);
 }
+
+#[tokio::test]
+async fn a_copy_that_keeps_none_says_so_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ProfileId::generate();
+    let owner = new(dir.path(), id, Arc::new(sealed::NoKeys));
+    assert_eq!(owner.latest().value.lock, Lock::Off);
+    let login = typed(SHOP, "ana@shop.example", "long-and-secret");
+    for ask in [PasswordAsk::Open, PasswordAsk::Keep(login)] {
+        assert_eq!(done(&owner, ask).await, Err(crate::launch::NO_SECRETS));
+    }
+    assert_eq!(owner.latest().value.lock, Lock::Off);
+    assert!(owner.drain().await);
+    assert!(!sealed::path(dir.path(), id).exists());
+}

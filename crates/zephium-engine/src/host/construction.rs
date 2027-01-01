@@ -2734,6 +2734,17 @@ impl EngineHost {
                 }
             }
         };
+        // Held until the view has it, see `durable_data_store`.
+        #[cfg(target_os = "macos")]
+        let _store = match partition {
+            Partition::Default(profile) | Partition::Persistent(profile) => {
+                Some(crate::platform::imp::durable_data_store(
+                    &objc2_foundation::NSUUID::from_bytes(profile.bytes()),
+                    objc2_foundation::MainThreadMarker::new()?,
+                ))
+            }
+            Partition::Ephemeral(_) => None,
+        };
         #[cfg(not(all(unix, not(target_os = "macos"))))]
         let built = builder.build_as_child(&self.parent);
         #[cfg(windows)]

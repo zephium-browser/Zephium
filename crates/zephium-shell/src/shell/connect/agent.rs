@@ -512,7 +512,7 @@ impl Shell {
             let serial = agent.serial;
             let sign_in = matches!(result, Outcome::Refused(Refusal::SignIn))
                 && agent.stop_after_start.is_none()
-                && self.store.link.persistent();
+                && self.store.link.keeps_secrets();
             let ok = matches!(result, Outcome::Done(_));
             if let Some((_, RunAsk::Reply(_, reply))) = pending.as_ref().filter(|_| !ok) {
                 let words = &reply.words;

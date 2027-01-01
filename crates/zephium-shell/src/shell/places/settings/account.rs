@@ -166,7 +166,7 @@ impl Shell {
                 .about("Optional. Sign in to use Zephium’s models.")
                 .error(state.message);
             if !self.keeps_keys() {
-                first = first.about("You can’t sign in from a temporary window.");
+                first = first.about(self.no_secrets("You can’t sign in from a temporary window."));
             } else if busy && !state.checked {
                 first = SettingRow::new("reading-account", self.tr("Zephium account"))
                     .about(self.tr("Checking…"))
@@ -633,7 +633,15 @@ impl Shell {
         if self.everyday.settings.account.pretends {
             return true;
         }
-        self.store.link.persistent()
+        self.store.link.keeps_secrets()
+    }
+
+    /// Why it doesn't, with the words for a window that keeps nothing at all.
+    pub(super) fn no_secrets(&self, temporary: &'static str) -> &'static str {
+        match self.store.link.persistent() {
+            true => zephium_host::launch::NO_SECRETS,
+            false => temporary,
+        }
     }
 
     pub(super) fn provider_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -942,7 +950,7 @@ impl Shell {
             rows.push(row(
                 PROVIDER,
                 SettingRow::new("temporary-provider", "No model connected")
-                    .about("Not available in temporary windows."),
+                    .about(self.no_secrets("Not available in temporary windows.")),
             ));
         }
         rows

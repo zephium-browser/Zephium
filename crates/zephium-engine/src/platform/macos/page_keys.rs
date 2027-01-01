@@ -1,6 +1,7 @@
 //! The master key WebKit wraps a page's stored encryption keys with. A data
 //! store that keeps nothing gets one of its own, in memory, so WebKit never
-//! reads or makes the login Keychain's entry for it.
+//! reads or makes the login Keychain's entry for it. A program that keeps its
+//! own key gives it to the others.
 
 use block2::DynBlock;
 use objc2::rc::Retained;
@@ -30,12 +31,16 @@ define_class!(
 /// Makes `store` answer for its pages and workers with a fresh key that lives
 /// exactly as long as the store does.
 pub(crate) fn answer(store: &WKWebsiteDataStore) -> Result<(), &'static str> {
-    if !store.respondsToSelector(sel!(set_delegate:)) {
-        return Err("this WebKit cannot be given a key for pages that keep nothing");
-    }
     let mut key = [0u8; 16];
     // SAFETY: the buffer is exactly as long as the length passed.
     unsafe { libc::arc4random_buf(key.as_mut_ptr().cast(), key.len()) };
+    answer_with(store, key)
+}
+
+pub(crate) fn answer_with(store: &WKWebsiteDataStore, key: [u8; 16]) -> Result<(), &'static str> {
+    if !store.respondsToSelector(sel!(set_delegate:)) {
+        return Err("this WebKit cannot be given a key for pages that keep nothing");
+    }
     let keys = PageKeys::alloc().set_ivars(key);
     // SAFETY: NSObject's designated initializer.
     let keys: Retained<PageKeys> = unsafe { msg_send![super(keys), init] };

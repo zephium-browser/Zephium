@@ -170,6 +170,10 @@ impl Shell {
         if self.store.link.private {
             return Vec::new();
         }
+        // A development copy that is lived in looks only when it's asked to.
+        if self.store.link.persistent() && zephium_host::launch::development() {
+            return Vec::new();
+        }
         // Scenes and checks never look into this computer.
         if !std::mem::replace(&mut self.everyday.asked_browsers, true) && !cfg!(test) {
             self.browse_then(

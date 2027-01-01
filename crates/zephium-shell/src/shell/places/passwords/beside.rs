@@ -79,6 +79,10 @@ impl Shell {
                         })),
                     ),
                 ),
+                Lock::Off => Some(Empty::new(
+                    "Saving passwords is off",
+                    zephium_host::launch::NO_SECRETS,
+                )),
                 Lock::Unread => None,
                 _ if !words.is_empty() => Some(Empty::new(
                     "No password like that",

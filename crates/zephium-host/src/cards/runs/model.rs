@@ -9,27 +9,14 @@ impl From<WorkModelError> for StartError {
         Self::Run(Error::Model(error))
     }
 }
-pub(super) fn development(partition: Partition) -> Option<&'static str> {
-    if !cfg!(debug_assertions) {
-        return None;
-    }
-    local_origin(partition, &std::env::var("ZEPHIUM_MODEL_ORIGIN").ok()?)
-}
-
+/// The service on this computer that answers without an account.
 pub(crate) fn local_service() -> Option<&'static str> {
-    if !cfg!(debug_assertions) {
+    if !crate::launch::development() {
         return None;
     }
     local_address(&std::env::var("ZEPHIUM_MODEL_ORIGIN").ok()?)
 }
-
-fn local_origin(partition: Partition, address: &str) -> Option<&'static str> {
-    if !matches!(partition, Partition::Ephemeral(_)) {
-        return None;
-    }
-    local_address(address)
-}
-fn local_address(address: &str) -> Option<&'static str> {
+pub(crate) fn local_address(address: &str) -> Option<&'static str> {
     const LOCAL: &str = "http://127.0.0.1:8787";
     (address.strip_suffix('/').unwrap_or(address) == LOCAL).then_some(LOCAL)
 }
@@ -72,14 +59,14 @@ impl Runs {
             return Ok(model.await?);
         }
         #[cfg(debug_assertions)]
-        if development(self.partition).is_some()
+        if local_service().is_some()
             && let Some(said) = replay::said()
         {
             return Ok(said);
         }
         let mut account = None;
         let (origin, credential): (String, Arc<dyn LeadCredential>) = if let Some(local) =
-            development(self.partition)
+            local_service()
         {
             let session = LeadSecret::new(ResourceId::generate().to_string())?;
             (local.into(), Arc::new(LeadStaticCredential::new(session)))
@@ -221,19 +208,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_temporary_profile_can_use_the_exact_loopback_origin() {
+    fn only_the_exact_loopback_origin_is_the_local_service() {
         let local = "http://127.0.0.1:8787";
-        let temporary = Partition::Ephemeral(1.into());
-        assert_eq!(local_origin(temporary, local), Some(local));
-        assert_eq!(local_origin(temporary, &format!("{local}/")), Some(local));
-        assert_eq!(local_origin(Partition::Persistent(1.into()), local), None);
+        assert_eq!(local_address(local), Some(local));
+        assert_eq!(local_address(&format!("{local}/")), Some(local));
         for address in [
             "http://127.0.0.1:8787@elsewhere.example",
             "http://127.0.0.1:8787/v1",
             "http://127.0.0.1:8788",
             "https://elsewhere.example",
         ] {
-            assert_eq!(local_origin(temporary, address), None);
+            assert_eq!(local_address(address), None);
         }
     }
 }

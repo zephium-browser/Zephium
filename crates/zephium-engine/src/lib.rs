@@ -251,7 +251,7 @@ pub fn perform_extension_command(event: &objc2_app_kit::NSEvent) -> bool {
 }
 #[cfg(target_os = "macos")]
 pub use platform::macos::{
-    passkey_authorization_state as macos_passkey_authorization_state,
+    keep_page_keys, passkey_authorization_state as macos_passkey_authorization_state,
     request_passkey_authorization as request_macos_passkey_authorization,
     MacosPasskeyAuthorizationRequestFailure, MacosPasskeyAuthorizationState,
 };

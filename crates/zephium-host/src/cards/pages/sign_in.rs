@@ -26,6 +26,7 @@ enum Word {
 
 pub(super) struct SignIns {
     ask: crate::owner::Line<PasswordAsk>,
+    off: bool,
     says: async_channel::Sender<(ItemId, Word)>,
     words: async_channel::Receiver<(ItemId, Word)>,
     tell: Option<async_channel::Sender<Event>>,
@@ -45,6 +46,7 @@ impl SignIns {
         let (says, words) = async_channel::bounded(16);
         Self {
             ask: profile.passwords.line(),
+            off: profile.system.keys.off(),
             says,
             words,
             tell: None,
@@ -86,10 +88,11 @@ impl CardPages {
     fn offers_passwords(&self) -> bool {
         use zephium_core::preferences::{Preference, PreferenceValue};
         let settings = self.settings.borrow();
-        !matches!(
-            settings.value.values.get(&Preference::KeepPasswords),
-            Some(PreferenceValue::Switch(false))
-        )
+        !self.sign_ins.off
+            && !matches!(
+                settings.value.values.get(&Preference::KeepPasswords),
+                Some(PreferenceValue::Switch(false))
+            )
     }
 
     pub(super) fn sign_in_sent(&mut self, item: ItemId, sign_in: SignIn) {

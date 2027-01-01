@@ -25,10 +25,42 @@ pub(crate) fn version() -> Option<&'static str> {
     VERSION.get().copied()
 }
 
+/// The app its makers live in while it is built. What is different in it hangs
+/// on the identity it carries, and is asked here.
+pub fn development() -> bool {
+    cfg!(debug_assertions)
+}
+
+/// Whether passwords, keys and a sign-in may lie in the system's store. Every
+/// development build is signed anew, so the Keychain takes each for another
+/// program and would ask for the login password. Windows knows the account.
+pub fn keeps_secrets() -> bool {
+    !(development() && cfg!(target_os = "macos"))
+}
+pub const NO_SECRETS: &str = "This copy keeps no passwords, keys or sign-in to Zephium. \
+    Each new build of it would make macOS ask for your login password.";
+
+/// Why it doesn't open, in words for the person.
+#[derive(Debug)]
+pub struct Refused(pub &'static str);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
+const OTHER_COPY: &str = "Another copy of Zephium is open, and both would write to the same \
+    place. Quit that one, then open this one again.";
+const OLDER_COPY: &str = "A newer copy of Zephium was here last, and this one can’t read what \
+    it wrote. Nothing was changed. Open the newer copy.";
+const NO_COPY: &str = "This copy couldn’t read what the one before it wrote, or couldn’t keep a \
+    copy of it before changing it. Nothing was changed.";
+
 /// The OS registration follows the installed app. Control, credentials and
 /// profile directories stay in the 2.0 namespace, including on rollback.
 pub fn bundle_identifier() -> &'static str {
-    if cfg!(debug_assertions) {
+    if development() {
         Identity::DEV.identifier()
     } else {
         "app.zephium"
@@ -36,7 +68,7 @@ pub fn bundle_identifier() -> &'static str {
 }
 
 pub fn identifier() -> &'static str {
-    if cfg!(debug_assertions) {
+    if development() {
         Identity::DEV.identifier()
     } else {
         Identity::STABLE.identifier()
@@ -152,8 +184,11 @@ impl Instance {
             let (dir, temp) = ProfileDirectory::throwaway()?;
             (dir, Some(temp))
         } else {
-            zephium_credentials::set_identity(identifier())
-                .map_err(|_| anyhow::anyhow!("credential identity"))?;
+            // Without an identity the vault refuses everything.
+            if keeps_secrets() {
+                zephium_credentials::set_identity(identifier())
+                    .map_err(|_| anyhow::anyhow!("credential identity"))?;
+            }
             #[cfg(windows)]
             {
                 crate::default_browser::windows::claim(if cfg!(debug_assertions) {
@@ -217,6 +252,10 @@ impl Instance {
             };
             Some(task)
         };
+        if !profile.temporary && development() {
+            let root = root.clone();
+            tokio::task::spawn_blocking(move || settle_in(&root)).await??;
+        }
         Ok(Some(Self {
             profile,
             temp,
@@ -227,6 +266,47 @@ impl Instance {
             check: check.is_some(),
         }))
     }
+}
+
+/// A development copy goes on with what the one before it left. This one owns
+/// the folder by now, and nothing in it has been opened.
+fn settle_in(root: &Path) -> Result<()> {
+    use zephium_store::BeforeUpgrade;
+    let free = crate::migration::free(root).unwrap_or(0);
+    match zephium_store::copy_before_upgrade(root, free) {
+        Ok(BeforeUpgrade::Nothing | BeforeUpgrade::Copied) => {}
+        Ok(BeforeUpgrade::NoRoom) => eprintln!("No room for a copy of the older database."),
+        Ok(BeforeUpgrade::Newer) => return Err(Refused(OLDER_COPY).into()),
+        Err(error) => {
+            eprintln!("Could not copy the older database: {error}");
+            return Err(Refused(NO_COPY).into());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    ensure!(
+        zephium_engine::keep_page_keys(page_key(&root.join("page-key"))?),
+        "page key"
+    );
+    Ok(())
+}
+
+/// What pages' stored encryption keys are wrapped with. WebKit would keep it
+/// in the Keychain.
+#[cfg(target_os = "macos")]
+fn page_key(path: &Path) -> Result<[u8; 16]> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    match std::fs::read(path).map(<[u8; 16]>::try_from) {
+        Ok(Ok(key)) => return Ok(key),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        // None yet, or a write that never ended: it opens nothing.
+        _ => {}
+    }
+    let mut key = [0; 16];
+    SystemRandom::new()
+        .fill(&mut key)
+        .map_err(|_| anyhow::anyhow!("page key"))?;
+    crate::clipboard::replace(path, &key)?;
+    Ok(key)
 }
 
 const ACCEPTED: u8 = 1;
@@ -258,6 +338,9 @@ async fn admit(
     #[cfg(windows)] notice: Notice<'_>,
 ) -> Result<Option<Listener>> {
     let end = tokio::time::Instant::now() + crate::cards::MAX_SHUTDOWN + WAIT;
+    let here = std::env::current_exe()?.canonicalize()?;
+    // One that is just being quit has this long to go.
+    let other = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
         let attempt = async {
             loop {
@@ -267,6 +350,16 @@ async fn admit(
                 if let Ok(d) = files.discovery()
                     && let Ok(mut stream) = transport::connect(id.clone(), &d).await
                 {
+                    // A new build would only bring the old one forward, and
+                    // look like it.
+                    if development() && d.exe != here {
+                        if tokio::time::Instant::now() > other {
+                            return Err(Refused(OTHER_COPY).into());
+                        }
+                        drop(stream);
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        continue;
+                    }
                     #[cfg(windows)]
                     // SAFETY: the OS confirmed this server PID and image.
                     unsafe {
@@ -632,6 +725,19 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_page_key_stays_and_only_this_account_reads_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page-key");
+        let key = page_key(&path).unwrap();
+        assert_ne!(key, [0; 16]);
+        assert_eq!(page_key(&path).unwrap(), key);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[tokio::test]
