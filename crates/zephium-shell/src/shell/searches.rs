@@ -12,6 +12,7 @@ use zephium_canvas::model::{Point, Rect};
 
 use super::connect::maps;
 use super::rest::Asked;
+use super::rows::Looked;
 use super::search::{self, Row, Search, SearchLayer};
 use super::{camera, Place, SearchAsked, Shell};
 use crate::model::{self as m, CanvasBounds as _, CardId, CardKind, GroupId, Origin};
@@ -56,6 +57,8 @@ const GOES: f32 = 1.6;
 const PAGES: usize = 12;
 /// By then the pictures of a new search are there.
 const SETTLES: Duration = Duration::from_secs(5);
+/// How often one without any is looked at.
+const LOOKS: u8 = 3;
 /// How far the view goes before it is looked at again, in its own size.
 const STEP: f32 = 0.1;
 
@@ -416,7 +419,11 @@ impl Shell {
     /// Keeps the first pictures of what was searched for lately once they are
     /// there: the app may be closed before one goes away from it.
     pub(super) fn keep_soon(&mut self, cx: &mut Context<Self>) {
-        let is_new = |id: CardId| self.card(id).is_some() && !self.rows.kept.contains_key(&id);
+        let is_new = |id: CardId| {
+            let looked = self.rows.kept.get(&id);
+            let wants = looked.is_none_or(|l| matches!(l, Looked::Bare(n) if *n < LOOKS));
+            wants && self.card(id).is_some()
+        };
         let mut cards = self.searches.iter().filter_map(|s| s.layer.read(cx).card());
         if self.store.link.private || self.rows.keeps.is_some() || !cards.any(is_new) {
             return;
@@ -428,6 +435,7 @@ impl Shell {
                 for layer in this.all_searches() {
                     this.keep_first(&layer, cx);
                 }
+                this.keep_soon(cx);
             });
         }));
     }
@@ -441,11 +449,19 @@ impl Shell {
         let Some(subject) = there.subject().filter(|_| !self.store.link.private) else {
             return;
         };
-        if self.rows.kept.get(&card) == Some(&true) {
-            return;
-        }
+        let looks = match self.rows.kept.get(&card) {
+            Some(Looked::Kept) => return,
+            Some(Looked::Bare(n)) => n.saturating_add(1),
+            None => 1,
+        };
         let pictures = search::to_keep(subject, lent.pictures());
-        self.rows.kept.insert(card, pictures.is_some());
+        let bare = pictures.is_none();
+        let looked = if bare {
+            Looked::Bare(looks)
+        } else {
+            Looked::Kept
+        };
+        self.rows.kept.insert(card, looked);
         if let Some(pictures) = pictures {
             let keeps = self.store.link.keep_found(card, pictures);
             cx.spawn(async move |_, _| keeps.await).detach();

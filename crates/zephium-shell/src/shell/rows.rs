@@ -16,6 +16,14 @@ use super::board::{PAGE, READ_WIDE};
 use super::{canvas_id, sessions, Shell};
 use crate::model::{self as m, Bounds, CanvasBounds as _, CardId, CardKind, GroupId, PlacedBy};
 
+/// Whether a search had pictures to keep when it was looked at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Looked {
+    Kept,
+    /// Not yet, so many times.
+    Bare(u8),
+}
+
 /// The rows of the canvas that is open.
 #[derive(Default)]
 pub(super) struct Rows {
@@ -32,9 +40,9 @@ pub(super) struct Rows {
     /// What was seen of the pages of older searches is on its way, or was
     /// looked for.
     pub seen: HashMap<CardId, Task<()>>,
-    /// Whether the first pictures of these searches are kept, or there were
-    /// none yet. Soon the others that are here are looked at too.
-    pub kept: HashMap<CardId, bool>,
+    /// Of these searches the first pictures are kept, or there were none yet.
+    /// Soon the others that are here are looked at too.
+    pub kept: HashMap<CardId, Looked>,
     pub keeps: Option<Task<()>>,
     /// How large the canvas was seen last, and from where one began to go
     /// away from it.
