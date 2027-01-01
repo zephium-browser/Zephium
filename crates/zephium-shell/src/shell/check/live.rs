@@ -202,6 +202,8 @@ impl<H: Capture> Check<'_, H> {
                 let mut private = self.within(&private, &mut cx).await?;
                 private.own_page().await?;
             }
+            #[cfg(target_os = "macos")]
+            "asks" => self.asks_about_cookies().await?,
             "left" => {
                 self.finds(other.unwrap_or(one)).await?;
                 let (titles, _) = self.shows("live-01-d-found", 0).await?;
@@ -226,6 +228,97 @@ impl<H: Capture> Check<'_, H> {
                 record("nothing was asked again", asks == 0);
             }
         }
+        Ok(())
+    }
+
+    /// Pages of ours that ask about cookies: what is pressed there, what is
+    /// left to the person, and both switches.
+    #[cfg(target_os = "macos")]
+    async fn asks_about_cookies(&mut self) -> Result<()> {
+        use zephium_core::permissions::PageOrigin;
+        use zephium_host::{contract::Ask, sites::SiteAsk};
+        // What was pressed, whether anything hidden stays so, and whether the
+        // page moves.
+        const SAID: &str = r##"(() => {
+            const asks = document.querySelector("#onetrust-consent-sdk, .fixture-consent-7");
+            scrollTo(0, 400);
+            return `${location.pathname} ${document.title}|${!!asks?.checkVisibility()}|${scrollY > 0}`;
+        })()"##;
+        let words = |script: String| async move {
+            super::windows::words_on("127.0.0.1", &script)
+                .await
+                .unwrap_or_default()
+        };
+        self.host()?.borrow_mut().hold_active();
+        let port = std::env::var("ZEPHIUM_CHECK_PORT")?;
+        let root = format!("http://127.0.0.1:{port}");
+        self.enter(&format!("{root}/asks/none")).await?;
+        self.pause(4000).await;
+        let mut said = std::collections::BTreeMap::new();
+        for kind in [
+            "plain", "late", "pay", "settings", "form", "other", "app", "held",
+        ] {
+            words(format!("location.href = '/asks/{kind}'; ''")).await;
+            self.pause(3500).await;
+            let now = words(SAID.to_owned()).await;
+            println!("SEEN asks {now}");
+            said.insert(kind, now);
+        }
+        let is = |kind: &str, end: &str| said[kind] == format!("/asks/{kind} {end}");
+        let refused = ["plain", "late"];
+        let left = ["pay", "settings", "form", "other"];
+        record(
+            "only a plain question is refused",
+            refused.iter().all(|k| said[k].contains(" Reject all|"))
+                && left.iter().all(|k| said[k].contains(" nothing|"))
+                && is("app", "nothing|false|false"),
+        );
+        record("a held page moves again", is("held", "nothing|false|true"));
+        let origin = PageOrigin::from_url(&url::Url::parse(&root)?)?;
+        let asked = |s: &Shell| {
+            let view = s.everyday.view.as_ref();
+            view.is_some_and(|v| v.sites.value.origin.is_some())
+        };
+        let inspect = Ask::Site(SiteAsk::Inspect(origin.clone()));
+        self.update(|s, _, _| s.enqueue(inspect))?;
+        ensure!(
+            self.until(5, |s, _| asked(s)).await,
+            "the site is not known"
+        );
+        for (name, refuse, here) in [
+            ("one site may ask", false, true),
+            ("one site may not", true, true),
+            ("every site may ask", false, false),
+            ("and no site again", true, false),
+        ] {
+            let origin = origin.clone();
+            self.update(|s, _, cx| {
+                if here {
+                    // The page comes again by itself.
+                    s.say_no_on_site(origin, refuse, cx);
+                } else {
+                    s.enqueue(Ask::Site(SiteAsk::Cookies(refuse)));
+                }
+            })?;
+            let start = Instant::now();
+            let wanted = format!("nothing|{}|{refuse}", !refuse);
+            let (mut now, mut settled) = (String::new(), false);
+            while !settled && start.elapsed() < Duration::from_secs(8) {
+                self.pause(250).await;
+                if !here && start.elapsed() > Duration::from_secs(2) {
+                    words("location.reload(); ''".into()).await;
+                    self.pause(1500).await;
+                }
+                now = words(SAID.to_owned()).await;
+                settled = now.ends_with(&wanted);
+            }
+            println!("SEEN {name} {} {now}", start.elapsed().as_millis());
+            record(name, settled);
+        }
+        self.picture("live-03-a-page", None).await?;
+        self.update(|s, _, cx| s.show_settings(places::SettingsGroup::Privacy, cx))?;
+        self.pause(700).await;
+        self.picture("live-03-b-privacy", None).await?;
         Ok(())
     }
 

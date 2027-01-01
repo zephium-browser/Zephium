@@ -1,0 +1,15 @@
+ublock-cookies
+  Last modified: Mon, 28 Dec 2026 19:06:15 +0000
+  307 taken over
+  1193 left out: the list says they take more than needed
+  858 left out: they say yes, or it cannot be told
+  27 left out: they stop requests
+  7 left out: our own rules answer there
+easylist-cookies
+  Last modified: Fri, 01 Jan 2027 07:39:53 +0000
+  24946 taken over
+  0 left out: the list says they take more than needed
+  1258 left out: they say yes, or it cannot be told
+  2114 left out: they stop requests
+  1 left out: our own rules answer there
+19 taken over but not known here

@@ -69,6 +69,12 @@ pub enum SiteAsk {
         origin: PageOrigin,
         enabled: bool,
     },
+    /// Whether questions about cookies are refused.
+    Cookies(bool),
+    CookiesOn {
+        origin: PageOrigin,
+        refuse: bool,
+    },
 }
 /// Only the package facts the person can act on. Worker revisions and
 /// download progress must not wake every window.
@@ -84,6 +90,9 @@ pub struct Lists {
 pub struct SiteState {
     /// Saved target. Policy installation is asynchronous.
     pub enabled: bool,
+    /// Questions about cookies are left to the person, everywhere or here.
+    pub cookies_ask: bool,
+    pub cookies_ask_here: bool,
     pub exceptions: Arc<[BlockerSite]>,
     pub hidden: Vec<PersonalHide>,
     pub grants: Arc<[SitePermission]>,
@@ -158,6 +167,7 @@ impl SiteState {
     pub(crate) fn private(&self) -> Self {
         Self {
             enabled: self.enabled,
+            cookies_ask: self.cookies_ask,
             exceptions: self.exceptions.clone(),
             ..Default::default()
         }
@@ -183,6 +193,7 @@ pub(crate) fn new(
 ) -> Sites {
     let initial = SiteState {
         enabled: policy.borrow().config.enabled,
+        cookies_ask: !sites.borrow().refuses_cookies(),
         exceptions: sites.borrow().paused_sites().cloned().collect(),
         ..Default::default()
     };
@@ -337,6 +348,7 @@ impl Service {
             }
             SiteAsk::List
             | SiteAsk::Revoke(_)
+            | SiteAsk::Cookies(_)
             | SiteAsk::Blocking(_)
             | SiteAsk::Resume(_)
             | SiteAsk::Pause(_) => {
@@ -367,6 +379,9 @@ impl Service {
                             self.policy.send_replace(next);
                         }
                     }
+                    SiteAsk::Cookies(refuse) => {
+                        self.save_site(id, SitePreferenceChange::RefuseCookies { refuse })?;
+                    }
                     SiteAsk::Resume(site) => {
                         if !old.exceptions.contains(&site) {
                             return Err(STALE);
@@ -391,9 +406,11 @@ impl Service {
                     }
                     _ => {}
                 }
+                let sites = self.sites(id)?;
                 return Ok(SiteState {
                     enabled: self.policy.borrow().config.enabled,
-                    exceptions: self.sites(id)?.paused_sites().cloned().collect(),
+                    cookies_ask: !sites.refuses_cookies(),
+                    exceptions: sites.paused_sites().cloned().collect(),
                     grants,
                     grants_partly: partly,
                     ..Default::default()
@@ -405,6 +422,7 @@ impl Service {
             | SiteAsk::ClearData(o)
             | SiteAsk::Permission { origin: o, .. }
             | SiteAsk::Block { origin: o, .. }
+            | SiteAsk::CookiesOn { origin: o, .. }
             | SiteAsk::ForgetAppLink { origin: o, .. } => o.clone(),
         };
         if !matches!(ask, SiteAsk::Inspect(_)) && old.origin.as_ref() != Some(&origin) {
@@ -420,6 +438,7 @@ impl Service {
             | SiteAsk::RefreshLists
             | SiteAsk::List
             | SiteAsk::Revoke(_)
+            | SiteAsk::Cookies(_)
             | SiteAsk::Blocking(_)
             | SiteAsk::Resume(_)
             | SiteAsk::Pause(_) => {
@@ -505,6 +524,10 @@ impl Service {
                 site.clone(),
                 SitePreferenceChange::RemoveHide { id: rule },
             )?,
+            SiteAsk::CookiesOn { refuse, .. } => {
+                let site = site.clone();
+                self.save_site(id, SitePreferenceChange::RefuseCookiesOn { site, refuse })?;
+            }
             SiteAsk::Block { enabled, .. } => self.block(&engine, id, site.clone(), enabled)?,
         }
         let grants = self.list(id)?;
@@ -518,6 +541,8 @@ impl Service {
         let blocking = Some(enabled && !sites.paused(&site));
         Ok(SiteState {
             enabled,
+            cookies_ask: !sites.refuses_cookies(),
+            cookies_ask_here: !sites.refuses_cookies_on(&site),
             exceptions: sites.paused_sites().cloned().collect(),
             hidden: sites
                 .hides()
@@ -575,14 +600,26 @@ impl Service {
         {
             return Err(STALE);
         }
+        let prepared = old
+            .changed(change.clone())
+            .ok()
+            .and_then(|next| self.blocker.get()?.prepare_site_preferences(&next))
+            .ok_or("Blocking rules aren’t ready.")?;
+        self.save_site(id, change)?;
+        if !wait(|done| {
+            engine.set_blocker_site_preferences(id, prepared, BlockerSiteCompletion::new(done));
+            true
+        })? {
+            return Err("Blocking preference saved. Restart to apply it.");
+        }
+        Ok(())
+    }
+    /// Saves a change and tells the owner of the rules.
+    fn save_site(&self, id: ProfileId, change: SitePreferenceChange) -> Result<()> {
+        let old = self.sites(id)?;
         let next = old
             .changed(change)
             .map_err(|_| "Couldn’t change blocking for this site.")?;
-        let prepared = self
-            .blocker
-            .get()
-            .and_then(|b| b.prepare_site_preferences(&next))
-            .ok_or("Blocking rules aren’t ready.")?;
         if next != *old
             && !matches!(
                 wait(|done| self.store.update_profile_blocker_sites(
@@ -597,12 +634,6 @@ impl Service {
             return Err("Couldn’t save the blocking change.");
         }
         self.sites.send_replace(Arc::new(next));
-        if !wait(|done| {
-            engine.set_blocker_site_preferences(id, prepared, BlockerSiteCompletion::new(done));
-            true
-        })? {
-            return Err("Blocking preference saved. Restart to apply it.");
-        }
         Ok(())
     }
     fn list(&self, id: ProfileId) -> Result<Vec<SitePermission>> {
@@ -949,4 +980,26 @@ fn private_permissions_follow_refusals_and_fail_closed_during_replacement() {
     let latest = private.borrow().clone().unwrap();
     assert_ne!(latest.revision(), initial.revision());
     assert!(latest.grants().is_empty());
+}
+
+#[tokio::test]
+async fn whether_cookies_are_refused_is_there_after_a_restart() {
+    use crate::{
+        cards::Profile,
+        contract::{Ask, Outcome, Window},
+        ProfileDirectory,
+    };
+    let (_, temp) = ProfileDirectory::throwaway().unwrap();
+    for (was, refuse) in [(true, false), (false, true), (true, true)] {
+        let dir = ProfileDirectory::open(temp.path().into()).unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (mut link, writer) = Window::connect(&profile).await.unwrap();
+        assert_eq!(!link.current().sites.value.cookies_ask, was);
+        let ask = link.ask(Ask::Site(SiteAsk::Cookies(refuse)));
+        assert!(matches!(ask.settled.await.unwrap(), Outcome::Done(_)));
+        let sites = &link.advance().sites.value;
+        assert_eq!(!sites.cookies_ask, refuse);
+        assert!(sites.enabled, "ads are another matter");
+        assert!(writer.finish().await && profile.close().await);
+    }
 }

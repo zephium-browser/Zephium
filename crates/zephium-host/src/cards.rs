@@ -1481,6 +1481,7 @@ impl CardHost {
             let notify = tx.clone();
             let policy = profile.policy.clone();
             let lists = profile.lists.clone();
+            let asking = profile.sites.clone();
             let mut changes = profile.sites.clone();
             let sites = changes.borrow_and_update().clone();
             let seed = profile.seed.take();
@@ -1510,6 +1511,7 @@ impl CardHost {
                     },
                     policy,
                     lists,
+                    asking,
                     notify: notify.clone(),
                 };
                 if protection::protect(

@@ -1,0 +1,33 @@
+Zephium rules against questions about cookies v1
+
+The two files here are changed versions of filter list subscriptions. On
+1 January 2027 Zephium took out every comment, every rule that stops a request
+and every rule that accepts cookies or may do so, and compressed what is left
+with gzip. The remaining rules are unchanged. report.txt counts what was left
+out; crates/zephium-blocker/src/refusing.rs is how, and
+crates/zephium-blocker/examples/cookie_rules.rs makes both files again.
+
+ublock-cookies.txt.gz, from uBlock filters – Cookie Notices
+Attribution: uBlock Origin's uAssets authors (https://github.com/uBlockOrigin/uAssets)
+Source: https://ublockorigin.github.io/uAssets/filters/annoyances-cookies.txt
+Last modified: Mon, 28 Dec 2026 19:06:15 +0000
+Raw SHA-256: e1cc5f9487701879925c47a83876a8a3adc79f37c416df4c21299cc0f867d9be
+License: GNU General Public License, version 3 (GPL-3.0-only), without
+additional terms and without warranty
+License text: GPL-3.0.txt, in the sources
+assets/blocker-seed/v1/LICENSE-GPL-3.0.txt
+Upstream terms: https://github.com/uBlockOrigin/uAssets/blob/master/LICENSE
+
+easylist-cookies.txt.gz, from EasyList – Cookie Notices
+Attribution: The EasyList authors (https://easylist.to/)
+Source: https://ublockorigin.github.io/uAssets/thirdparties/easylist-cookies.txt
+Last modified: Fri, 01 Jan 2027 07:39:53 +0000
+Raw SHA-256: ff5f139b902bdd9487766a9f1506e01220588d46675f9d51f97bcef68d5cc963
+Selected license: CC BY-SA 3.0 Unported (CC-BY-SA-3.0); the changed file is
+under the same license
+License text: CC-BY-SA-3.0.txt, in the sources
+assets/blocker-seed/v1/LICENSE-CC-BY-SA-3.0.txt
+Upstream terms: https://easylist.to/pages/licence.html, which the list's own
+header names: "! Licence: https://easylist.to/pages/licence.html"
+Another copy of the list, https://secure.fanboy.co.nz/fanboy-cookiemonster.txt,
+says in its header "! License: http://creativecommons.org/licenses/by/3.0/".

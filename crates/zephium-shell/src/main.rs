@@ -845,7 +845,11 @@ impl App {
             }
         };
         match event {
-            EngineEvent::ContentRulesSettled { .. } => self.ready(window, cx),
+            EngineEvent::ContentRulesSettled { profile, .. } => {
+                self.ready(window, cx);
+                self.shell
+                    .update(cx, |s, cx| s.site_rules_settled(profile, cx));
+            }
             EngineEvent::ProfileRestartRequired { .. } => (),
             EngineEvent::ShortcutPressed { item, command, at } => {
                 self.shell
