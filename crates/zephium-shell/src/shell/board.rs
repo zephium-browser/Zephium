@@ -317,14 +317,14 @@ impl Board {
         Some(self.icons.tune(icon, self.look.is_dark()))
     }
 
-    /// A site's icon, tuned to show on this appearance.
     /// A page that has loaded is often still an empty sheet, or one with a
     /// hole where its picture comes. What was known of it stays until it shows
-    /// as much itself, or had its time.
+    /// as much itself, or had its time. Who pressed it wants the page itself.
     fn may_be_bare(&self, id: CardId) -> bool {
-        !self.stood.contains(&id)
+        !self.stood.contains(&id) && self.in_use != Some(id)
     }
 
+    /// A site's icon, tuned to show on this appearance.
     pub fn site_icon(&self, site: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
         let own = self.extensions.get(site);
         let icon = own
