@@ -639,12 +639,10 @@ impl Day {
             if host.has_page(id) {
                 let sample = host.measured_sleep(id);
                 let s = sample.as_ref();
-                // Compare the two last canvas pages even when both report sleep.
-                let canvas_pair =
-                    matches!(index, 36 | 37) || (self.cards.len() <= 9 && matches!(index, 6 | 7));
-                if let Some(sample) = s
-                    && (sample.suspended != Some(true) || canvas_pair)
-                {
+                if let Some(sample) = s {
+                    if sample.trace.is_empty() {
+                        println!("TRACE day {}", json!([index, []]));
+                    }
                     // Keep even a full ring within the reader's line limit.
                     for events in sample.trace.chunks(32) {
                         println!("TRACE day {}", json!([index, events]));
@@ -706,7 +704,8 @@ impl Day {
         #[cfg(windows)]
         println!(
             "DAY ready {}",
-            json!({"rest":true, "storage":true, "short_board":true, "moving":true, "trace":true})
+            json!({"rest":true, "storage":true, "short_board":true, "moving":true,
+                "trace":true, "all_traces":true})
         );
         #[cfg(not(windows))]
         println!("DAY ready");

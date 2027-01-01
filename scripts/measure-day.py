@@ -370,6 +370,7 @@ class Day:
         self.page_count = 39
         self.passive = False
         self.trace_probe = False
+        self.all_traces = False
         self.failed = threading.Event()
         self.reason = ""
         self.waiting = ""
@@ -471,7 +472,8 @@ class Day:
         return self.wait(limit, word=word)
 
     def read_traces(self, sleep):
-        traced = {row[0] for row in sleep if row[2] is not True or row[0] in (36, 37)}
+        traced = {row[0] for row in sleep
+                  if self.all_traces or row[2] is not True or row[0] in (36, 37)}
         rings = defaultdict(list)
         while True:
             try:
@@ -479,7 +481,8 @@ class Day:
             except queue.Empty:
                 break
             require(type(page) is int and page + self.offset in traced
-                    and isinstance(events, list) and 1 <= len(events) <= 32, "trace page")
+                    and isinstance(events, list) and len(events) <= 32
+                    and (events or self.all_traces and page + self.offset not in rings), "trace page")
             ring = rings[page + self.offset]
             for ms, call, method, result in events:
                 require(type(ms) is int and 0 <= ms < 1 << 64 and type(call) is int and 0 <= call < 1 << 64
@@ -652,6 +655,7 @@ class Day:
         ready = self.wait(155, word="ready")
         self.rest_probe = ready.get("rest", False)
         self.trace_probe = ready.get("trace", False)
+        self.all_traces = ready.get("all_traces", False)
         self.passive = not args.probe_rest
         require(not args.moving or ready.get("moving"), "this check has no short motion walk")
         require(self.passive or self.rest_probe, "this check has no rest probes")
@@ -708,6 +712,7 @@ class Day:
         ready = self.wait(155, word="ready")
         self.rest_probe = ready.get("rest", False)
         self.trace_probe = ready.get("trace", False)
+        self.all_traces = ready.get("all_traces", False)
         self.storage_probe = ready.get("storage", False)
         self.job.front(True)
         self.stage = "empty"

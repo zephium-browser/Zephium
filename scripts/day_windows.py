@@ -41,7 +41,8 @@ NOTES = (
     "Page rates show the entire matched renderer. Shared renderers can appear under several pages.",
     "Native rows give milliseconds since tracing began, call number, event and result. "
     "A capture timeout marks two seconds without a reply. The call can still finish. "
-    "The first and latest different rings are kept for awake pages and canvas pages 36 and 37.",
+    "Suspended writes are calls after a successful suspension and before the next native show. "
+    "The first and latest different rings are kept for every resident page on current builds.",
     "Page picture bytes count one selected image per card. Snapshot bytes include both sizes. "
     "Heap counters cover the default process heap. SQLite page heap is part of SQLite memory. "
     "These measures overlap.",
