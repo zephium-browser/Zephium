@@ -241,7 +241,8 @@ impl<H: Capture> Check<'_, H> {
             let hits = layer.subject().map(|all| all.hits()).unwrap_or_default();
             let titles = hits.iter().map(|hit| hit.first.item.title.as_str());
             let titles = titles.take(8).collect::<Vec<_>>().join("\n");
-            let pictures = layer.lend().map_or(0, |lent| lent.pictures().len());
+            let pictures = layer.lend().map(|lent| lent.pictures());
+            let pictures = pictures.map_or(0, |all| crate::shell::search::how_many_show(&all));
             (titles, pictures)
         })?;
         println!("SEEN {pictures} pictures");

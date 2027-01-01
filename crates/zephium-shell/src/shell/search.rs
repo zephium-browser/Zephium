@@ -29,6 +29,8 @@ mod wonder;
 pub(super) use gallery::Spread;
 pub use ink::Picture;
 pub(super) use ink::{picture, spark, Ink, Z};
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub(super) use kept::how_many_show;
 pub(super) use kept::{pack, seen, to_keep, unpacked, Back, Found, Seen};
 pub(super) use ours::Brief;
 pub(super) use pair::{Compare, Lent, Paired, Toward, Unlike};
