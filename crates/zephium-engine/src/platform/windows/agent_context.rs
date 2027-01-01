@@ -977,6 +977,7 @@ impl AgentOwnedView {
             ) + 'static,
         callback_panicked: impl Fn() + 'static,
     ) -> Result<(), SemanticScreenshotNativeFailure> {
+        let controller = self.view.controller();
         if self
             .semantic()
             .is_none_or(|semantic| semantic.document_content_available_for_audit() != Some(true))
@@ -989,7 +990,6 @@ impl AgentOwnedView {
             return Err(SemanticScreenshotNativeFailure::NotReady);
         };
         let native = self.view.webview();
-        let controller = self.view.controller();
         let capture_cancelled = cancelled.clone();
         let public = request.requires_public_page();
         crate::platform::semantic_pixel_privacy::guarded_model_capture(

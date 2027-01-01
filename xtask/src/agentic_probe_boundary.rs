@@ -118,6 +118,7 @@ const ENGINE_WINDOWS_SEMANTIC_RUNTIME: &str =
     "crates/zephium-engine/src/platform/windows/semantic_runtime.rs";
 const ENGINE_WINDOWS_SEMANTIC_SCREENSHOT: &str =
     "crates/zephium-engine/src/platform/windows/semantic_screenshot.rs";
+const ENGINE_WINDOWS_PREVIEW: &str = "crates/zephium-engine/src/platform/windows/preview.rs";
 const ENGINE_HOST_CONTENT_RULES: &str = "crates/zephium-engine/src/host/content_rules.rs";
 const ENGINE_AGENTIC_NATIVE_UNSAFE_MODULES: [&str; 9] = [
     ENGINE_MACOS_AGENT_CONTEXT,
@@ -558,6 +559,7 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         &read(repository.join(ENGINE_WINDOWS_AGENT_CONTEXT))?,
         &read(repository.join(ENGINE_AGENT_SCREENSHOT_BUFFER))?,
         &read(repository.join(ENGINE_WINDOWS_SEMANTIC_SCREENSHOT))?,
+        &read(repository.join(ENGINE_WINDOWS_PREVIEW))?,
     )?;
     validate_windows_semantic_probe(
         &windows_module,
@@ -1818,11 +1820,13 @@ fn validate_engine_windows_semantic_screenshot(
     agent_context: &str,
     buffer: &str,
     adapter: &str,
+    preview: &str,
 ) -> Result<(), String> {
     let module = compact(module);
     let agent_context = compact(agent_context);
     let buffer = compact(buffer);
     let adapter = compact(adapter);
+    let preview = compact(preview);
     if !module
         .contains("#[cfg(feature=\"agentic-browser\")]#[allow(dead_code)]modsemantic_screenshot;")
     {
@@ -1859,7 +1863,7 @@ fn validate_engine_windows_semantic_screenshot(
         "implIStream_ImplforBoundedCaptureStream_Impl",
         "buffer.write(source)",
         "COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG",
-        ".CapturePreview(",
+        "super::preview::capture(",
         "request.budget().max_png_bytes()",
         "cancelled.load(Ordering::Acquire)",
         "completed_at>request.deadline()",
@@ -1871,6 +1875,11 @@ fn validate_engine_windows_semantic_screenshot(
                 "production Windows semantic screenshot lost bounded native mechanism {required}"
             ));
         }
+    }
+    // Every picture goes through the one place that knows whether the page is
+    // being hidden, and nowhere else.
+    if adapter.contains(".CapturePreview(") || preview.matches(".CapturePreview(").count() != 1 {
+        return Err("production Windows semantic screenshot lost its one place to capture".into());
     }
     for forbidden in [
         "SHCreateStreamOnFile",
@@ -1890,7 +1899,10 @@ fn validate_engine_windows_semantic_screenshot(
         "SetForegroundWindow",
         "println!",
     ] {
-        if buffer.contains(forbidden) || adapter.contains(forbidden) {
+        if [&buffer, &adapter, &preview]
+            .iter()
+            .any(|source| source.contains(forbidden))
+        {
             return Err(format!(
                 "production Windows semantic screenshot acquired forbidden surface {forbidden}"
             ));
@@ -14040,14 +14052,15 @@ mod tests {
             impl IStream_Impl for BoundedCaptureStream_Impl {}
             buffer.write(source);
             COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG;
-            core.CapturePreview();
+            super::preview::capture();
             request.budget().max_png_bytes();
             cancelled.load(Ordering::Acquire);
             if completed_at > request.deadline() {}
             bounded_png_dimensions(&png, request.budget());
             SemanticScreenshotPaintEvidence::ExactDocumentContentAvailable;
         "#;
-        validate_engine_windows_semantic_screenshot(module, context, buffer, adapter)
+        let preview = "core.CapturePreview();";
+        validate_engine_windows_semantic_screenshot(module, context, buffer, adapter, preview)
             .expect("bounded Windows semantic screenshot");
         for (required, replacement) in [
             ("!= Some(true)", "== Some(true)"),
@@ -14072,7 +14085,8 @@ mod tests {
                 module,
                 &context.replace(required, replacement),
                 buffer,
-                adapter
+                adapter,
+                preview
             )
             .is_err());
         }
@@ -14081,15 +14095,16 @@ mod tests {
         let history_only =
             context.replace("dispatch_screenshot", "semantic_runtime_ready_for_history");
         let unchecked = format!("pub(crate) fn dispatch_screenshot() {{ super::semantic_screenshot::capture_viewport(&self.view); }}\n{history_only}");
-        assert!(
-            validate_engine_windows_semantic_screenshot(module, &unchecked, buffer, adapter)
-                .is_err()
-        );
+        assert!(validate_engine_windows_semantic_screenshot(
+            module, &unchecked, buffer, adapter, preview
+        )
+        .is_err());
         assert!(validate_engine_windows_semantic_screenshot(
             module,
             context,
             buffer,
-            &format!("{adapter}\nCreateStreamOnHGlobal();")
+            &format!("{adapter}\nCreateStreamOnHGlobal();"),
+            preview
         )
         .is_err());
         assert!(validate_engine_windows_semantic_screenshot(
@@ -14097,8 +14112,20 @@ mod tests {
             context,
             &buffer.replace("try_reserve_exact();", ""),
             adapter,
+            preview,
         )
         .is_err());
+        for (adapter, preview) in [
+            (format!("{adapter}\ncore.CapturePreview();"), preview.into()),
+            (adapter.into(), String::new()),
+            (adapter.into(), format!("{preview}\ncore.CapturePreview();")),
+            (adapter.into(), format!("{preview}\ncore.ExecuteScript();")),
+        ] {
+            assert!(validate_engine_windows_semantic_screenshot(
+                module, context, buffer, &adapter, &preview
+            )
+            .is_err());
+        }
     }
 
     #[test]
