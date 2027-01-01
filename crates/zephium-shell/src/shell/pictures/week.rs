@@ -328,6 +328,15 @@ pub(super) fn week(shots: &mut Shots) -> anyhow::Result<()> {
         shots.rest()?;
         shots.take(&format!("02-row-{row:02}"))?;
     }
+    // As far away as there are still words, a step before its covers.
+    shots.bench.update(|s, _, cx| {
+        let Some(all) = s.all_of_it() else { return };
+        let middle = all.center();
+        let view = zephium_canvas::model::Camera::new(middle, s.least_read() * 1.02);
+        s.canvas.update(cx, |c, cx| c.set_camera(view, cx));
+    })?;
+    shots.rest()?;
+    shots.take("03-before-all")?;
     shots.bench.update(|s, _, cx| s.show_all(cx))?;
     shots.rest()?;
     shots.take("03-all")?;

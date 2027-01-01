@@ -13,6 +13,7 @@ use zephium_core::product::{Canvas, Group, PastDay, Took, TookPlace};
 use zephium_host::contract::Content;
 use zephium_ui::parts::cover::Inside;
 use zephium_ui::parts::table::TableData;
+use zephium_ui::sign::Sign;
 
 use crate::media;
 use crate::model::{Card, CardId, CardKind, GroupId, WorkspaceId};
@@ -52,6 +53,8 @@ pub(in crate::shell) struct Subject {
     pub holds: Vec<SharedString>,
     /// What came of it in a sentence, or what the day says of it.
     pub words: Option<SharedString>,
+    /// It was looked for.
+    pub sought: bool,
     /// It was asked, and is its question where nothing came of it.
     pub asked: bool,
     /// How that stands: it works, it waits, or it came to nothing.
@@ -181,10 +184,13 @@ impl Reads {
             (Some(words), _) => Inside::Words(words),
             // What was asked says more than that nothing came of it.
             (None, _) if subject.asked => Inside::Words(subject.name.clone()),
-            (None, Some(_)) if !subject.names.is_empty() => Inside::Names(subject.names.clone()),
+            (None, Some(_)) if subject.names.iter().any(|(_, n)| *n != subject.name) => {
+                Inside::Names(subject.names.clone())
+            }
             // Only a page nobody has seen yet goes by a sign.
             (None, Some(_)) => match subject.marks.first() {
                 Some(mark) => Inside::Mark(Some(mark.clone())),
+                None if subject.sought => Inside::Bare(Sign::Search),
                 None => Inside::Words(subject.name.clone()),
             },
             (None, None) => Inside::Waits,
@@ -363,6 +369,7 @@ impl Shell {
             things: cards.len(),
             names: names.collect(),
             words,
+            sought: searches.clone().next().is_some(),
             asked,
             state,
             goes: None,
@@ -612,6 +619,7 @@ pub(super) fn past_subject(
             .take(NAMES)
             .collect(),
         asked: answers.is_some(),
+        sought: of(|kind| matches!(kind, CardKind::Search(_))).count() > 0,
         name,
         asks,
         ..Subject::default()

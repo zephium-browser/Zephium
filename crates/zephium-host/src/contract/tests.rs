@@ -426,6 +426,29 @@ async fn a_submission_after_handoff_is_refused_and_makes_the_close_unclean() {
 }
 
 #[tokio::test]
+async fn an_answer_seen_while_it_closes_leaves_the_close_clean() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let task = written(Owner::Agent);
+    done(
+        &mut link,
+        Ask::Edit(Intent::SaveTask(Box::new(task.clone()))),
+    )
+    .await;
+    // Another window saw it first, and this one doesn't know yet. The writer
+    // has its turn only once the queue closes.
+    let scope = link.current().canvas.scope;
+    let ask = Ask::Edit(Intent::Reviewed(task.id));
+    let seen = writer.queue.push(scope, None, ask, None, true);
+    assert!(writer.finish().await);
+    assert!(matches!(
+        seen.settled.await,
+        Ok(Outcome::Refused(Refusal::Invalid))
+    ));
+    drop(link);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
 async fn a_refused_position_or_edit_after_the_save_barrier_fails_close() {
     let (_temp, profile, mut link, writer) = open().await;
     let card = done(&mut link, page()).await.card.unwrap();

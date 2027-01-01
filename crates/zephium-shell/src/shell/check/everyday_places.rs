@@ -1,6 +1,6 @@
 //! Follow the actual button bounds and dispatch keys through the focused input.
 use super::*;
-use places::Panel;
+use places::{listed::Of, Panel};
 use zephium_core::product::TaskState;
 
 impl<H: Capture> Check<'_, H> {
@@ -135,11 +135,13 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.drop_task(next, to(TaskState::Running), cx))?;
         ensure!(self.wait("two being done", |s| doing(s) == 2).await?);
         self.pause(300).await;
+        // Whichever it stood on before, this is the last one.
+        self.key("down")?;
         self.key("down")?;
         self.key(if cfg!(windows) {
-            "ctrl-alt-down"
+            "ctrl-alt-up"
         } else {
-            "cmd-alt-down"
+            "cmd-alt-up"
         })?;
         ensure!(
             self.wait("reordered by keyboard", |s| s.places.first_pair()
@@ -232,8 +234,12 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("places-time", None).await?;
-        self.place_control(Panel::Bookmarks).await?;
-        self.update(|s, w, cx| s.write_in_place("https://reading.example/", w, cx))?;
+        self.update(|s, _, cx| s.show_panel(Some(Panel::Bookmarks), cx))?;
+        self.pause(300).await;
+        self.update(|s, w, cx| {
+            s.prompt_address(Of::Bookmarks, w, cx);
+            s.write_in_place("https://reading.example/", w, cx)
+        })?;
         self.key("enter")?;
         ensure!(
             self.wait("saved typed bookmark", |s| s

@@ -663,7 +663,10 @@ impl Queue {
                     ));
                 }
             } else {
-                q.refused |= q.draining && !matches!(cmd.ask, Ask::Peek(_));
+                // That something was seen which has nothing to show any more
+                // is no edit that is lost.
+                let asks_nothing = matches!(cmd.ask, Ask::Peek(_) | Ask::Edit(Intent::Reviewed(_)));
+                q.refused |= q.draining && !asks_nothing;
             }
         }
         self.update(&q);
