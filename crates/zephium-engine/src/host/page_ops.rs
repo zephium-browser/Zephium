@@ -178,15 +178,26 @@ impl EngineHost {
             let sink = self.sink.clone();
             let applied = view.applied_zoom.clone();
             let navigation = view.navigation.clone();
-            let epoch = navigation.current();
+            // Site zoom follows the resident document until a replacement
+            // commits. A provisional load can still roll back to that site.
+            let epoch = navigation
+                .resident_document_snapshot()
+                .map(|(epoch, _)| epoch);
             view.preview.defer_zoom(move |controller| {
-                if permit.active_token().is_none() || navigation.current() != epoch {
+                if permit.active_token().is_none() {
                     return;
                 }
-                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
-                crate::measure_controller_write(controller, "Zoom");
-                // SAFETY: this controller belongs to the calling thread.
-                let succeeded = unsafe { controller.SetZoomFactor(scale) }.is_ok();
+                let succeeded = epoch.is_some_and(|epoch| {
+                    if navigation.current_committed() != Some(epoch)
+                        || navigation.document_replaced(epoch)
+                    {
+                        return false;
+                    }
+                    #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                    crate::measure_controller_write(controller, "Zoom");
+                    // SAFETY: this controller belongs to the calling thread.
+                    unsafe { controller.SetZoomFactor(scale) }.is_ok()
+                });
                 let applied_scale = settled_zoom_scale(applied.get(), scale, succeeded);
                 applied.set(applied_scale);
                 permit.emit(

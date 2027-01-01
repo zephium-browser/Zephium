@@ -408,6 +408,7 @@ pub(super) fn capture_viewport(
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         &stream,
         handler,
+        None,
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
         "begin-viewport",
     ) {
@@ -759,6 +760,7 @@ fn capture_person_frame_native(
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         &stream,
         handler,
+        None,
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
         if record.is_some() {
             "begin-record"

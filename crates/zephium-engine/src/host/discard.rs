@@ -1375,9 +1375,12 @@ impl EngineHost {
                 .collect();
             let wake: Vec<ItemId> = self.dormant.difference(&next).copied().collect();
             for id in wake {
-                self.resume_view(id, "dormancy-ended");
-                self.dormant.remove(&id);
-                self.refresh_missed_styles(id);
+                // A failed placement or unavailable wake timer leaves this
+                // controller asleep. Keep it eligible for the next wake pass.
+                if self.resume_view(id, "dormancy-ended") {
+                    self.dormant.remove(&id);
+                    self.refresh_missed_styles(id);
+                }
             }
             self.suspend_failed.retain(|id| next.contains(id));
             self.suspend_retries.retain(|id, _| next.contains(id));
@@ -1435,9 +1438,9 @@ impl EngineHost {
     }
 
     #[cfg(target_os = "windows")]
-    pub(super) fn resume_view(&self, id: ItemId, reason: &'static str) {
+    pub(super) fn resume_view(&self, id: ItemId, reason: &'static str) -> bool {
         let Some(view) = self.views.get(&id) else {
-            return;
+            return true;
         };
         let epoch = view.navigation.current();
         if crate::platform::imp::suspended(view)
@@ -1446,7 +1449,9 @@ impl EngineHost {
             for stage in self.stages.values() {
                 stage.after_wake(id, false);
             }
+            return false;
         }
+        true
     }
 
     #[cfg(windows)]
@@ -1632,8 +1637,17 @@ impl EngineHost {
                 if suspended == Some(true) {
                     view.suspended(move || {
                         super::dispatch::best_effort_with(move |host| {
-                            let current = host.views.get(&id).map(|view| &view.event_permit);
+                            let current = host
+                                .views
+                                .get(&id)
+                                .filter(|view| !view.preview.sleeping())
+                                .map(|view| &view.event_permit);
                             if suspend_result_matches(current, &permit) {
+                                // A notification can wake a hidden controller
+                                // without any subsequent stage reveal.
+                                if host.dormant.remove(&id) && host.desired_dormant.contains(&id) {
+                                    host.pump_suspends();
+                                }
                                 host.refresh_missed_styles(id);
                                 host.refresh_generic_styles(id);
                                 host.resume_store_button_poll(id);
@@ -1675,11 +1689,11 @@ impl EngineHost {
                 attempt.epoch,
             )
         });
+        let wanted_hidden =
+            current_document && self.desired_dormant.contains(&id) && self.hidden.contains(&id);
         let still_desired = !attempt.expired.load(std::sync::atomic::Ordering::Acquire)
             && std::time::Instant::now() < attempt.deadline
-            && current_document
-            && self.desired_dormant.contains(&id)
-            && self.hidden.contains(&id);
+            && wanted_hidden;
         self.suspending.remove(&id);
         self.suspend_uncertain.remove(&id);
         let timer = if let Some(view) = self.views.get_mut(&id) {
@@ -1699,12 +1713,17 @@ impl EngineHost {
         if suspended && still_desired {
             self.suspend_retries.remove(&id);
             self.dormant.insert(id);
-        } else {
+        } else if !(suspended && wanted_hidden && self.dormant.contains(&id)) {
+            // A newer layout may already have confirmed native sleep after
+            // cancelling a reveal. An expired reply cannot undo that decision.
             if suspended {
                 // Even a late successful callback only belongs to this exact
                 // native view. Resume it if focus, document or desired state moved.
-                self.resume_view(id, "late-suspend");
-                self.dormant.remove(&id);
+                if self.resume_view(id, "late-suspend") {
+                    self.dormant.remove(&id);
+                } else if self.hidden.contains(&id) && !self.desired_dormant.contains(&id) {
+                    self.dormant.insert(id);
+                }
             }
             if self.desired_dormant.contains(&id) && self.attempt_is_current(id, &attempt) {
                 self.suspend_refused(id);

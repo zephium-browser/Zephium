@@ -89,7 +89,9 @@ impl EngineHost {
             slot.answer(&view.view, &view.navigation, serial, click);
             #[cfg(windows)]
             slot.answer(
-                || self.resume_view(id, "notification"),
+                || {
+                    self.resume_view(id, "notification");
+                },
                 &view.navigation,
                 serial,
                 click,

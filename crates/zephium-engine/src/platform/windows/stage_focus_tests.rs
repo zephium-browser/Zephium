@@ -312,6 +312,50 @@ fn hidden_view(stage: &Stage, on_hide: impl Fn() + 'static) -> ItemId {
 }
 
 #[test]
+fn a_new_zoom_during_child_reveal_retries_without_another_layout() {
+    let mut windows = Windows(Vec::new());
+    let owner = windows.create(None);
+    let child = windows.create(Some(owner));
+    // SAFETY: this off-screen child belongs to the fixture.
+    let _ = unsafe { ShowWindow(child, SW_HIDE) };
+    let stage = Stage::new(owner, 8.0, |_, _| panic!("placement failed"));
+    let id = hidden_view(&stage, || {});
+    let controller = {
+        let mut state = stage.state.borrow_mut();
+        state.ready.insert(id);
+        let view = state.views.get_mut(&id).unwrap();
+        view.container = Some(child);
+        view.controller.clone()
+    };
+    let preview = super::super::preview::Preview::fixture(&controller);
+    super::super::preview::defer_hide(&controller);
+    preview.suspended(|| {});
+    let applied = Rc::new(Cell::new(false));
+    let latest = applied.clone();
+    let weak = Rc::downgrade(&preview);
+    preview.defer_zoom(move |_| {
+        weak.upgrade()
+            .unwrap()
+            .defer_zoom(move |_| latest.set(true));
+    });
+    assert!(stage.apply(
+        Some(Rect::new(0.0, 0.0, 800.0, 600.0)),
+        Some(Pane::Leaf(id)),
+        &[id],
+        Some(id),
+    ));
+    sync(&stage.state);
+    assert!(preview.sleeping());
+    assert!(stage.state.borrow().dirty.contains(&id));
+    sync(&stage.state);
+    assert!(applied.get());
+    assert_eq!(
+        stage.state.borrow().views[&id].applied.get().window_visible,
+        Some(true)
+    );
+}
+
+#[test]
 fn failed_wake_cleanup_hides_even_with_a_hidden_placement() {
     let stage = Stage::new(HWND::default(), 8.0, |_, _| panic!("placement failed"));
     let hides = Rc::new(Cell::new(0));

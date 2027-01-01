@@ -300,6 +300,7 @@ pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
         format,
         &stream,
         handler,
+        Some(std::time::Duration::from_secs(2)),
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
         if screen { "begin-screen" } else { "begin-tab" },
     ) && let Some((done, _, _)) = pending.borrow_mut().take()

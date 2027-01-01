@@ -176,6 +176,7 @@ pub(super) fn preview_with_dimensions(
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         &stream,
         callback,
+        None,
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
         "begin-fixture",
     ) {

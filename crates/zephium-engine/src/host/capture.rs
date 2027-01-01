@@ -303,10 +303,12 @@ impl EngineHost {
                 let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
                     return;
                 };
+                // A provisional load still reports the old resident's media,
+                // but ExecuteScript can already target the incoming document.
                 if permit.active_token().is_none()
                     || navigation
-                        .resident_media_epoch()
-                        .is_none_or(|epoch| epoch.presentation_id() != nav)
+                        .committed_epoch_for_presentation(nav)
+                        .is_none_or(|epoch| navigation.document_replaced(epoch))
                 {
                     return;
                 }

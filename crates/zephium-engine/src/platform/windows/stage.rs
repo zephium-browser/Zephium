@@ -2496,14 +2496,14 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     // making content visible so a superseded placement cannot win the race.
     let geometry_ready = applied.container_rect == placement.rect
         && applied.controller_size == Some((width, height));
-    if geometry_ready && placement_may_reveal(state, placement) {
+    // A write pumped by preparation can supersede the pending value without
+    // changing the stage revision. The current placement still needs a retry.
+    let prepare_failed = geometry_ready
+        && placement.delta.controller_visibility
+        && placement_may_reveal(state, placement)
+        && !super::preview::prepare_show(&placement.controller);
+    if geometry_ready && !prepare_failed && placement_may_reveal(state, placement) {
         if placement.delta.controller_visibility {
-            if !super::preview::prepare_show(&placement.controller)
-                || !placement_may_reveal(state, placement)
-            {
-                conceal_superseded_placement(state, placement, applied);
-                return;
-            }
             super::preview::show(&placement.controller);
             if unsafe { placement.controller.SetIsVisible(true) }.is_ok() {
                 super::preview::shown(&placement.controller);
@@ -2554,7 +2554,7 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
             applied.controller_visible = None;
             failed = true;
         }
-        failed |= !geometry_ready;
+        failed |= !geometry_ready || prepare_failed;
     }
     finish_native_placement(state, placement, applied, failed);
 }

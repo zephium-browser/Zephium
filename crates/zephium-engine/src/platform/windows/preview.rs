@@ -140,6 +140,10 @@ pub(crate) struct Preview {
     timer: Cell<Option<ContentPolicyTimeout>>,
     #[cfg(feature = "agentic-browser")]
     picture_wake: Cell<Option<std::time::Instant>>,
+    #[cfg(feature = "agentic-browser")]
+    picture_deadline: Cell<Option<ContentPolicyTimeout>>,
+    #[cfg(feature = "agentic-browser")]
+    late_picture: RefCell<Weak<Cell<bool>>>,
     drained: Cell<Option<Box<dyn FnOnce()>>>,
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
     pub(crate) trace: super::day_trace::Trace,
@@ -196,6 +200,10 @@ impl Preview {
             timer: Cell::default(),
             #[cfg(feature = "agentic-browser")]
             picture_wake: Cell::default(),
+            #[cfg(feature = "agentic-browser")]
+            picture_deadline: Cell::default(),
+            #[cfg(feature = "agentic-browser")]
+            late_picture: RefCell::default(),
             drained: Cell::default(),
             #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
             trace: Default::default(),
@@ -209,7 +217,7 @@ impl Preview {
         preview
     }
 
-    #[cfg(all(test, feature = "native-agentic-semantic-probe"))]
+    #[cfg(test)]
     pub(crate) fn fixture(controller: &Controller) -> Rc<Self> {
         find(controller).unwrap_or_else(|| Self::bind(controller.clone(), State::Shown))
     }
@@ -339,6 +347,8 @@ impl Preview {
 
     pub(crate) fn close(&self) {
         self.state.set(self.state.get().close());
+        #[cfg(feature = "agentic-browser")]
+        self.picture_deadline.take();
         self.pending.placement.take();
         self.pending.zoom.take();
         self.pending.tracks.take();
@@ -433,6 +443,7 @@ impl Preview {
         if !state.busy() || state == State::Waking {
             return;
         }
+        self.picture_deadline.take();
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
         if let Some(ok) = _result {
             self.trace.end(ok);
@@ -526,6 +537,7 @@ pub(super) fn offscreen(controller: &Controller) -> impl Fn(bool) -> bool + use<
         }
         if super::controller_visible(&view.controller) != Some(false)
             || view.state.get() != State::Hidden
+            || view.late_picture.borrow().upgrade().is_some()
             || !view.prepare()
             || view.state.get() != State::Hidden
         {
@@ -547,7 +559,9 @@ pub(super) fn offscreen(controller: &Controller) -> impl Fn(bool) -> bool + use<
 #[cfg(feature = "agentic-browser")]
 pub(super) fn ready(controller: &Controller) -> bool {
     super::controller_visible(controller) == Some(true)
-        && find(controller).is_some_and(|view| view.state.get() == State::Shown)
+        && find(controller).is_some_and(|view| {
+            view.state.get() == State::Shown && view.late_picture.borrow().upgrade().is_none()
+        })
 }
 
 #[cfg(feature = "agentic-browser")]
@@ -596,18 +610,42 @@ mod native {
         format: COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT,
         stream: &IStream,
         next: ICoreWebView2CapturePreviewCompletedHandler,
+        timeout: Option<Duration>,
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))] tag: &'static str,
     ) -> bool {
         let Some(view) = find(controller) else {
             return false;
         };
-        if super::super::controller_visible(controller) != Some(true) {
+        if super::super::controller_visible(controller) != Some(true)
+            || view.late_picture.borrow().upgrade().is_some()
+        {
             return false;
         }
         let Some(state) = view.state.get().begin() else {
             return false;
         };
         let answered = Rc::new(Cell::new(false));
+        if let Some(timeout) = timeout {
+            let owner = Rc::downgrade(&view);
+            let terminal = answered.clone();
+            let failed = next.clone();
+            let Some(timer) = schedule_browser_timeout(timeout, move || {
+                if terminal.replace(true) {
+                    return;
+                }
+                if let Some(view) = owner.upgrade() {
+                    // End the browser's wait, but never overlap the outstanding
+                    // native capture. Its late reply no longer owns visibility.
+                    view.late_picture.replace(Rc::downgrade(&terminal));
+                    view.finish(Some(false));
+                }
+                // SAFETY: this one-shot handler stays on its owning apartment.
+                let _ = unsafe { failed.Invoke(windows::Win32::Foundation::E_ABORT) };
+            }) else {
+                return false;
+            };
+            view.picture_deadline.set(Some(timer));
+        }
         let reply: ICoreWebView2CapturePreviewCompletedHandler = Reply {
             view: Rc::downgrade(&view),
             next,
