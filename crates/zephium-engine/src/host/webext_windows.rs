@@ -151,6 +151,11 @@ impl Startup {
                     .map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
             }
         }
+        // Once per authenticated durable profile, before its first navigation.
+        // A failed cleanup leaves the native limiter in force.
+        if super::site_permissions::forget_download_limiter(&profile).is_err() {
+            eprintln!("engine: could not reset legacy download permissions");
+        }
         *self.environment.borrow_mut() = Some(environment.clone());
         self.initialized.set(true);
         Ok(())
