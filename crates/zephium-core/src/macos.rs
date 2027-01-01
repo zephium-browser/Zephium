@@ -12,6 +12,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::behind::{Behind, Part};
 use crate::runtime_security::{
     overdue_review_advisory, RuntimeSecurityAdvisories, RuntimeSecurityAdvisory,
     RuntimeSecurityUpdateTarget,
@@ -317,36 +318,11 @@ pub fn assess_runtime(
         unix_seconds,
         SECURITY_FLOOR_REVIEW_DEADLINE_EXCLUSIVE_UNIX_SECONDS,
     ));
-    // A mismatch usually means Safari was updated and macOS has not restarted
-    // yet, so the loaded WebKit cannot be tied to Safari's version.
-    if safari_build != webkit_build {
-        advisories.insert(RuntimeSecurityAdvisory::update_recommended(
-            RuntimeSecurityUpdateTarget::OperatingSystem,
-        ));
-    }
-    let versions = match operating_system.major() {
-        14 => Some((
-            SONOMA_SECURITY_FLOOR,
-            SONOMA_RECOMMENDED,
-            SONOMA_SAFARI_RECOMMENDED,
-        )),
-        15 => Some((
-            SEQUOIA_SECURITY_FLOOR,
-            SEQUOIA_RECOMMENDED,
-            SAFARI_RECOMMENDED,
-        )),
-        26 => Some((TAHOE_SECURITY_FLOOR, TAHOE_RECOMMENDED, SAFARI_RECOMMENDED)),
-        27 => Some((
-            GOLDEN_GATE_SECURITY_FLOOR,
-            GOLDEN_GATE_RECOMMENDED,
-            GOLDEN_GATE_SAFARI_RECOMMENDED,
-        )),
-        major if major > 27 => {
-            advisories.insert(RuntimeSecurityAdvisory::unreviewed_runtime());
-            None
-        }
+    match operating_system.major() {
+        14 | 15 | 26 | 27 => {}
+        major if major > 27 => advisories.insert(RuntimeSecurityAdvisory::unreviewed_runtime()),
         major => return Err(AdmissionError::UnsupportedOperatingSystemMajor(major)),
-    };
+    }
 
     if safari.major() < SAFARI_SECURITY_FLOOR.major() {
         return Err(AdmissionError::UnsupportedSafariMajor(safari.major()));
@@ -354,17 +330,90 @@ pub fn assess_runtime(
     if safari.major() > SAFARI_REVIEWED_MAJOR {
         advisories.insert(RuntimeSecurityAdvisory::unreviewed_runtime());
     }
-    if let Some((required, recommended, safari_recommended)) = versions {
-        // Software Update offers both, so either being behind is one advisory.
-        if operating_system < required.max(recommended)
-            || safari < SAFARI_SECURITY_FLOOR.max(safari_recommended)
-        {
-            advisories.insert(RuntimeSecurityAdvisory::update_recommended(
-                RuntimeSecurityUpdateTarget::OperatingSystem,
-            ));
-        }
+    // Software Update offers both, so either being behind is one advisory.
+    if stale(operating_system, safari).is_some() || safari_build != webkit_build {
+        advisories.insert(RuntimeSecurityAdvisory::update_recommended(
+            RuntimeSecurityUpdateTarget::OperatingSystem,
+        ));
     }
     Ok(advisories)
+}
+
+/// Which of the two is older than this review asks for, and what it asks for.
+fn stale(operating_system: ProductVersion, safari: ProductVersion) -> Option<(Part, &'static str)> {
+    let (required, recommended, text, safari_recommended, safari_text) =
+        match operating_system.major() {
+            14 => (
+                SONOMA_SECURITY_FLOOR,
+                SONOMA_RECOMMENDED,
+                SONOMA_RECOMMENDED_TEXT,
+                SONOMA_SAFARI_RECOMMENDED,
+                SONOMA_SAFARI_RECOMMENDED_TEXT,
+            ),
+            15 => (
+                SEQUOIA_SECURITY_FLOOR,
+                SEQUOIA_RECOMMENDED,
+                SEQUOIA_RECOMMENDED_TEXT,
+                SAFARI_RECOMMENDED,
+                SAFARI_RECOMMENDED_TEXT,
+            ),
+            26 => (
+                TAHOE_SECURITY_FLOOR,
+                TAHOE_RECOMMENDED,
+                TAHOE_RECOMMENDED_TEXT,
+                SAFARI_RECOMMENDED,
+                SAFARI_RECOMMENDED_TEXT,
+            ),
+            27 => (
+                GOLDEN_GATE_SECURITY_FLOOR,
+                GOLDEN_GATE_RECOMMENDED,
+                GOLDEN_GATE_RECOMMENDED_TEXT,
+                GOLDEN_GATE_SAFARI_RECOMMENDED,
+                GOLDEN_GATE_SAFARI_RECOMMENDED_TEXT,
+            ),
+            _ => return None,
+        };
+    if operating_system < required.max(recommended) {
+        Some((Part::MacOs, text))
+    } else if safari < SAFARI_SECURITY_FLOOR.max(safari_recommended) {
+        Some((Part::Safari, safari_text))
+    } else {
+        None
+    }
+}
+
+/// What to tell the person about the versions [`assess_runtime`] admitted.
+pub fn behind(
+    operating_system: &str,
+    safari: &str,
+    safari_build: &str,
+    webkit_build: &str,
+) -> Option<Behind> {
+    let system = operating_system.parse::<ProductVersion>().ok()?;
+    let version = parse_safari_version(safari).ok()?;
+    if let Some((part, needs)) = stale(system, version) {
+        let has = match part {
+            Part::Safari => safari,
+            _ => operating_system,
+        };
+        return Some(Behind::Update {
+            part,
+            has: has.to_owned(),
+            needs,
+        });
+    }
+    // A mismatch usually means Safari was updated and macOS has not restarted
+    // yet, so the loaded WebKit cannot be tied to Safari's version.
+    if safari_build != webkit_build {
+        return Some(Behind::Restart {
+            part: Part::Safari,
+            has: safari.to_owned(),
+        });
+    }
+    (system.major() == 14 && version < SAFARI_RECOMMENDED).then_some(Behind::Last {
+        part: Part::Safari,
+        has: SONOMA_SAFARI_RECOMMENDED_TEXT,
+    })
 }
 
 pub const fn security_floor_review_is_current(unix_seconds: u64) -> bool {
@@ -475,6 +524,51 @@ mod tests {
                 Ok(RuntimeSecurityAdvisories::new())
             );
         }
+    }
+
+    #[test]
+    fn says_what_a_person_can_do_exactly_where_an_update_is_recommended() {
+        let update = |part, has: &str, needs| {
+            Some(Behind::Update {
+                part,
+                has: has.to_owned(),
+                needs,
+            })
+        };
+        let last = Some(Behind::Last {
+            part: Part::Safari,
+            has: "26.6.1",
+        });
+        for (os, safari, said) in [
+            ("27.2.1", "27.2", update(Part::MacOs, "27.2.1", "27.3.1")),
+            ("26.7.3", "27.2", update(Part::MacOs, "26.7.3", "26.7.5")),
+            ("26.7.5", "27.2", update(Part::Safari, "27.2", "27.3.1")),
+            ("15.8.5", "26.6.1", update(Part::Safari, "26.6.1", "27.3.1")),
+            ("14.8.10", "26.6", update(Part::Safari, "26.6", "26.6.1")),
+            ("14.8.10", "26.6.1", last.clone()),
+            ("14.9.0", "26.6.2", last),
+            ("27.3.1", "27.3", None),
+            ("28.0.0", "28.0", None),
+        ] {
+            assert_eq!(behind(os, safari, BUILD, BUILD), said, "{os} / {safari}");
+            let due = assess_at_review(os, safari, BUILD, BUILD)
+                .unwrap()
+                .contains(RuntimeSecurityAdvisory::update_recommended(
+                    RuntimeSecurityUpdateTarget::OperatingSystem,
+                ));
+            assert_eq!(due, matches!(said, Some(Behind::Update { .. })));
+        }
+        let restart = behind("15.8.5", "27.3.1", BUILD, "1.2");
+        assert!(matches!(restart, Some(Behind::Restart { .. })));
+        // Each newer version is told once, and the restart apart from it.
+        let marks = [
+            behind("27.2.1", "27.2", BUILD, BUILD),
+            behind("27.3.0", "27.3", BUILD, BUILD),
+            restart,
+        ]
+        .map(|behind| behind.unwrap().mark());
+        assert_eq!(marks[0], marks[1]);
+        assert_ne!(marks[1], marks[2]);
     }
 
     #[test]

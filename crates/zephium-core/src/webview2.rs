@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use crate::behind::{Behind, Part};
 use crate::runtime_security::{
     overdue_review_advisory, RuntimeSecurityAdvisories, RuntimeSecurityAdvisory,
     RuntimeSecurityUpdateTarget,
@@ -317,6 +318,19 @@ pub fn assess_runtime(
         ));
     }
     Ok((version, advisories))
+}
+
+/// What to tell the person about the version [`assess_runtime`] admitted.
+pub fn behind(version: WebView2Version, advisories: RuntimeSecurityAdvisories) -> Option<Behind> {
+    advisories
+        .contains(RuntimeSecurityAdvisory::update_recommended(
+            RuntimeSecurityUpdateTarget::BrowserRuntime,
+        ))
+        .then(|| Behind::Update {
+            part: Part::WebView2,
+            has: version.to_string(),
+            needs: LATEST_REVIEWED_TEXT,
+        })
 }
 
 /// Resolve a WebView2 user-data directory to the filesystem object used for

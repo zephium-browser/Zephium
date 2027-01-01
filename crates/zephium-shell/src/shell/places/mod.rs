@@ -49,6 +49,7 @@ pub(super) async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     }
 }
 
+mod behind;
 pub(super) mod bell;
 mod bookmarks;
 pub(crate) mod books;
@@ -105,6 +106,7 @@ pub(crate) fn week_start() -> u8 {
 
 pub mod words;
 
+pub use behind::{open_software_update, system_is};
 pub use needs::Suggestion;
 pub(super) use needs::{named, Act, Need};
 pub use settings::Group as SettingsGroup;
