@@ -401,7 +401,11 @@ fn plain(text: &str) -> Option<f32> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let text = text.trim_end_matches([',', '.']);
     let last = text.rfind([',', '.']);
-    let is_fraction = |at: usize| text.len() - at != 4 || text.matches([',', '.']).count() > 1;
+    // Three digits after a lone mark are thousands, unless nothing stands
+    // before it.
+    let is_fraction = |at: usize| {
+        text.len() - at != 4 || text.matches([',', '.']).count() > 1 || text.starts_with('0')
+    };
     let digits = |part: &str| -> String { part.chars().filter(char::is_ascii_digit).collect() };
     let number =
         match last.filter(|at| is_fraction(*at) && text.matches(&text[*at..=*at]).count() == 1) {

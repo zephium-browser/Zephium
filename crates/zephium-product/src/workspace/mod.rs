@@ -22,7 +22,7 @@ pub use brief::{brief, Sentence};
 pub use call::LeadModel;
 pub use evidence::{access_challenge, page_passages, Passage};
 pub(crate) use money::prices;
-pub use money::{currency, regional, total};
+pub use money::{currency, regional, regional_english, total};
 pub use road::{Leg, Road, Travel};
 pub use run::{
     asked, Command, Commands, Control, Document, Listing, Run, RunService, Said, ATTACHED_PAGE,

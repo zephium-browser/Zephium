@@ -191,12 +191,12 @@ fn number(run: &str, rest: &str) -> Option<String> {
 /// Money as one answer writes it. `kept` leaves "from €60 to €140" a
 /// sentence; without it every range is drawn together, to compare words.
 pub(super) fn tidy(text: &str, kept: bool) -> String {
-    format_text(text, kept, "en", false)
+    format_text(text, kept, "en", None)
 }
 
 #[cfg(test)]
 fn local(text: &str, language: &str) -> String {
-    format_text(text, true, language, true)
+    format_text(text, true, language, Some(formula::mark(text)))
 }
 
 /// Only the presentation changes. The evidence and the calculator still
@@ -243,12 +243,23 @@ pub(super) fn display(sign: &str, digits: &str, language: &str) -> String {
 
 /// Regional typography is applied only to the copy drawn in the window.
 pub fn regional(text: &str) -> String {
+    shown(text, None)
+}
+
+/// The same of what was written the English way, where "1,285 m" can only be
+/// more than a thousand and "14.351 Wh" a little over fourteen.
+pub fn regional_english(text: &str) -> String {
+    shown(text, Some('.'))
+}
+
+fn shown(text: &str, mark: Option<char>) -> String {
     static REGION: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| sys_locale::get_locale().unwrap_or_else(|| "en".into()));
     let person = zephium_search::Person::here();
     let theirs = person.map(|person| person.text(text, false));
     let text = theirs.as_deref().unwrap_or(text);
-    format_text(text, true, &REGION, true)
+    let mark = mark.or_else(|| formula::mark(text));
+    format_text(text, true, &REGION, Some(mark))
 }
 
 /// "1 444,22 zł", where thousands stand apart. Only with its money after it:
@@ -280,6 +291,9 @@ fn in_groups(here: &str) -> Option<&str> {
 }
 
 /// "PLN 470" and "470 PLN" as they are written where one pays with it.
+/// Between the two ends of a range.
+const JOINTS: [&str; 6] = [" to ", "–", "-", " – ", " - ", " bis "];
+
 fn coined(here: &str, region: &str) -> Option<(String, usize)> {
     const COINS: [(&str, &str); 6] = [
         ("PLN", "zł"),
@@ -299,23 +313,56 @@ fn coined(here: &str, region: &str) -> Option<(String, usize)> {
     let from = ahead.map_or(0, |(coin, _)| coin.len() + blank(&here[coin.len()..]));
     let raw = in_groups(&here[from..]).or_else(|| digits(&here[from..]))?;
     let mut end = from + raw.len();
-    let (_, sign) = match ahead {
-        Some(ahead) => ahead,
-        None => {
-            end += blank(&here[end..]);
-            let after = coin(&here[end..])?;
-            end += after.0.len();
-            after
+    // What is paid, where it stands behind the figure.
+    let behind = |end: usize| {
+        let gap = blank(&here[end..]);
+        let (coin, sign) = coin(&here[end + gap..])?;
+        let end = end + gap + coin.len();
+        (!word(here[end..].chars().next())).then_some((end, *sign))
+    };
+    let own = behind(end);
+    // "3191–4576 zł": the one money is that of both ends.
+    let most = JOINTS.iter().find_map(|joint| {
+        let end = own.map_or(end, |(end, _)| end);
+        let from = end + joint.len();
+        let rest = here[end..].strip_prefix(joint)?;
+        // "PLN 50 – PLN 75" says it twice.
+        let again = coin(rest).map_or(0, |(coin, _)| coin.len() + blank(&rest[coin.len()..]));
+        let rest = &rest[again..];
+        let high = in_groups(rest).or_else(|| digits(rest))?;
+        let after = high.len() + blank(&rest[high.len()..]);
+        let after = coin(&rest[after..]).map_or(high.len(), |(coin, _)| after + coin.len());
+        let paid = ahead.is_some() || own.is_some() || after > high.len();
+        let more = formula::amount(high)? > formula::amount(raw)?;
+        let whole = !word(rest[after..].chars().next());
+        (paid && more && whole).then_some((high, from + again + after))
+    });
+    let sign = match (ahead, own, most) {
+        (Some((_, sign)), ..) => *sign,
+        (None, Some((to, sign)), _) => {
+            end = to;
+            sign
+        }
+        (None, None, most) => {
+            let all = &here[..most?.1];
+            COINS.iter().find(|(coin, _)| all.ends_with(coin))?.1
         }
     };
+    let number = |raw: &str| {
+        let number = formula::exact(formula::amount(raw)?)?;
+        Some(display("", &number, region))
+    };
+    if let Some((high, to)) = most {
+        return Some((format!("{}–{} {sign}", number(raw)?, number(high)?), to));
+    }
     if word(here[end..].chars().next()) {
         return None;
     }
-    let number = formula::exact(formula::amount(raw)?)?;
-    Some((format!("{} {sign}", display("", &number, region)), end))
+    Some((format!("{} {sign}", number(raw)?), end))
 }
 
-fn figure(here: &str, region: &str) -> Option<(String, usize)> {
+/// `mark` stands before decimals where this was written, if that is known.
+fn figure(here: &str, region: &str, mark: Option<char>) -> Option<(String, usize)> {
     if let Some(paid) = coined(here, region) {
         return Some(paid);
     }
@@ -339,6 +386,12 @@ fn figure(here: &str, region: &str) -> Option<(String, usize)> {
     }
     let raw = in_groups(here).or_else(|| digits(here))?;
     let tail = &here[raw.len()..];
+    // What the first of a range counts stands behind the second.
+    let high = JOINTS.iter().find_map(|joint| {
+        let rest = tail.strip_prefix(joint)?;
+        Some((joint, digits(rest)?))
+    });
+    let tail = high.map_or(tail, |(joint, high)| &tail[joint.len() + high.len()..]);
     let unit = tail
         .trim_start()
         .split(|c: char| !(c.is_alphabetic() || matches!(c, '%' | '°')))
@@ -359,7 +412,13 @@ fn figure(here: &str, region: &str) -> Option<(String, usize)> {
     if !raw.contains(['.', ',']) && (raw.len() < 4 || raw.len() == 4 && !measured) {
         return None;
     }
-    let n = formula::amount(raw)?;
+    let n = match formula::lone(raw, tail, mark) {
+        _ if raw.matches(['.', ',']).count() != 1 => formula::amount(raw)?,
+        formula::Lone::Decimals => formula::decimal(raw)?,
+        formula::Lone::Thousands => formula::amount(raw)?,
+        // Better the way the page has it than wrong by a thousand.
+        formula::Lone::Unsaid => return None,
+    };
     let number = formula::exact(n)?;
     // "644,10 zł" keeps its cents, and "18,50 kWh" says no more than 18.5.
     let number = if number.contains('.') && !currency(unit) {
@@ -370,7 +429,9 @@ fn figure(here: &str, region: &str) -> Option<(String, usize)> {
     Some((display("", number, region), raw.len()))
 }
 
-fn format_text(text: &str, kept: bool, language: &str, regional: bool) -> String {
+/// `figures` is given where other figures than money are written anew too,
+/// with the mark that stands before their decimals if that is known.
+fn format_text(text: &str, kept: bool, language: &str, figures: Option<Option<char>>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
@@ -384,13 +445,8 @@ fn format_text(text: &str, kept: bool, language: &str, regional: bool) -> String
                 && c.is_ascii_digit()
                 && beyond.is_some_and(|c| c.is_ascii_digit()));
         if starts
-            && let Some((words, len)) = written(here, &text[..at], kept, language).or_else(|| {
-                if regional {
-                    figure(here, language)
-                } else {
-                    None
-                }
-            })
+            && let Some((words, len)) = written(here, &text[..at], kept, language)
+                .or_else(|| figure(here, language, figures?))
         {
             out.push_str(&words);
             at += len;
@@ -413,7 +469,7 @@ fn written(here: &str, before: &str, kept: bool, language: &str) -> Option<(Stri
             .unwrap_or("");
         !word(rest.chars().next()) && !matches!(next, "million" | "billion" | "thousand")
     };
-    for joint in [" to ", "–", "-", " – ", " - ", " bis "] {
+    for joint in JOINTS {
         let Some(rest) = here[a.len..].strip_prefix(joint) else {
             continue;
         };
@@ -548,7 +604,7 @@ pub(super) fn measured(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{local, measured, tidy};
+    use super::{format_text, local, measured, tidy};
 
     #[test]
     fn regional_figures_preserve_model_identifiers_and_dates() {
@@ -573,6 +629,34 @@ mod tests {
             "852 zł, from 1,470 zł or 470 zł"
         );
         assert_eq!(local("1 880 PLN", "pl-PL"), "1\u{a0}880 zł");
+        for from in ["PLN 3191–4576", "3191–4576 zł", "3,191 zł - 4,576 zł"] {
+            assert_eq!(local(from, "en-PL"), "3\u{a0}191–4\u{a0}576 zł", "{from}");
+        }
+    }
+
+    #[test]
+    fn a_figure_is_never_wrong_by_a_thousand() {
+        // One that leaves no doubt says how the others are meant.
+        for (from, to) in [
+            ("14.351 Wh at 3.89 V", "14,351 Wh at 3,89 V"),
+            ("14,351 Wh at 3.89 V", "14 351 Wh at 3,89 V"),
+            ("14.351 Wh at 3,89 V", "14 351 Wh at 3,89 V"),
+            ("0.289 kWh", "0,289 kWh"),
+            ("€1.200", "1 200 €"),
+            ("12,000 km", "12 000 km"),
+            ("4500–5200 kWh", "4 500–5 200 kWh"),
+        ] {
+            let to = to.replace(' ', "\u{a0}");
+            assert_eq!(local(from, "pl").replace(' ', "\u{a0}"), to, "{from}");
+        }
+        // Where nothing says it, it stays as whoever wrote it has it.
+        for same in ["14.351 Wh", "3,692 kg", "1950–1955"] {
+            assert_eq!(local(same, "pl"), same);
+        }
+        assert_eq!(
+            format_text("14.351 Wh, 1,285 m", true, "pl", Some(Some('.'))),
+            "14,351 Wh, 1\u{a0}285 m"
+        );
     }
 
     #[test]
