@@ -454,16 +454,19 @@ impl MadeView {
                     let amount = regional(theirs.as_deref().unwrap_or(amount));
                     format!("{amount} {}", if *over { "over" } else { "left" })
                 });
+                // What is left is less than that while one of them has no price.
                 let unpriced = match worked.unpriced {
-                    0 => String::new(),
-                    n => format!("without {n} that nobody prices"),
+                    0 => None,
+                    1 => Some("one has no price yet".to_owned()),
+                    n => Some(format!("{n} have no price yet")),
                 };
+                let beside: Vec<_> = left.into_iter().chain(unpriced).collect();
                 Drawn::Kit(Kit {
                     name,
                     sum: Sum {
                         says: "in all".into(),
                         comes_to: val(&worked.total),
-                        left: left.unwrap_or(unpriced).into(),
+                        left: beside.join(", ").into(),
                         over: worked.left.is_some_and(|(_, over)| over),
                     },
                     pieces: set.items.iter().enumerate().map(piece).collect(),
