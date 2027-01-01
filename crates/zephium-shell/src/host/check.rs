@@ -370,6 +370,7 @@ impl crate::check::Capture for Surfaces {
 
 impl Surfaces {
     /// How many pages there are besides this one.
+    #[cfg(target_os = "macos")]
     pub(crate) fn exists_but(&self, id: CardId) -> usize {
         let main = self.main.as_ref().map(|main| main.borrow());
         main.map_or(0, |main| {
