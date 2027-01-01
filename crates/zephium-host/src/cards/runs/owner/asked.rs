@@ -878,7 +878,7 @@ impl Person {
                         stages.push(json!({"ms": ms as u64, "made": doc.answer.made(),
                             "got": doc.answer.got(), "planned": doc.answer.planned()}));
                     }
-                    row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
+                    row.document = doc.answer.is_seen().then(|| Arc::new(doc));
                 }
                 look(&row, &mut story, &mut before);
             }
@@ -894,7 +894,7 @@ impl Person {
             keep(&out, words, says, row.asks.as_ref(), &doc);
             let stages = serde_json::to_vec(&stages).unwrap();
             std::fs::write(out.join("stages.json"), stages).unwrap();
-            row.document = (!doc.answer.is_empty()).then(|| Arc::new(doc));
+            row.document = doc.answer.is_seen().then(|| Arc::new(doc));
         }
         look(&row, &mut story, &mut before);
         let searches = |a: &&Activity| matches!(a, Activity::Search(_));

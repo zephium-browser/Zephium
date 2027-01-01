@@ -934,6 +934,8 @@ async fn it_begins_with_its_parts_its_guide_and_every_search_in_one_call() {
     .await
     .unwrap();
     assert_eq!(run.answer().planned()[0].title, "Three to choose from");
+    // It is seen by its name, before any of it is there.
+    assert!(run.answer().is_empty() && run.answer().is_seen());
     assert_eq!(run.state.guides, ["Shop"]);
     assert_eq!(run.state.searches(), 2);
     {

@@ -684,6 +684,12 @@ impl Answer {
         self.blocks.is_empty() && self.made.is_empty()
     }
 
+    /// Whether there is anything of it to see: what was announced stands
+    /// there by its name before any of it has come.
+    pub fn is_seen(&self) -> bool {
+        !self.is_empty() || !self.planned.is_empty()
+    }
+
     /// Whether something stands there that is more than a control.
     pub(super) fn shows(&self) -> bool {
         let shown = |b: &Block| !matches!(b.part, Part::Control { .. });
