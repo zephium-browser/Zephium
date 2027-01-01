@@ -54,6 +54,7 @@ pub struct ExtensionBrowserRequest {
     profile: ProfileId,
     id: ExtensionBrowserRequestId,
     action: ExtensionBrowserRequestAction,
+    deadline: Option<std::time::Instant>,
 }
 
 /// Process-local cancellation fence for automatic sign-in cleanup. It is
@@ -98,7 +99,19 @@ impl ExtensionBrowserRequest {
             profile,
             id,
             action,
+            deadline: None,
         })
+    }
+
+    /// Applies to deferred Shell execution as well as initial delivery.
+    pub fn with_deadline(mut self, deadline: std::time::Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    pub fn has_expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|at| std::time::Instant::now() >= at)
     }
 
     pub const fn profile(&self) -> ProfileId {

@@ -57,8 +57,10 @@ impl Broker {
         };
         let id = RequestId::new(NEXT.fetch_add(1, Ordering::Relaxed))?;
         let request = ExtensionBrowserRequest::new(profile, id, action.clone()).ok()?;
-        self.pending.insert(id, (seq, Instant::now(), action));
-        Some(request)
+        // Reserve five seconds of the host's 20-second timeout for settlement.
+        let admitted = Instant::now();
+        self.pending.insert(id, (seq, admitted, action));
+        Some(request.with_deadline(admitted + Duration::from_secs(15)))
     }
 }
 

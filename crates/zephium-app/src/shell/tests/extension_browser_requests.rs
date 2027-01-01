@@ -910,3 +910,33 @@ fn activating_another_space_requires_the_focused_profile_and_browser_return() {
     assert_eq!(shell.windows.focused().unwrap().active, Some(tab));
     assert_eq!(engine.extension_browser_settlements().len(), 2);
 }
+
+#[test]
+fn expired_worker_creation_cannot_open_a_background_tab() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let original = active_id(&screen);
+    let profile = shell.windows.focused().unwrap().profile;
+    activate_extensions(&mut shell, profile);
+    let request = ExtensionBrowserRequest::new(
+        profile,
+        ExtensionBrowserRequestId::new(1).unwrap(),
+        ExtensionBrowserRequestAction::CreateTab {
+            window: None,
+            url: Some(Arc::from("https://expired.example/")),
+            active: false,
+        },
+    )
+    .unwrap()
+    .with_deadline(std::time::Instant::now());
+    shell.handle(Command::Engine(EngineEvent::ExtensionBrowserRequested {
+        request,
+    }));
+    assert_eq!(active_id(&screen), original);
+    assert_eq!(
+        engine.extension_browser_settlements()[0].2,
+        ExtensionBrowserRequestSettlement::Rejected(
+            ExtensionBrowserRequestRejection::InvalidContext
+        )
+    );
+}
