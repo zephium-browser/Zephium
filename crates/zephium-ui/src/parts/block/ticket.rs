@@ -178,7 +178,9 @@ impl RenderOnce for Tickets {
                             .child(say(hours, text::small(), 1, look.ink.tertiary, s).figures()),
                     )
                     .children(price);
-                out.push((1, pressed(("way", i), row, Deed::Take(i), &self.does)));
+                let (id, name) = (("way", i), ticket.by.name.clone());
+                let row = pressed(id, name, row, Deed::Take(i), &self.does, &look);
+                out.push((1, row));
                 continue;
             }
             let legs = ticket.legs.iter().enumerate().map(|(n, leg)| {
@@ -212,7 +214,9 @@ impl RenderOnce for Tickets {
                         ),
                 )
                 .children(legs);
-            out.push((0, pressed(("way", i), el, Deed::Open(i), &self.does)));
+            let (id, name) = (("way", i), ticket.by.name.clone());
+            let el = pressed(id, name, el, Deed::Open(i), &self.does, &look);
+            out.push((0, el));
         }
         // The one that is taken stands first, wherever it was told.
         out.sort_by_key(|(after, _)| *after);

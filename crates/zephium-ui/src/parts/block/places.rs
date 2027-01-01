@@ -146,7 +146,14 @@ impl Places {
             .absolute()
             .left(s.at(at.0 - wide / 2.))
             .top(s.at(at.1 - high / 2.))
-            .child(pressed(("pin", n), el, Deed::Open(pin.part), &self.does))
+            .child(pressed(
+                ("pin", n),
+                pin.says.clone(),
+                el,
+                Deed::Open(pin.part),
+                &self.does,
+                look,
+            ))
             .into_any_element()
     }
 }

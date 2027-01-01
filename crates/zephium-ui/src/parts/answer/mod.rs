@@ -87,7 +87,7 @@ use gpui::{
 pub use super::found::site_mark;
 use super::{found::lifted, Handler, Typed as _};
 use crate::material::mix;
-use crate::tokens::{radius, space, text, Look, Step};
+use crate::tokens::{radius, size, space, text, Look, Step};
 
 /// The place of a source in the answer, from 1.
 pub type Cite = u16;
@@ -246,7 +246,7 @@ impl Trace {
 }
 
 /// The ring around what has the keyboard, where there is no room for a line.
-fn ringed(el: gpui::StyleRefinement, ring: Hsla) -> gpui::StyleRefinement {
+pub(super) fn ringed(el: gpui::StyleRefinement, ring: Hsla) -> gpui::StyleRefinement {
     el.shadow(vec![gpui::BoxShadow {
         color: ring,
         offset: gpui::point(gpui::px(0.), gpui::px(0.)),
@@ -338,6 +338,8 @@ fn sites(list: Vec<Origin>, named: bool, trace: &Trace, look: &Look, scale: Scal
 /// A button that grows with the canvas.
 pub struct Act {
     pub name: SharedString,
+    /// As much of it as there is room for, when that is not all.
+    pub shown: Option<SharedString>,
     pub sign: Option<crate::sign::Sign>,
     /// Only its sign; the name is read aloud and shown beside it.
     pub bare: bool,
@@ -351,12 +353,24 @@ impl Act {
     pub fn new(name: impl Into<SharedString>, press: Handler) -> Self {
         Self {
             name: name.into(),
+            shown: None,
             sign: None,
             bare: false,
             main: false,
             done: false,
             press: Some(press),
         }
+    }
+    /// No wider than `wide`. What is left out is told beside it.
+    pub fn within(mut self, wide: f32, cx: &App) -> Self {
+        let signed = match self.sign {
+            Some(_) => f32::from(size::icon_s() + space::s6()),
+            None => 0.,
+        };
+        let room = wide - signed - 2. * f32::from(space::s12());
+        let shown = super::found::fit(&self.name, text::label(), room, 1, cx);
+        self.shown = (shown != self.name).then_some(shown);
+        self
     }
     pub fn sign(mut self, sign: crate::sign::Sign) -> Self {
         self.sign = Some(sign);
@@ -374,6 +388,7 @@ impl Act {
     pub fn done(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
+            shown: None,
             sign: Some(crate::sign::Sign::Tick),
             bare: false,
             main: false,
@@ -385,7 +400,7 @@ impl Act {
     pub fn draw(self, id: impl Into<gpui::ElementId>, look: &Look, scale: Scale) -> Stateful<Div> {
         use crate::material::{Reach, Relief};
         use crate::sign::Glyph;
-        use crate::tokens::{size, Depth};
+        use crate::tokens::Depth;
         let h = scale.of(size::control_s() + space::s2());
         let round = h / 2.;
         let m = look.main;
@@ -397,7 +412,8 @@ impl Act {
             (look.ink.secondary, look.ink.secondary)
         };
         let alone = self.bare && self.sign.is_some();
-        let tip = self.name.clone();
+        let (tip, is_cut) = (self.name.clone(), self.shown.is_some());
+        let shown = self.shown.unwrap_or_else(|| self.name.clone());
         let hover = if self.main {
             m.hover_top
         } else {
@@ -441,7 +457,7 @@ impl Act {
             }))
             .when(!alone, |el| {
                 el.child(
-                    words(self.name, text::small(), 1, ink, scale)
+                    words(shown.clone(), text::small(), 1, ink, scale)
                         .font_weight(gpui::FontWeight(text::label().weight)),
                 )
             });
@@ -453,8 +469,8 @@ impl Act {
         } else {
             el
         };
-        let el = el.when(alone, |el| {
-            el.tooltip(move |_, cx| super::Tooltip::new(tip.clone()).view(cx))
+        let el = el.when(alone || is_cut, |el| {
+            el.tooltip(move |_, cx| super::Tooltip::new(tip.clone()).wrapped().view(cx))
         });
         let Some(press) = self.press else { return el };
         let key = press.clone();

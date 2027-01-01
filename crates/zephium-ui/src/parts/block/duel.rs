@@ -130,7 +130,7 @@ impl Duel {
     #[must_use]
     pub fn within(mut self, high: f32, cx: &App) -> Self {
         /// Fewer say too little of two.
-        const LEAST: usize = 3;
+        const LEAST: usize = 5;
         while self.by.len() > LEAST && self.height(cx) > high {
             self.by.pop();
         }
@@ -184,10 +184,12 @@ impl Duel {
                     .child(say(name, text::heading(), most, look.ink.primary, s).text_center()),
             )
             .when(!why.is_empty(), |el| {
+                let wide = even(&why, text::body(), self.room(), cx);
                 let why = say(why, text::body(), 3, look.ink.secondary, s).text_center();
-                el.child(why.mt(s.at(6.)).w(s.at(self.room())))
+                el.child(why.mt(s.at(6.)).w(s.at(wide)))
             });
-        pressed(("side", at), el, Deed::Take(at), &self.does)
+        let called = held.name.clone();
+        pressed(("side", at), called, el, Deed::Take(at), &self.does, look)
     }
 
     fn cell(&self, by: &Measure, cell: &Measured, look: &Look, cx: &App) -> Div {

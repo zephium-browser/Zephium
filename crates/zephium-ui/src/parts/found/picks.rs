@@ -6,20 +6,31 @@ use super::*;
 use crate::tokens::{radius, text, ActiveLook};
 use gpui::{relative, IntoElement, RenderOnce, Window};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Size {
+    /// The one they would take.
+    First,
+    Other,
+    /// One of a few places, each as good an answer as the others.
+    Place,
+}
+
 #[derive(Clone, IntoElement)]
 pub struct Pick {
     /// For whom it is the best, or its place among them.
     pub role: SharedString,
     pub name: SharedString,
     pub why: SharedString,
-    /// The signs of those who say so, before that.
+    /// Who says so, and their signs before that.
+    pub by: SharedString,
     pub marks: Vec<Arc<RenderImage>>,
     pub price: SharedString,
+    /// The same as it was said, where that is in another money.
+    pub costs: SharedString,
     pub picture: Still,
     /// None of them is there yet.
     pub coming: bool,
-    /// The one they would take.
-    pub first: bool,
+    pub size: Size,
     /// Others here are shown, so a place is kept for it.
     pub seen: bool,
     pub wide: f32,
@@ -31,28 +42,40 @@ impl Pick {
     const PAD: f32 = 10.;
     const BETWEEN: f32 = 16.;
     const MARK: f32 = 15.;
+    /// Over who says so.
+    const UNDER: f32 = 4.;
 
     /// How wide and how high it is seen.
     fn place(&self) -> (f32, f32) {
-        match (self.seen, self.first) {
-            (false, _) => (0., 0.),
-            (_, true) => (152., 116.),
-            (_, false) => (84., 64.),
+        match self.size {
+            _ if !self.seen => (0., 0.),
+            Size::First => (184., 138.),
+            Size::Other => (84., 64.),
+            // No larger than what is shown of them is sharp.
+            Size::Place => (92., 92.),
         }
     }
 
     fn name_step(&self) -> crate::tokens::Step {
-        match self.first {
-            true => text::title(),
-            false => text::label(),
+        match self.size {
+            Size::First => text::heading(),
+            Size::Place => text::title(),
+            Size::Other => text::label(),
+        }
+    }
+
+    fn why_step(&self) -> crate::tokens::Step {
+        match self.size {
+            Size::First => text::reading(),
+            Size::Place => text::body(),
+            Size::Other => text::small(),
         }
     }
 
     fn says(&self) -> usize {
-        if self.first {
-            3
-        } else {
-            2
+        match self.size {
+            Size::First => 3,
+            _ => 2,
         }
     }
 
@@ -62,16 +85,23 @@ impl Pick {
         self.wide - seen
     }
 
-    /// How wide what is said of it can be.
-    fn said(&self) -> f32 {
-        self.room() - self.marks.len() as f32 * (Self::MARK + 6.)
+    /// How wide what it costs is, at the right of everything else.
+    fn aside(&self, cx: &App) -> f32 {
+        let price = width(&self.price, self.name_step(), cx);
+        price.max(width(&self.costs, text::small(), cx)).ceil()
     }
 
-    fn named(&self, cx: &App) -> f32 {
-        match self.price.is_empty() {
-            true => self.room(),
-            false => self.room() - width(&self.price, self.name_step(), cx) - 14.,
+    /// The room for the words beside that.
+    fn words(&self, cx: &App) -> f32 {
+        match self.aside(cx) {
+            0. => self.room(),
+            aside => self.room() - aside - 20.,
         }
+    }
+
+    /// How wide the names of those who say so can be.
+    fn whose(&self, cx: &App) -> f32 {
+        self.words(cx) - self.marks.len() as f32 * (Self::MARK + 6.)
     }
 
     pub fn height(&self, cx: &App) -> f32 {
@@ -80,13 +110,16 @@ impl Pick {
             lines(&words, step, room, most, cx)
         };
         let words = match self.coming {
-            true => high(self.name_step(), 1) + high(text::small(), self.says()),
+            true => high(self.name_step(), 1) + high(self.why_step(), self.says()),
             false => {
+                let room = self.words(cx);
                 let role = usize::from(!self.role.is_empty());
-                let name = count(&self.name, self.name_step(), self.named(cx), 2).max(1);
-                let why = count(&self.why, text::small(), self.said(), self.says());
-                let top = if self.marks.is_empty() { 0. } else { 4. };
-                high(text::small(), role + why) + high(self.name_step(), name) + top
+                let name = count(&self.name, self.name_step(), room, 2).max(1);
+                let why = count(&self.why, self.why_step(), room, self.says());
+                let by = usize::from(!self.by.is_empty());
+                let top = if by > 0 { Self::UNDER } else { 0. };
+                let words = high(self.name_step(), name) + high(self.why_step(), why);
+                words + high(text::small(), role + by) + top
             }
         };
         words.max(self.place().1) + 2. * Self::PAD
@@ -98,7 +131,7 @@ impl RenderOnce for Pick {
         let look = cx.look();
         let s = self.scale;
         let (wide, tall) = self.place();
-        let (room, named, step) = (self.room(), self.named(cx), self.name_step());
+        let (room, step) = (self.words(cx), self.name_step());
         let says = self.says();
         let bar = |part: f32, step: crate::tokens::Step| {
             let bar = div().h(s.of(step.size) * 0.62).w(relative(part));
@@ -109,35 +142,51 @@ impl RenderOnce for Pick {
         let words = match self.coming {
             true => words
                 .child(bar(0.46, step))
-                .children((0..says).map(|i| bar(0.94 - 0.2 * i as f32, text::small()))),
+                .children((0..says).map(|i| bar(0.94 - 0.2 * i as f32, self.why_step()))),
             false => {
-                let name = fit(&self.name, step, named, 2, cx);
-                let why = fit(&self.why, text::small(), self.said(), says, cx);
-                let price = say(self.price, step, 1, look.ink.primary, s);
-                let head = div()
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(s.at(14.))
-                    .child(say(name, step, 2, look.ink.primary, s).max_w(s.at(named)))
-                    .child(price.flex_none().figures());
+                let name = fit(&self.name, step, room, 2, cx);
+                let why_step = self.why_step();
+                let why = fit(&self.why, why_step, room, says, cx);
+                let by = fit(&self.by, text::small(), self.whose(cx), 1, cx);
+                let role = Some(&self.role).filter(|role| !role.is_empty());
+                let role = role.map(|role| {
+                    let role = fit(role, text::small(), room, 1, cx);
+                    say(role, text::small(), 1, look.ink.tertiary, s)
+                });
                 words
-                    .when(!self.role.is_empty(), |el| {
-                        let role = fit(&self.role, text::small(), room, 1, cx);
-                        el.child(say(role, text::small(), 1, look.ink.tertiary, s))
-                    })
-                    .child(head)
+                    .children(role)
+                    .child(say(name, step, 2, look.ink.primary, s))
                     .when(!why.is_empty(), |el| {
-                        let marks = self.marks.into_iter();
+                        el.child(say(why, why_step, says, look.ink.secondary, s))
+                    })
+                    .when(!by.is_empty(), |el| {
                         let mark = |mark| site_mark(Some(mark), Self::MARK, &look, s);
-                        let marks: Vec<_> = marks.map(mark).collect();
-                        let top = if marks.is_empty() { 0. } else { 4. };
-                        let why = say(why, text::small(), says, look.ink.secondary, s);
-                        let row = div().flex().items_center().gap(s.at(6.)).mt(s.at(top));
-                        el.child(row.children(marks).child(why.min_w_0()))
+                        let marks: Vec<_> = self.marks.into_iter().map(mark).collect();
+                        let by = say(by, text::small(), 1, look.ink.tertiary, s);
+                        let row = div().flex().items_center().gap(s.at(6.));
+                        let row = row.mt(s.at(Self::UNDER)).children(marks);
+                        el.child(row.child(by.min_w_0()))
                     })
             }
         };
+        // It stands beside the name, whatever is said over that.
+        let aside = (!self.coming && !self.price.is_empty()).then(|| {
+            let over = if self.role.is_empty() { 0 } else { 1 };
+            let price = say(self.price, step, 1, look.ink.primary, s).figures();
+            let costs = Some(self.costs).filter(|costs| !costs.is_empty());
+            let costs = costs.map(|costs| {
+                let costs = say(costs, text::small(), 1, look.ink.tertiary, s);
+                costs.figures()
+            });
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .pt(s.at(high(text::small(), over)))
+                .child(price)
+                .children(costs)
+        });
         let picture = Pane {
             still: match self.coming {
                 true => Still::Coming,
@@ -157,5 +206,6 @@ impl RenderOnce for Pick {
                 el.child(place.child(picture.whole()))
             })
             .child(words)
+            .children(aside)
     }
 }

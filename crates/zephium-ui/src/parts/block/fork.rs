@@ -87,7 +87,8 @@ impl RenderOnce for Fork {
                 )
                 .child(say(asked.clone(), text::body(), 1, look.ink.tertiary, s))
                 .child(say(said.clone(), text::label(), 1, look.ink.secondary, s).flex_none());
-            pressed(("said", i), el, Deed::Step(i), &self.does)
+            let called = format!("{asked} {said}");
+            pressed(("said", i), called, el, Deed::Step(i), &self.does, &look)
         });
         let said: Vec<_> = said.collect();
         let told = |words: &SharedString, step, most: usize, ink| {
@@ -116,7 +117,8 @@ impl RenderOnce for Fork {
                                 .size(s.at(14.))
                                 .color(look.ink.tertiary),
                         );
-                    pressed(("answer", i), el, Deed::Say(i), &self.does)
+                    let (id, words) = (("answer", i), words.clone());
+                    pressed(id, words, el, Deed::Say(i), &self.does, &look)
                 });
                 div()
                     .child(told(&self.asks, text::heading(), 3, look.ink.primary))

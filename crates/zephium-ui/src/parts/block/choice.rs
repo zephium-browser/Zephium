@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::material::{Lit as _, Reach, Relief};
-use crate::parts::found::Pane;
+use crate::parts::found::{width, Pane};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line, motion};
 use gpui::{px, Animation, AnimationExt as _, IntoElement, RenderOnce};
@@ -58,12 +58,18 @@ const LEAST: f32 = 300.;
 const IN: f32 = 28.;
 const FACTS: usize = 5;
 const FACT: f32 = 32.;
+/// Between what a fact is called and what it says.
+const ASIDE: f32 = 20.;
 const FOOT: f32 = 48.;
 /// One of the others.
 const OTHER: f32 = 108.;
 const SMALL: f32 = OTHER - 2. * EDGE;
 /// The same where none of them is seen and none has a price.
 const TOLD: f32 = 68.;
+
+fn fact_high(lines: usize) -> f32 {
+    FACT + high(text::body(), lines - 1)
+}
 
 impl Choice {
     pub const WIDE: f32 = WIDE;
@@ -93,6 +99,26 @@ impl Choice {
         }
     }
 
+    /// What a fact says, as it is set beside its name, and on how many lines.
+    fn fact((name, value): &(SharedString, Val), room: f32, cx: &App) -> (SharedString, usize) {
+        let Val::Is(value) = value else {
+            return (SharedString::default(), 1);
+        };
+        let room = room - width(name, text::body(), cx) - ASIDE;
+        let value = fit(value, text::body(), room, 2, cx);
+        let on = lines(&value, text::body(), room, 2, cx).max(1);
+        (value, on)
+    }
+
+    fn facts(pick: &Pick, cx: &App) -> f32 {
+        let room = Self::room(pick);
+        let high = |fact| {
+            let (_, lines) = Self::fact(fact, room, cx);
+            fact_high(lines)
+        };
+        pick.facts.iter().take(FACTS).map(high).sum()
+    }
+
     fn words(pick: &Pick, cx: &App) -> f32 {
         let room = Self::room(pick);
         let role = match pick.role.is_empty() && pick.rating == Val::None {
@@ -102,7 +128,7 @@ impl Choice {
         let name = lines(&pick.name, text::heading(), room, 2, cx);
         let why = lines(&pick.why, text::reading(), room, 4, cx);
         let why = high(text::reading(), why) + if why > 0 { 10. } else { 0. };
-        let facts = pick.facts.len().min(FACTS) as f32 * FACT;
+        let facts = Self::facts(pick, cx);
         let told = role + high(text::heading(), name) + why + FOOT;
         let told = match pick.is_seen() {
             true if facts > 0. => told + facts + 18.,
@@ -178,14 +204,22 @@ impl Choice {
             ))
             .children(rated(&pick.rating, look, s));
         let facts = pick.facts.iter().take(FACTS).enumerate();
-        let facts = facts.map(|(n, (name, value))| {
-            let value = val(value, text::body(), look.ink.primary, 64., look, s);
+        let facts = facts.map(|(n, fact)| {
+            let (name, value) = fact;
+            let (said, lines) = Self::fact(fact, room, cx);
+            let value = match value {
+                Val::Is(_) => {
+                    let said = say(said, text::body(), lines, look.ink.primary, s);
+                    Some(said.figures().text_right())
+                }
+                value => val(value, text::body(), look.ink.primary, 64., look, s),
+            };
             div()
-                .h(s.at(FACT))
+                .h(s.at(fact_high(lines)))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(s.at(16.))
+                .gap(s.at(ASIDE - 2.))
                 // Beside the words the first of them begins without a line.
                 .when(is_seen || n > 0, |el| {
                     el.border_t(line::edge()).border_color(look.guide)
@@ -247,7 +281,8 @@ impl Choice {
             .bg(look.fill.card)
             .lit(corner, look.edge(Relief::Raised, Reach::Control))
             .child(shown);
-        pressed(("pick", at), card, Deed::Open(at), &self.does)
+        let name = pick.name.clone();
+        pressed(("pick", at), name, card, Deed::Open(at), &self.does, look)
     }
 
     fn foot(&self, pick: &Pick, room: f32, look: &Look, cx: &App) -> Div {
@@ -326,7 +361,8 @@ impl Choice {
                 el.child(place.size(s.at(SMALL)).child(seen(pick, s)))
             })
             .child(words);
-        pressed(("pick", at), card, Deed::Take(at), &self.does)
+        let name = pick.name.clone();
+        pressed(("pick", at), name, card, Deed::Take(at), &self.does, look)
     }
 }
 

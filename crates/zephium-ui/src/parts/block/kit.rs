@@ -102,7 +102,8 @@ impl Kit {
                     }),
             )
             .children(price);
-        pressed(("piece", piece.id), el, Deed::Open(piece.id), &piece.does)
+        let (id, deed) = (("piece", piece.id), Deed::Open(piece.id));
+        pressed(id, piece.name.said(), el, deed, &piece.does, look)
     }
 
     fn rows(&self, cx: &App) -> Vec<f32> {

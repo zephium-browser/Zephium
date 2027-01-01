@@ -188,7 +188,8 @@ impl RenderOnce for Compare {
                 .when(!note.is_empty(), |el| {
                     el.child(say(note, text::small(), 1, look.ink.tertiary, s).mt(s.at(2.)))
                 });
-            pressed(("held", i), el, Deed::Take(i), &self.does)
+            let called = held.name.clone();
+            pressed(("held", i), called, el, Deed::Take(i), &self.does, &look)
         });
         let heads: Vec<_> = heads.collect();
         let rows = self.by.iter().map(|by| {

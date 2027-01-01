@@ -87,7 +87,8 @@ impl Piece {
                 .child(Glyph::new(sign).size(s.at(14.)).color(look.ink.secondary));
             let deed = Deed::Swap { part: self.id, by };
             let id = ("swap", self.id * 2 + usize::from(by > 0));
-            pressed(id, el, deed, &self.does)
+            let name = if by > 0 { "Next one" } else { "The one before" };
+            pressed(id, name, el, deed, &self.does, look)
         };
         let told = say(
             format!("{} of {of}", at + 1),
@@ -200,6 +201,7 @@ impl RenderOnce for Piece {
             .h(s.at(self.high))
             .flex_none()
             .child(tile);
-        pressed(("piece", self.id), tile, Deed::Open(self.id), &self.does)
+        let (id, deed) = (("piece", self.id), Deed::Open(self.id));
+        pressed(id, self.name.said(), tile, deed, &self.does, &look)
     }
 }

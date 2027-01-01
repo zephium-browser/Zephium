@@ -99,7 +99,10 @@ impl RenderOnce for Steps {
             };
             // A press on one that is done goes back to it.
             let to = if done { n } else { n + 1 };
-            let mark = pressed(("step", n), mark, Deed::Take(to), &self.does);
+            let mark = {
+                let name = format!("{}. {}", n + 1, step.does);
+                pressed(("step", n), name, mark, Deed::Take(to), &self.does, &look)
+            };
             let (ink, quiet) = match done {
                 true => (look.ink.tertiary, look.ink.tertiary),
                 false => (look.ink.primary, look.ink.secondary),

@@ -120,6 +120,7 @@ impl RenderOnce for One {
             .when(!self.of.name.is_empty(), |el| {
                 el.child(whose(&self.of, wide, &look, s, cx).mt(s.at(12.)))
             });
-        pressed(("one", self.id), el, Deed::Open(self.id), &self.does)
+        let (id, deed) = (("one", self.id), Deed::Open(self.id));
+        pressed(id, self.name.clone(), el, deed, &self.does, &look)
     }
 }

@@ -8,11 +8,12 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, App, Div, ElementId, Hsla, InteractiveElement as _, ParentElement, RenderImage,
+    div, App, Div, ElementId, Hsla, InteractiveElement as _, ParentElement, RenderImage, Role,
     SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use super::found::{fit, high, lines, say, site_mark, Scale, Still, Whose};
+use super::answer::ringed;
+use super::found::{even, fit, high, lines, say, site_mark, Scale, Still, Whose};
 use super::Typed as _;
 use crate::tokens::{radius, text, ActiveLook as _, Look, Step};
 
@@ -89,6 +90,11 @@ impl Val {
             _ => None,
         }
     }
+
+    /// The same read aloud.
+    fn said(&self) -> SharedString {
+        self.known().cloned().unwrap_or_default()
+    }
 }
 
 impl<T: Into<SharedString>> From<T> for Val {
@@ -151,21 +157,39 @@ fn whose(of: &Whose, wide: f32, look: &Look, s: Scale, cx: &App) -> Div {
         .child(say(name, text::small(), 1, look.ink.tertiary, s))
 }
 
-/// `el` that does something when it is pressed.
-fn pressed(id: impl Into<ElementId>, el: Div, deed: Deed, does: &Option<Does>) -> gpui::AnyElement {
+/// `el` that does something when it is pressed, or reached with the keys. It is
+/// called `name` where it is read aloud.
+fn pressed(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    el: Div,
+    deed: Deed,
+    does: &Option<Does>,
+    look: &Look,
+) -> gpui::AnyElement {
     use gpui::IntoElement as _;
     let el = el.id(id);
-    match does.clone() {
-        None => el.into_any_element(),
-        Some(does) => el
-            .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| {
+    let Some(does) = does.clone() else {
+        return el.into_any_element();
+    };
+    let (ring, key, again) = (look.focus, does.clone(), deed.clone());
+    el.role(Role::Button)
+        .aria_label(name.into())
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(move |el| ringed(el, ring))
+        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            does(deed.clone(), window, cx);
+        })
+        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                 cx.stop_propagation();
-                does(deed.clone(), window, cx);
-            })
-            .into_any_element(),
-    }
+                key(again.clone(), window, cx);
+            }
+        })
+        .into_any_element()
 }
 
 /// What stands where a picture would, when there is none: the thing by its

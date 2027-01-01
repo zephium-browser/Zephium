@@ -136,7 +136,6 @@ impl Works {
                 high,
                 ways: &ways,
                 group: &group,
-                groups: self.groups.len(),
                 wide: self.wide,
             })
         };
@@ -277,7 +276,18 @@ impl Works {
             .child(Glyph::new(sign).size(s.at(15.)).color(ink));
         let none = None;
         let does = if to.is_some() { &self.does } else { &none };
-        pressed(("turn", id), el, Deed::Step(to.unwrap_or(0)), does)
+        let name = match sign {
+            Sign::Previous => "The step before",
+            _ => "Next step",
+        };
+        pressed(
+            ("turn", id),
+            name,
+            el,
+            Deed::Step(to.unwrap_or(0)),
+            does,
+            look,
+        )
     }
 
     fn told(&self, look: &Look, cx: &App) -> Option<Div> {
@@ -366,7 +376,8 @@ impl Works {
             let bar = div().h(s.at(TRACK)).w_full().rounded_full().bg(ink);
             // It is thin to look at and not to press.
             let el = div().flex_1().py(s.at(10.)).my(s.at(-10.)).child(bar);
-            pressed(("step", n), el, Deed::Step(n), &self.does)
+            let name = format!("Step {}", n + 1);
+            pressed(("step", n), name, el, Deed::Step(n), &self.does, look)
         });
         let track: Vec<_> = track.collect();
         Some(
@@ -438,27 +449,23 @@ impl RenderOnce for Works {
                 dot: true,
             });
         }
-        let groups = laid
-            .groups
-            .iter()
-            .zip(&self.groups)
-            .filter_map(|(b, name)| {
-                let b = b.as_ref()?;
-                let name = say(name.clone(), text::small(), 1, look.ink.tertiary, s);
-                Some(
-                    div()
-                        .absolute()
-                        .left(s.at(b.x))
-                        .top(s.at(b.y))
-                        .w(s.at(b.w))
-                        .h(s.at(b.h))
-                        .rounded(s.of(radius::card()))
-                        .bg(look.ink.primary.opacity(GROUP))
-                        .px(s.at(14.))
-                        .pt(s.at(6.))
-                        .child(name),
-                )
-            });
+        let groups = laid.groups.iter().filter_map(|(g, b)| {
+            let name = self.groups.get(*g)?.clone();
+            let name = say(name, text::small(), 1, look.ink.tertiary, s);
+            Some(
+                div()
+                    .absolute()
+                    .left(s.at(b.x))
+                    .top(s.at(b.y))
+                    .w(s.at(b.w))
+                    .h(s.at(b.h))
+                    .rounded(s.of(radius::card()))
+                    .bg(look.ink.primary.opacity(GROUP))
+                    .px(s.at(14.))
+                    .pt(s.at(6.))
+                    .child(name),
+            )
+        });
         let groups: Vec<_> = groups.collect();
         let parts = self.parts.iter().zip(&laid.parts).enumerate().map(|(i, (part, b))| {
             let room = b.w - 2. * IN;
@@ -488,7 +495,7 @@ impl RenderOnce for Works {
                 .when(!part.what.is_empty(), |el| {
                     el.child(say(part.what.clone(), text::small(), 2, second, s))
                 });
-            let el = pressed(("part", i), el, Deed::Look(i), &self.does);
+            let el = pressed(("part", i), part.name.clone(), el, Deed::Look(i), &self.does, &look);
             div().absolute().left(s.at(b.x)).top(s.at(b.y)).child(el)
         });
         let parts: Vec<_> = parts.collect();
@@ -500,24 +507,29 @@ impl RenderOnce for Works {
             .zip(&laid.lines)
             .enumerate()
             .filter(|(_, (w, _))| !w.says.is_empty());
-        let said = said.map(|(i, (way, l))| {
+        let said = said.filter_map(|(i, (way, l))| {
             let on = at == Some(Spot::Way(i));
             let ink = match (on, at.is_some()) {
                 (true, _) => look.ink.on_ink,
                 (_, true) => look.ink.tertiary,
                 _ => look.ink.secondary,
             };
-            let wide = crate::parts::found::width(&way.says, text::small(), cx) + 12.;
+            // Longer than the line, it is told where one stands on it.
+            let wide = crate::parts::found::width(&way.says, text::small(), cx);
+            if wide > l.room {
+                return None;
+            }
+            let wide = wide + 12.;
             // It lies on the line, so it has the ground of where it stands.
             let ground = look.tone.well;
-            let within = |b: &Option<lay::Box>| b.as_ref().is_some_and(|b| b.has(l.says));
+            let within = |(_, b): &(usize, lay::Box)| b.has(l.says);
             let ground = match laid.groups.iter().any(within) {
                 true => ground.blend(look.ink.primary.opacity(GROUP)),
                 false => ground,
             };
             let ground = if on { look.ink.primary } else { ground };
             let wide = if on { wide + 8. } else { wide };
-            div()
+            let el = div()
                 .absolute()
                 .left(s.at(l.says.0 - wide / 2.))
                 .top(s.at(l.says.1 - 11.))
@@ -528,7 +540,8 @@ impl RenderOnce for Works {
                 .justify_center()
                 .bg(ground)
                 .rounded_full()
-                .child(say(way.says.clone(), text::small(), 1, ink, s))
+                .child(say(way.says.clone(), text::small(), 1, ink, s));
+            Some(el)
         });
         let said: Vec<_> = said.collect();
         let told = self.told(&look, cx);
