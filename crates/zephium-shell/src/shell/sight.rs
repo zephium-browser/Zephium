@@ -612,6 +612,18 @@ impl Shell {
         });
     }
 
+    /// Goes only as far as it takes to have all of this in sight.
+    pub(super) fn see_all_of(&mut self, at: Rect, cx: &mut Context<Self>) {
+        let area = self.area();
+        self.canvas.update(cx, |canvas, cx| {
+            let now = canvas.camera();
+            if !camera::shows(now, at, area) {
+                let around = at.expand(Point::new(24., 24.));
+                canvas.glide(camera::reveal(now, around, area), cx);
+            }
+        });
+    }
+
     /// Whoever leaves the open card comes back to where it stands: to what
     /// they saw before it, if that shows it, and otherwise to its row. One
     /// that goes away leaves what they saw, or where nothing is there any

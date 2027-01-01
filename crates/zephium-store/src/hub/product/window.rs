@@ -86,6 +86,8 @@ pub enum CanvasEdit {
     },
     /// Direct typing in a note already open on the canvas.
     TypedNote(ResourceId, String),
+    /// A new note as large as a page.
+    Paper(String),
     /// A note an agent put there, originating from that agent's card.
     NoteBy(CardId, String),
     /// One agent goes on where another stopped: what lies here because of the
@@ -532,6 +534,7 @@ impl Edit<'_> {
                 | CanvasEdit::Intent(Intent::Open { .. })
                 | CanvasEdit::FileNote(_, _, true)
                 | CanvasEdit::Note { note: None, .. }
+                | CanvasEdit::Paper(_)
                 | CanvasEdit::DropText(..)
                 | CanvasEdit::Media { .. }
                 | CanvasEdit::Document(_, _, None)
@@ -872,6 +875,8 @@ impl Edit<'_> {
             CanvasEdit::Grow(card, (width, height)) => {
                 let old = canvas::card(db, w, card)?.ok_or(DbError::QueryReturnedNoRows)?;
                 let (width, height) = match old.kind {
+                    // A table is as large as it was measured.
+                    CardKind::Note(_) if width > NOTE_WIDEST => (width, height),
                     // Only taller: written in, it takes the room it needs.
                     CardKind::Note(_) => (old.bounds.width, height.max(old.bounds.height)),
                     CardKind::AgentSession(_) => (width, height),
@@ -986,6 +991,9 @@ impl Edit<'_> {
             }
             CanvasEdit::TypedNote(id, text) => self.note(w, Some(id), text, None, Origin::Field),
             CanvasEdit::Note { note, text } => self.note(w, note, text, None, Origin::Field),
+            CanvasEdit::Paper(text) => {
+                self.note_sized(w, None, text, None, Origin::Field, Some(DOCUMENT))
+            }
             CanvasEdit::NoteBy(agent, text) => self.note(w, None, text, None, Origin::Agent(agent)),
             CanvasEdit::GoesOn { from, to } => {
                 for card in [from, to] {
@@ -1128,12 +1136,11 @@ impl Edit<'_> {
                     return Err(DbError::InvalidQuery);
                 };
                 let (kind, width, height) = match (asset.width, asset.height) {
-                    (Some(a), Some(b)) if a > 0 => (
-                        CardKind::Image(id),
-                        320,
-                        (320 * b / a).clamp(120, 480) as u16,
-                    ),
-                    _ => (CardKind::File(id), 260, 76),
+                    (Some(a), Some(b)) if a > 0 => {
+                        let (width, height) = picture_size(a, b);
+                        (CardKind::Image(id), width, height)
+                    }
+                    _ => (CardKind::File(id), FILE.0, FILE.1),
                 };
                 let bounds = Bounds {
                     x: x.saturating_sub(i32::from(width) / 2),
@@ -1172,7 +1179,19 @@ impl Edit<'_> {
         at: Option<Bounds>,
         origin: Origin,
     ) -> Result<()> {
-        require(text(&body, 64 * 1024))?;
+        self.note_sized(w, id, body, at, origin, None)
+    }
+
+    fn note_sized(
+        &mut self,
+        w: WorkspaceId,
+        id: Option<ResourceId>,
+        body: String,
+        at: Option<Bounds>,
+        origin: Origin,
+        size: Option<(u16, u16)>,
+    ) -> Result<()> {
+        require(text(&body, MAX_CANVAS_NOTE))?;
         let title = body
             .lines()
             .find(|line| !line.trim().is_empty())
@@ -1185,10 +1204,13 @@ impl Edit<'_> {
         // One with only the sign of a heading is not written yet.
         let title = if title.is_empty() {
             "Note".into()
+        } else if title.starts_with('|') {
+            "Table".into()
         } else {
             title
         };
-        let (_, height) = zephium_core::product::note_size(&body);
+        let size = size.unwrap_or_else(|| note_size(&body));
+        let is_table = size.0 > NOTE_WIDEST;
         let node = |kind: &str, content, text| DocumentNode {
             kind: kind.into(),
             content,
@@ -1222,7 +1244,7 @@ impl Edit<'_> {
                 kind: CardKind::Note(note),
                 title,
             };
-            return self.open_sized(Open::Batch(vec![(item, at)]), origin, height);
+            return self.open_sized(Open::Batch(vec![(item, at)]), origin, size);
         };
         let key = id.to_string();
         let db = self.db;
@@ -1256,10 +1278,23 @@ impl Edit<'_> {
         self.changes.push(Change::Resource(id));
         for card in cards {
             // Keep a person's placement intact, including a deliberate resize.
+            // A document stays as large as it is, and so does the measured
+            // width of a table.
             db.execute(
-                "UPDATE placements SET bounds=json_set(bounds,'$.height',?3)
-                WHERE workspace=?1 AND card=?2 AND personal=0 AND removed=0",
-                params![w.to_string(), card.to_string(), height],
+                "UPDATE placements SET bounds=json_set(bounds,'$.height',?3,
+                    '$.width',CASE WHEN (bounds ->> '$.width'>?5)=?6
+                        THEN bounds ->> '$.width' ELSE ?4 END)
+                WHERE workspace=?1 AND card=?2 AND personal=0 AND removed=0
+                    AND (?6 OR bounds ->> '$.width'<>?7)",
+                params![
+                    w.to_string(),
+                    card.to_string(),
+                    size.1,
+                    size.0,
+                    NOTE_WIDEST,
+                    is_table,
+                    DOCUMENT.0
+                ],
             )?;
             db.execute(
                 "UPDATE cards SET title=?2 WHERE id=?1",

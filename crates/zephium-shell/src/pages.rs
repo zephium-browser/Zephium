@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, img, px, AnyElement, App, Bounds, FocusHandle, Hsla, IntoElement, ParentElement, Pixels,
-    RenderImage, Size, Styled, Window,
+    RenderImage, Size, Styled, StyledImage as _, Window,
 };
 
 pub use crate::model::CardId;
@@ -499,12 +499,14 @@ impl Surfaces {
     }
     /// The page of a card that is open in this window.
     pub fn item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
+        #[cfg(test)]
+        if self.stand_ins.contains_key(&id) {
+            return Some(u128::from_be_bytes(id.bytes()).into());
+        }
         Some(self.main.as_ref()?.borrow().resident(id)?.item)
     }
     pub(crate) fn owns_item(&self, id: CardId, item: zephium_core::ids::ItemId) -> bool {
-        self.main
-            .as_ref()
-            .is_some_and(|m| m.borrow().resident(id).is_some_and(|p| p.item == item))
+        self.item(id) == Some(item)
     }
     /// Whether a page is seen somewhere within `at`.
     pub fn lies_under(&self, at: Bounds<Pixels>) -> bool {
@@ -1019,9 +1021,10 @@ impl Surfaces {
         };
         #[cfg(target_os = "macos")]
         surface.drawn_by(window.current_view());
-        // Open, a pinch zooms the page. On the canvas it zooms the canvas.
         surface.pdf_input(main.core.pdf_input(id));
-        surface.pinch_zooms(live.foot);
+        // Open, a pinch and the wheel are the page's. On the canvas they are
+        // the canvas's first.
+        surface.alone(live.foot);
         let placed = surface.place(placement, window).and_then(|_| {
             if main.covered {
                 surface.hide()
@@ -1324,7 +1327,9 @@ fn picture_div(live: Live, picture: Option<&Arc<RenderImage>>) -> gpui::Div {
         .h(b.size.height)
         .bg(gpui::white());
     if let Some(picture) = picture {
-        page = page.child(img(picture.clone()).size_full());
+        // One that was taken in another shape is cut, and has no edge.
+        let picture = img(picture.clone()).object_fit(gpui::ObjectFit::Cover);
+        page = page.child(picture.size_full());
     }
     div()
         .absolute()

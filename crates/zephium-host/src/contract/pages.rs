@@ -348,11 +348,23 @@ impl Page {
         (self.scope, self.app.as_ref().map(|lease| lease.1))
     }
 
+    /// Nothing of a page is in the window before its document is. Until then
+    /// its place is drawn by the window itself.
+    #[cfg(debug_assertions)]
+    pub fn has_come(&self) -> bool {
+        self.presented.is_some() || self.pending.is_some()
+    }
+
     #[cfg(debug_assertions)]
     pub fn presentation_status(&self) -> String {
         format!(
-            "shown={} frames={} presented={:?} pending={:?}",
-            self.shown, self.frames, self.presented, self.pending
+            "shown={} frames={} presented={:?} pending={:?} loading={} failed={}",
+            self.shown,
+            self.frames,
+            self.presented,
+            self.pending,
+            self.state.loading,
+            self.state.failed
         )
     }
 

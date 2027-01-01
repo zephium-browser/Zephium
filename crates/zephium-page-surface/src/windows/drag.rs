@@ -29,6 +29,13 @@ use windows::{
 thread_local! {
     /// Who is told about what is dragged over each window's canvas.
     static CATCHES: RefCell<Vec<(isize, Rc<Listener>)>> = const { RefCell::new(Vec::new()) };
+    /// The page a button is held on. What is dragged then comes out of it: the
+    /// system itself doesn't say where a drag began.
+    static HELD: Cell<Option<ItemId>> = const { Cell::new(None) };
+}
+
+pub(super) fn held(page: Option<ItemId>) {
+    HELD.set(page);
 }
 
 /// Takes the drags over one window's canvas until it is dropped.
@@ -341,7 +348,11 @@ impl Drops {
             return DROPEFFECT_NONE;
         };
         self.over.take();
-        listener.tell(Drag::Dropped(Dragged { what, at }));
+        listener.tell(Drag::Dropped(Dragged {
+            what,
+            from: HELD.take(),
+            at,
+        }));
         effect
     }
 

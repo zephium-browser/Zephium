@@ -133,6 +133,8 @@ pub trait Cards: 'static {
     fn in_use(&self, _card: Id) -> bool {
         true
     }
+    /// The wheel that is on its way is for the page on a card in use.
+    fn passes_wheel(&self) {}
     /// Only a revealed native page may receive a press through its card.
     fn interactive(&self, card: Id) -> bool {
         self.in_use(card)
@@ -289,6 +291,8 @@ pub struct Canvas {
     page_press: Option<(Id, Point, f32)>,
     /// Fingers are still on the pad for a gesture the canvas took.
     fingers: bool,
+    /// What the wheel sends just now is for a page.
+    passes: bool,
     reach: Option<Reach>,
     swipe: Option<swipe::Swipe>,
     space: bool,
@@ -366,6 +370,7 @@ impl Canvas {
             first_press: None,
             page_press: None,
             fingers: false,
+            passes: false,
             reach: None,
             swipe: None,
             space: false,

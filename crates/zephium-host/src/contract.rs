@@ -297,6 +297,8 @@ pub enum Ask {
         note: Option<ResourceId>,
         text: ropey::Rope,
     },
+    /// A new note as large as a page.
+    Paper(String),
     AddTask {
         answer: CardId,
         title: String,
@@ -778,6 +780,7 @@ impl Window {
                     | Ask::Download(_)
                     | Ask::Look(_)
                     | Ask::Note { .. }
+                    | Ask::Paper(_)
                     | Ask::DropText(..)
                     | Ask::ReorderRows(..)
                     | Ask::RenameRow(..)
@@ -1104,11 +1107,11 @@ impl Window {
                 return Err(Error::Missing);
             }
             if let Some(run) = run {
-                let read = service.read(scope, Query::RunResult(run)).await?;
-                let View::RunResult(board) = read else {
+                let read = service.read(scope, Query::RunSays(run)).await?;
+                let View::RunSays(says) = read else {
                     return Err(Error::Missing);
                 };
-                return Ok(Content::Answer(board.summary.into()));
+                return Ok(Content::Run(says));
             }
             if let Some(text) = text {
                 return Ok(Content::Note(text.to_string().into()));
@@ -1151,8 +1154,8 @@ impl Window {
 }
 pub enum Content {
     Note(Arc<str>),
-    /// What a run said at its end.
-    Answer(Arc<str>),
+    /// What a run came to, or what it waits to hear.
+    Run(zephium_core::product::RunSays),
     Media(Arc<[u8]>),
 }
 #[derive(Clone)]

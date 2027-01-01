@@ -50,6 +50,7 @@ pub(super) struct Host {
 const RETURNING: Duration = Duration::from_secs(2);
 
 struct Page {
+    item: ItemId,
     pdf: RefCell<std::sync::Weak<zephium_engine::PdfInput>>,
     pdf_press: pdf::Press,
     /// What was last pressed here with a device.
@@ -687,7 +688,7 @@ impl Host {
         {
             None
         } else {
-            page_visual(Self::make_page(hwnd, &focus, window, cx), |page| {
+            page_visual(Self::make_page(hwnd, item, &focus, window, cx), |page| {
                 engine.attach_visual(item, page.clone())
             })?
         };
@@ -696,6 +697,7 @@ impl Host {
 
     fn make_page(
         hwnd: HWND,
+        item: ItemId,
         focus: &FocusHandle,
         window: &mut Window,
         cx: &mut App,
@@ -710,6 +712,7 @@ impl Host {
             return Err(error);
         }
         let page = Rc::new(Page {
+            item,
             hwnd,
             portal,
             window: window.to_async(cx),

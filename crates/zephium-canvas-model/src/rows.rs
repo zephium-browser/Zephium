@@ -136,37 +136,103 @@ impl Laid {
 /// nothing over it, and nothing under it as long as it is no higher than its
 /// row.
 pub fn lay(rows: &[Row]) -> Laid {
-    let inside: Vec<_> = rows.iter().map(within).collect();
     let mut out = Laid::default();
     let mut put = Vec::new();
-    for (row, (things, all)) in rows.iter().zip(&inside) {
-        if let (Some(at), Some(all)) = (row.put, all) {
-            put.push(stand(row, at, things, *all, &mut out.things));
+    for row in rows {
+        if let (Some(at), (things, Some(all))) = (row.put, within(row, &[])) {
+            put.push(stand(row, at, &things, all, &mut out.things));
         }
     }
     let mut y = 0.;
-    for (row, (things, all)) in rows.iter().zip(&inside) {
-        let (None, Some(all)) = (row.put, all) else {
-            continue;
+    for row in rows.iter().filter(|row| row.put.is_none()) {
+        // What begins a row goes down past what a person put in its way, and
+        // all the others go around it: they come later than what lies there.
+        let (things, all) = loop {
+            let here = Point::new(0., y);
+            let near: Vec<_> = put
+                .iter()
+                .map(|p| p.rect.translated(Point::default() - here))
+                .collect();
+            let laid = within(row, &near);
+            let first = laid.0.iter().zip(&row.things);
+            let first = first.filter(|(_, thing)| thing.put.is_none());
+            let first = first.map(|((_, rect), _)| *rect).next();
+            let first = first.or(laid.1.filter(|_| row.cover.is_some()));
+            let past = near.iter().filter(|p| {
+                first.is_some_and(|first| p.expand(Point::new(UNDER, UNDER)).overlaps(first))
+            });
+            match past.map(|p| p.end().y + APART).reduce(f32::max) {
+                Some(end) => y += end,
+                None => break laid,
+            }
         };
+        let Some(all) = all else { continue };
         let high = all.end().y.max(1.);
-        // It goes past what a person put in the way. What lies close to it is
-        // not in the way: they put that there while it stood here.
-        let own = |y: f32| Rect::new(all.origin.x, y, all.size.x, high);
-        while let Some(end) = put
-            .iter()
-            .filter(|p| p.rect.expand(Point::new(UNDER, UNDER)).overlaps(own(y)))
-            .map(|p| p.rect.end().y + APART)
-            .reduce(f32::max)
-        {
-            y = end;
-        }
-        let at = Point::new(0., y);
-        out.rows.push(stand(row, at, things, *all, &mut out.things));
+        out.rows
+            .push(stand(row, Point::new(0., y), &things, all, &mut out.things));
         y += high + APART;
     }
     out.rows.extend(put);
     out
+}
+
+/// How far something that is let go at `at` moves to lie clear of `others`: the
+/// smallest step there is, and none where it lies clear already. Several that
+/// were carried together stay as they are to each other.
+pub fn gives_way(at: &[Rect], others: &[Rect]) -> Point {
+    /// More than this at once has no single place to give way to.
+    const MOST: usize = 24;
+    let Some(all) = at.iter().copied().reduce(Rect::union) else {
+        return Point::default();
+    };
+    let clear = |by: Point| {
+        let mut moved = at.iter().map(|r| r.translated(by));
+        !moved.any(|r| {
+            let around = r.expand(Point::new(UNDER, UNDER));
+            others.iter().any(|other| other.overlaps(around))
+        })
+    };
+    if clear(Point::default()) {
+        return Point::default();
+    }
+    let parts = match at.len() {
+        0..=MOST => at,
+        _ => std::slice::from_ref(&all),
+    };
+    // It comes to lie along one side of something, or of two.
+    let (mut along, mut down) = (vec![0.], vec![0.]);
+    for r in parts {
+        for other in others {
+            along.push(other.origin.x - UNDER - r.end().x);
+            along.push(other.end().x + UNDER - r.origin.x);
+            down.push(other.origin.y - UNDER - r.end().y);
+            down.push(other.end().y + UNDER - r.origin.y);
+        }
+    }
+    let near = |steps: &mut Vec<f32>| {
+        steps.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
+        steps.dedup();
+    };
+    near(&mut along);
+    near(&mut down);
+    let far = |by: Point| by.x * by.x + by.y * by.y;
+    let mut best: Option<Point> = None;
+    for x in along {
+        if best.is_some_and(|best| x * x >= far(best)) {
+            break;
+        }
+        for y in &down {
+            let by = Point::new(x, *y);
+            if best.is_some_and(|best| far(by) >= far(best)) {
+                break;
+            }
+            if clear(by) {
+                best = Some(by);
+                break;
+            }
+        }
+    }
+    best.unwrap_or_default()
 }
 
 fn stand(
@@ -186,8 +252,9 @@ fn stand(
 }
 
 /// The things of one row from its corner, and all the room they take. None
-/// for a row with nothing in it.
-fn within(row: &Row) -> (Vec<(Id, Rect)>, Option<Rect>) {
+/// for a row with nothing in it. What comes after the first goes around `near`,
+/// which lies there already.
+fn within(row: &Row, near: &[Rect]) -> (Vec<(Id, Rect)>, Option<Rect>) {
     let at = |at: Point, wants: Wants| Rect {
         origin: at,
         size: wants.size(),
@@ -201,10 +268,12 @@ fn within(row: &Row) -> (Vec<(Id, Rect)>, Option<Rect>) {
     let put: Vec<Rect> = (row.things.iter())
         .filter_map(|t| Some(at(t.put?, t.wants)))
         .collect();
-    let in_way = |r: Rect| {
-        let near = r.expand(Point::new(UNDER, UNDER));
-        put.iter().find(|p| p.overlaps(near)).copied()
+    let in_way = |r: Rect, is_first: bool| {
+        let around = r.expand(Point::new(UNDER, UNDER));
+        let near = near.iter().filter(|_| !is_first);
+        put.iter().chain(near).find(|p| p.overlaps(around)).copied()
     };
+    let mut is_first = true;
     // The column that something small may still go under in.
     let mut column: Option<Rect> = None;
     let (mut x, mut high) = (0_f32, 0_f32);
@@ -220,14 +289,15 @@ fn within(row: &Row) -> (Vec<(Id, Rect)>, Option<Rect>) {
             .map(|c| at(Point::new(c.origin.x, c.end().y + UNDER), thing.wants))
             // Only what came before it counts, so that it stays there when
             // something higher comes.
-            .filter(|r| r.end().y <= high && in_way(*r).is_none());
+            .filter(|r| r.end().y <= high && in_way(*r, false).is_none());
         let rect = under.unwrap_or_else(|| {
             let mut rect = at(Point::new(x, 0.), thing.wants);
-            while let Some(p) = in_way(rect) {
+            while let Some(p) = in_way(rect, is_first) {
                 rect.origin.x = p.end().x + BESIDE;
             }
             rect
         });
+        is_first = false;
         column = Some(match (under, column) {
             (Some(_), Some(c)) => c.union(rect),
             _ => rect,
@@ -344,7 +414,7 @@ mod tests {
             assert_eq!(laid.things[&102], own);
             apart(&laid);
         }
-        // Rows go past one that was put in their way.
+        // Rows go past one that was put where they begin.
         let mut put = row(9, &[NOTE]);
         put.put = Some(Point::new(200., 900.));
         rows.push(put);
@@ -352,6 +422,61 @@ mod tests {
         assert_eq!(laid.things[&901].origin, Point::new(200., 900.));
         assert_eq!(laid.things[&201].origin.y, 900. + 180. + APART);
         apart(&laid);
+    }
+
+    #[test]
+    fn what_lies_free_moves_no_row_but_where_one_begins() {
+        // In the hollow beside what is high, a little under a row, and where
+        // the next one of it would come.
+        let mut rows = vec![row(1, &[PAGE, NOTE]), row(2, &[PAGE])];
+        let stood = lay(&rows);
+        for (n, at) in [(7, (1080., 300.)), (8, (1500., 200.)), (9, (20., 800.))] {
+            let mut put = row(n, &[NOTE]);
+            put.put = Some(Point::new(at.0, at.1));
+            rows.push(put);
+        }
+        let laid = lay(&rows);
+        for id in [101, 102] {
+            assert_eq!(laid.things[&id], stood.things[&id]);
+        }
+        assert_eq!(laid.things[&201].origin.y, 800. + 180. + APART);
+        // What comes later goes around it.
+        rows[0].things.push(Thing {
+            id: 103,
+            wants: PAGE,
+            put: None,
+        });
+        let after = lay(&rows);
+        assert_eq!(
+            after.things[&103].origin,
+            Point::new(1500. + 320. + BESIDE, 0.)
+        );
+        for id in [101, 102, 701, 801, 901] {
+            assert_eq!(after.things[&id], laid.things[&id]);
+        }
+        apart(&after);
+    }
+
+    #[test]
+    fn what_is_let_go_on_something_gives_way_by_the_smallest_step() {
+        let page = Rect::new(0., 0., 1040., 760.);
+        let small = |x: f32, y: f32| Rect::new(x, y, 320., 240.);
+        let gives = |r: Rect| gives_way(&[r], &[page]);
+        // A little under it, over it, beside it, and where nothing is.
+        assert_eq!(gives(small(300., 752.)), Point::new(0., 8. + UNDER));
+        assert_eq!(gives(small(300., -230.)), Point::new(0., -10. - UNDER));
+        assert_eq!(gives(small(1000., 300.)), Point::new(40. + UNDER, 0.));
+        assert_eq!(gives(small(300., 760. + UNDER)), Point::default());
+        // Never onto another one, however close that is.
+        let others = [page, Rect::new(300., 784., 320., 240.)];
+        let by = gives_way(&[small(310., 740.)], &others);
+        let lies = small(310., 740.).translated(by);
+        assert!(others.iter().all(|other| !other.overlaps(lies)));
+        assert!(by.x.abs() <= 340. + UNDER, "{by:?}");
+        // Two that were carried together stay so.
+        let by = gives_way(&[small(0., 740.), small(360., 700.)], &[page]);
+        assert_eq!(by, Point::new(0., 60. + UNDER));
+        assert_eq!(gives_way(&[], &[page]), Point::default());
     }
 
     #[test]

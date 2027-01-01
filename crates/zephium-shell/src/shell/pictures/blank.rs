@@ -164,7 +164,6 @@ fn makes_room(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
 
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "")?;
-    shots.bench.settle(|_| true, |s| s.brings())?;
     shots.rest()?;
     shots.take("0-first")?;
     makes_room(shots, "8-first")?;

@@ -248,6 +248,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Document(_, _, replace) => {
             replace.is_none_or(|id| frame.canvas.documents.contains_key(&id))
         }
+        Ask::Paper(words) => words.len() <= zephium_core::product::MAX_CANVAS_NOTE,
         Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) => true,
         Ask::Media(.., from) => from.as_ref().is_none_or(has),
     };

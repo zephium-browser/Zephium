@@ -341,6 +341,10 @@ impl Shell {
         let zoom = self.canvas.read(cx).camera().zoom();
         let old = self.store.state.canvas.clone();
         let Some(card) = old.card(id) else { return };
+        // A document is a page, and stays one.
+        if card.bounds.width == zephium_core::product::DOCUMENT.0 {
+            return;
+        }
         // Longer than this it scrolls, and is read in the notes.
         let most = f32::from(card.bounds.width) * 1.6;
         let height = (f32::from(high) / zoom).ceil().min(most) as u16;
@@ -349,6 +353,42 @@ impl Shell {
         }
         let bounds = m::Bounds {
             height,
+            ..card.bounds
+        };
+        self.grow_card(id, bounds, window, cx);
+    }
+
+    /// The card of a table is as large as the table. One somebody placed only
+    /// grows, and only where the table had room in it before.
+    fn fit_table(
+        &mut self,
+        id: CardId,
+        needs: &note::table::Needs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const MOST: (f32, f32) = (1120., 760.);
+        let old = self.store.state.canvas.clone();
+        let Some(card) = old.card(id) else { return };
+        let (wide, high) = (f32::from(card.bounds.width), f32::from(card.bounds.height));
+        let least = f32::from(zephium_core::product::NOTE_WIDEST) + 12.;
+        let size = needs.size;
+        let (mut to_wide, mut to_high) = (size.width.clamp(least, MOST.0), size.height.min(MOST.1));
+        if self.put_by_hand(card).is_some() {
+            let was = needs.was;
+            let grows = |had: fn(&gpui::Size<f32>) -> f32, now: f32, to: f32| match was {
+                Some(was) if had(&was) <= now => to.max(now),
+                _ => now,
+            };
+            to_wide = grows(|s| s.width, wide, to_wide);
+            to_high = grows(|s| s.height, high, to_high);
+        }
+        if (to_wide, to_high) == (wide, high) {
+            return;
+        }
+        let bounds = m::Bounds {
+            width: to_wide as u16,
+            height: to_high as u16,
             ..card.bounds
         };
         self.grow_card(id, bounds, window, cx);
@@ -477,7 +517,7 @@ impl Shell {
             match read.await {
                 Ok(Content::Note(text)) => Some(Loaded::Note(text)),
                 Ok(Content::Media(bytes)) => media::card_image(&bytes, side).map(Loaded::Picture),
-                Ok(Content::Answer(_)) | Err(_) => None,
+                Ok(Content::Run(_)) | Err(_) => None,
             }
         });
         self.reads.insert(
@@ -524,14 +564,18 @@ impl Shell {
                                     entry.target == zephium_host::contract::Target::Note(note)
                                 }) && view.read(cx).text().to_string().trim_end() != body.trim_end()
                             });
-                            if replace {
+                            let view = this.notes.get(&id).map(|(view, _)| view.clone());
+                            let took = replace
+                                && view.is_some_and(|view| {
+                                    view.update(cx, |view, cx| view.take(&body, window, cx))
+                                });
+                            if replace && !took {
                                 let board = Rc::downgrade(&this.board);
                                 let view = cx.new(|cx| NoteView::new(body, board, cx));
                                 let sub =
-                                    cx.subscribe(&view, move |this, _, e: &note::Edited, cx| {
+                                    cx.subscribe(&view, move |this, view, e: &note::Edited, cx| {
                                         this.reads.remove(&id);
-                                        let blank =
-                                            e.0.len() < 64 && note::is_blank(&e.0.to_string());
+                                        let blank = view.read(cx).is_empty();
                                         if this.fresh_note == Some(id) && !blank {
                                             this.fresh_note = None;
                                         }
@@ -555,6 +599,14 @@ impl Shell {
                                         this.note_wants(wants, window, cx)
                                     },
                                 );
+                                let fits = cx.subscribe_in(
+                                    &view,
+                                    window,
+                                    move |this, _, needs: &note::table::Needs, window, cx| {
+                                        this.fit_table(id, needs, window, cx)
+                                    },
+                                );
+                                let sub = gpui::Subscription::join(sub, fits);
                                 let sub = gpui::Subscription::join(sub, grown);
                                 let sub = gpui::Subscription::join(sub, wants);
                                 this.board

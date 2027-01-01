@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{Context, Entity, Task, Window};
-use zephium_canvas::model::rows::{lay, Distance, Laid, Row, Thing, Wants};
+use zephium_canvas::model::rows::{gives_way, lay, Distance, Laid, Row, Thing, Wants};
 use zephium_canvas::model::{Camera, Id, Point, Rect};
+use zephium_core::product::{DOCUMENT, NOTE_WIDEST};
 
 use super::answer::AnswerLayer;
 use super::board::{PAGE, READ_WIDE};
@@ -339,6 +340,48 @@ impl Shell {
             && self.search_of(card.id, cx).is_none()
     }
 
+    /// How far what is let go at `at` moves to lie clear of everything else
+    /// that stands here. `own` are on the way themselves.
+    pub(super) fn gives_way(&self, at: &[Rect], own: &[Id]) -> Point {
+        let laid = &self.rows.laid;
+        let others = laid.things.iter().filter(|(id, _)| !own.contains(id));
+        let others = others.map(|(_, at)| *at);
+        let rests = laid.rows.iter().filter(|row| row.rests).map(|row| row.rect);
+        let all: Vec<_> = others.chain(rests).collect();
+        gives_way(at, &all)
+    }
+
+    /// The same for cards that were carried together.
+    pub(super) fn clear_of_others(&self, moves: Vec<(CardId, Bounds)>) -> Vec<(CardId, Bounds)> {
+        let own: Vec<_> = moves.iter().map(|(id, _)| canvas_id(*id)).collect();
+        let at: Vec<_> = moves.iter().map(|(_, at)| at.rect()).collect();
+        let by = self.gives_way(&at, &own);
+        let moved = own.iter().zip(at).map(|(id, at)| (*id, at.translated(by)));
+        moved
+            .map(|(id, at)| (id.into(), Bounds::from_rect(at)))
+            .collect()
+    }
+
+    /// The clear place nearest to `center`, and as much of a move of the view
+    /// as it takes to see it.
+    pub(super) fn clear_place(
+        &mut self,
+        center: Point,
+        size: (f32, f32),
+        own: &[Id],
+        cx: &mut Context<Self>,
+    ) -> Rect {
+        let size = Point::new(size.0, size.1);
+        let at = center - size.scaled(0.5);
+        let at = Rect::new(at.x, at.y, size.x, size.y);
+        let by = self.gives_way(&[at], own);
+        let at = at.translated(by);
+        if by != Point::default() {
+            self.see_all_of(at, cx);
+        }
+        at
+    }
+
     /// Where a person put this card, if they did.
     pub(super) fn put_by_hand(&self, card: &m::Card) -> Option<Bounds> {
         let canvas = &self.store.state.canvas;
@@ -382,7 +425,15 @@ impl Shell {
             }
             CardKind::Note(_) if put.is_none() => {
                 let own = kept().rect().size;
-                Wants::new(own.x.max(NOTE.0), own.y.clamp(NOTE.1, LONG))
+                let view = self.notes.get(&card.id).map(|(view, _)| view.read(cx));
+                // A table and a document are as large as they say.
+                let is_note = view.map_or(own.x <= f32::from(NOTE_WIDEST), |view| {
+                    !view.is_table() && own.x != f32::from(DOCUMENT.0)
+                });
+                match is_note {
+                    true => Wants::new(own.x.max(NOTE.0), own.y.clamp(NOTE.1, LONG)),
+                    false => size(own),
+                }
             }
             CardKind::Page(_) => put.map_or(PAGE, |put| size(put.rect().size)),
             CardKind::AgentSession(_) => size(sessions::room(kept().rect()).size),

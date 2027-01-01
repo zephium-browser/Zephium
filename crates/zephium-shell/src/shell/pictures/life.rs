@@ -78,6 +78,81 @@ pub(super) fn in_hand(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("03-beside")
 }
 
+/// A table and a document somebody writes in, from near and from afar.
+pub(super) fn sheets(shots: &mut Shots) -> anyhow::Result<()> {
+    const TABLE: &str = "# Cameras for the film\n\n\
+        | Camera | Price | Weight | Battery | What speaks for it |\n\
+        | --- | --- | --- | --- | --- |\n\
+        | Sony FX30 | $1,798 | 646 g | 2 h | The colour holds up next to the older footage |\n\
+        | Fujifilm X-S20 | $1,299 | 491 g | 3.5 h | Light enough for the wheel |\n\
+        | Panasonic GH6 | $1,698 | 823 g | 2.5 h | Fan, so it never stops by itself |\n\
+        | Canon R7 | $1,499 | 612 g | 4 h |  |\n\
+        | Borrow from Maya | $0 |  |  | Only until the 20th |\n";
+    const DOCUMENT: &str = "# The film about the pottery\n\n\
+        Twelve minutes, one workshop, one day. It begins before anybody \
+        speaks: the kiln is opened, and you hear it cool.\n\n\
+        ## What it is about\n\n\
+        Her hands know more than she can say. The film is the attempt to \
+        say it anyway, and it is allowed to fail.\n\n\
+        ## What is still open\n\n\
+        - Who speaks first, Maya or her father\n\
+        - Whether there is music at all\n\
+        - The last shot: the shelf, or the door\n\n\
+        ## The day\n\n\
+        We have one. Rain is fine, wind is not.";
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    workspace(shots, "Pottery", "00-there")?;
+    shots.bench.update(|s, _, cx| {
+        s.close_covers(true, cx);
+        s.new_note(TABLE.to_owned());
+    })?;
+    let holds = |words: &'static str| {
+        move |s: &crate::shell::Shell| {
+            let mut all = s.cards().iter();
+            all.any(|card| card.title == words) && s.focus_note.is_none()
+        }
+    };
+    shots
+        .bench
+        .settle(|_| true, holds("Cameras for the film"))?;
+    shots.rest()?;
+    shots.take("01-table")?;
+    let key = gpui::Keystroke::parse("down")?;
+    let window = shots.bench.window;
+    shots
+        .bench
+        .cx
+        .update_window(window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+    shots.rest()?;
+    shots.take("02-chosen")?;
+    shots.bench.update(|s, w, cx| {
+        s.focus_canvas(w, cx);
+        let text = DOCUMENT.to_owned();
+        s.lay_note(crate::model::Ask::Paper(text), false);
+    })?;
+    shots
+        .bench
+        .settle(|_| true, holds("The film about the pottery"))?;
+    shots.rest()?;
+    shots.take("03-document")?;
+    shots.bench.update(|s, w, cx| {
+        s.focus_canvas(w, cx);
+        s.new_table();
+    })?;
+    shots.bench.settle(|_| true, holds("Table"))?;
+    shots.rest()?;
+    shots.take("04-empty")?;
+    shots.bench.update(|s, w, cx| {
+        s.focus_canvas(w, cx);
+        s.canvas.update(cx, |c, cx| {
+            let center = c.camera().center;
+            c.set_camera(zephium_canvas::model::Camera::new(center, 0.34), cx);
+        });
+    })?;
+    shots.rest()?;
+    shots.take("05-afar")
+}
+
 /// Comes back to a workspace, looks at all of it and goes into one subject.
 pub(super) fn returns(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, _, cx| s.quiet(cx))?;

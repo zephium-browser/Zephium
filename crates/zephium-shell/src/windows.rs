@@ -160,6 +160,13 @@ pub(super) fn walking() -> bool {
     cfg!(feature = "measure") && flags().any(|a| a == "--walk-launcher")
 }
 
+/// The same for a part of the app check that has no use for the front.
+pub(super) fn unseen() -> bool {
+    walking()
+        || cfg!(all(debug_assertions, feature = "check-app"))
+            && flags().any(|a| a == "--check-unseen")
+}
+
 /// Brings this window before every other.
 fn front(window: &mut Window, cx: &mut gpui::App) {
     // A deferred launcher action can finish after the quit hide pass.
@@ -167,7 +174,7 @@ fn front(window: &mut Window, cx: &mut gpui::App) {
     if zephium_host::cards::ViewConstruction::current().stopping() {
         return;
     }
-    if !walking() {
+    if !unseen() {
         cx.activate(true);
         window.activate_window();
     }
@@ -859,8 +866,7 @@ impl Desktop {
             let state = self.0.borrow();
             state.session.as_ref()?.ready.as_ref()?.last.clone()
         });
-        let options =
-            cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, walking(), cx));
+        let options = cx.update(|cx| options(saved.as_ref(), beside.as_ref(), &open, unseen(), cx));
         // Show the same quiet first frame as launch, before any store or policy work.
         let handle = cx
             .open_window(options, |_, cx| cx.new(|_| Opening::default()))
@@ -872,6 +878,10 @@ impl Desktop {
                 clips.windowless(None);
             }
         })?;
+        #[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+        if unseen() {
+            zephium_shell::launcher::Panel::lay_unseen(handle.into(), cx);
+        }
         #[cfg(windows)]
         if let Some(ready) = self
             .0

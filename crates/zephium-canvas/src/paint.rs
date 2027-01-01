@@ -411,7 +411,12 @@ impl Canvas {
                     let _ = wheel.update(cx, |this, cx| {
                         if this.fingers || !this.cards.in_use(id) {
                             this.scroll(e, window, cx);
+                            return;
                         }
+                        // The page's own. Nothing behind it takes it.
+                        this.passes = true;
+                        this.cards.passes_wheel();
+                        cx.defer_in(window, |this, _, _| this.passes = false);
                     });
                 });
                 window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
@@ -509,7 +514,11 @@ impl Render for Canvas {
             .role(Role::ListBox)
             .aria_label(self.style.label.clone())
             .aria_value(label)
-            .on_scroll(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(|this, e, window, cx| {
+                if !this.passes {
+                    this.scroll(e, window, cx);
+                }
+            }))
             .on_pinch(cx.listener(Self::pinch))
             .on_mouse_move(cx.listener(Self::point))
             .on_hover(cx.listener(Self::leave))

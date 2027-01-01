@@ -454,6 +454,7 @@ impl Queue {
             Ask::External(_)
             | Ask::Draft(..)
             | Ask::Note { .. }
+            | Ask::Paper(_)
             | Ask::Set(_)
             | Ask::Remove(_)
             | Ask::Place(_)

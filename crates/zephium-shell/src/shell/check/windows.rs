@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::{contract::Ask, settings::SettingChange};
 
+#[cfg(target_os = "macos")]
+mod across;
 #[cfg(windows)]
 mod band;
 mod by_hand;
@@ -200,6 +202,8 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
             walk.cx.update(crate::request_quit);
             Ok(())
         }
+        #[cfg(target_os = "macos")]
+        Some("across") => walk.across().await,
         Some("first") => walk.first(port).await,
         Some("second") => walk.second().await,
         Some("third") => walk.third().await,

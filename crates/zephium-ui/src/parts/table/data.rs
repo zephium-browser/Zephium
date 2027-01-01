@@ -210,6 +210,40 @@ impl TableData {
             && self.rows.iter().flatten().all(String::is_empty)
     }
 
+    /// Whether what `step` says was there before is there.
+    pub(super) fn stands(&self, step: &TableStep) -> bool {
+        let named = |at: &usize| self.columns.get(*at);
+        match step {
+            TableStep::Cell {
+                row,
+                column,
+                before,
+                ..
+            } => {
+                let cell = self.rows.get(*row).and_then(|row| row.get(*column));
+                cell.is_some_and(|cell| *cell == tidy(before))
+            }
+            TableStep::Name { column, before, .. } => {
+                named(column).is_some_and(|column| column.name == tidy(before))
+            }
+            TableStep::Align { column, before, .. } => {
+                named(column).is_some_and(|column| column.align == *before)
+            }
+            TableStep::Width { column, before, .. } => {
+                named(column).is_some_and(|column| column.width == *before)
+            }
+            TableStep::RowRemoved { at, cells } => self.rows.get(*at) == Some(cells),
+            TableStep::ColumnRemoved { at, column, cells } => {
+                named(at).is_some_and(|there| there.name == column.name)
+                    && self.column_cells(*at) == *cells
+            }
+            TableStep::RowAdded { .. }
+            | TableStep::RowMoved { .. }
+            | TableStep::ColumnAdded { .. }
+            | TableStep::ColumnMoved { .. } => true,
+        }
+    }
+
     /// Plays one step. False where it does not fit what is here, and then
     /// nothing has changed.
     pub(super) fn apply(&mut self, step: &TableStep) -> bool {

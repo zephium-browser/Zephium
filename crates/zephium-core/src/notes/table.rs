@@ -206,6 +206,11 @@ fn read_title(line: &str) -> Option<String> {
 }
 
 impl Table {
+    /// The table of a note that is nothing else. Such a note is a table.
+    pub fn whole(markdown: &str) -> Option<Self> {
+        Self::parse(markdown).filter(|table| table.rest.trim().is_empty())
+    }
+
     /// Reads a table note. None where the text is something else, or holds more
     /// than a table may.
     pub fn parse(markdown: &str) -> Option<Self> {

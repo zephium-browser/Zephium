@@ -1201,18 +1201,30 @@ impl Shell {
     }
     fn new_note(&self, text: String) {
         let fresh = note::is_blank(&text);
-        self.then(
-            m::Ask::Note {
-                note: None,
-                text: text.into(),
-            },
-            move |this, done, window, cx| {
-                if let Some(id) = done.as_ref().and_then(|d| d.card).filter(|_| fresh) {
-                    this.fresh_note = Some(id);
-                }
-                this.note_saved(done, window, cx)
-            },
-        );
+        let note = m::Ask::Note {
+            note: None,
+            text: text.into(),
+        };
+        self.lay_note(note, fresh);
+    }
+
+    /// An empty table to write in.
+    fn new_table(&self) {
+        self.new_note(note::table::empty());
+    }
+
+    /// A note as large as a page, which begins with its heading.
+    fn new_document(&self) {
+        self.lay_note(m::Ask::Paper("# ".into()), true);
+    }
+
+    fn lay_note(&self, note: m::Ask, fresh: bool) {
+        self.then(note, move |this, done, window, cx| {
+            if let Some(id) = done.as_ref().and_then(|d| d.card).filter(|_| fresh) {
+                this.fresh_note = Some(id);
+            }
+            this.note_saved(done, window, cx)
+        });
     }
 
     /// Gives the note that waits for it the keyboard. A card out of sight is
@@ -1659,14 +1671,23 @@ impl Shell {
                 self.turn_day(*before, window, cx);
             }
             CanvasIntent::Place(edits) => {
+                // What is carried onto something gives way to it. One made
+                // larger stays where it is.
+                let (own, at): (Vec<_>, Vec<_>) = edits.iter().copied().unzip();
+                let was = |id: &_| self.rows.laid.things.get(id);
+                let grew = |(id, r): &(_, Rect)| was(id).is_some_and(|was| was.size != r.size);
+                let by = match edits.iter().any(grew) {
+                    true => Point::default(),
+                    false => self.gives_way(&at, &own),
+                };
                 let moves: Vec<_> = edits
                     .iter()
-                    .map(|(id, r)| (CardId::from(*id), Bounds::from_rect(*r)))
+                    .map(|(id, r)| (CardId::from(*id), Bounds::from_rect(r.translated(by))))
                     .collect();
                 // A card put down on an agent's work goes along with what is
                 // said to it, and stays where it lay.
-                if let [(id, bounds)] = moves.as_slice()
-                    && let Some(to) = self.session_layer.read(cx).under(bounds.rect().center())
+                if let ([(id, _)], [at]) = (moves.as_slice(), at.as_slice())
+                    && let Some(to) = self.session_layer.read(cx).under(at.center())
                     && let Some(was) = self.card(*id).map(|c| c.bounds.rect())
                     && self.session_layer.read(cx).under(was.center()).is_none()
                 {
@@ -2268,7 +2289,7 @@ impl Shell {
         });
         cx.spawn_in(window, async move |this, cx| {
             let files = read.await;
-            let _ = this.update_in(cx, |this, _, _| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 let mut at = world;
                 for file in files {
                     if this.store.scope().0 == scope {
@@ -2276,6 +2297,7 @@ impl Shell {
                         match file {
                             Ok(path) => this.open_document(path, center),
                             Err((name, bytes)) => {
+                                let center = this.place_for_file(at, &bytes, cx);
                                 this.enqueue(m::Ask::Media(name, bytes, center, None));
                             }
                         }
@@ -2294,18 +2316,15 @@ impl Shell {
             .world(Point::new(at.x.into(), at.y.into()), canvas.viewport())
     }
 
-    fn drop_bounds(&self, at: gpui::Point<gpui::Pixels>, page: bool, cx: &gpui::App) -> Bounds {
+    /// Where something of this size comes to lie that is let go there.
+    fn drop_bounds(
+        &mut self,
+        at: gpui::Point<gpui::Pixels>,
+        size: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Bounds {
         let world = self.drop_world(at, cx);
-        let (width, height) = match page {
-            true => (board::PAGE.wide, board::PAGE.high),
-            false => (320., 220.),
-        };
-        Bounds::from_rect(Rect::new(
-            world.x - width / 2.,
-            world.y - height / 2.,
-            width,
-            height,
-        ))
+        Bounds::from_rect(self.clear_place(world, size, &[], cx))
     }
 
     fn drop_row(
@@ -2329,10 +2348,10 @@ impl Shell {
                 let given = self.given_card(card.id);
                 return self.give_session(to, given, w, cx);
             }
-            let mut bounds = card.bounds;
-            bounds.x = (at.x - f32::from(bounds.width) / 2.).round() as i32;
-            bounds.y = (at.y - f32::from(bounds.height) / 2.).round() as i32;
-            self.enqueue(m::Ask::Place(vec![(card.id, bounds)]));
+            let (id, bounds) = (card.id, card.bounds);
+            let size = (bounds.width.into(), bounds.height.into());
+            let to = self.clear_place(at, size, &[canvas_id(id)], cx);
+            self.enqueue(m::Ask::Place(vec![(id, Bounds::from_rect(to))]));
             self.focus_canvas(w, cx);
             cx.notify();
         }
@@ -2352,12 +2371,22 @@ impl Shell {
         {
             return;
         }
-        let bounds = self.drop_bounds(at, zephium_core::product::valid_url(text.trim()), cx);
+        let size = dropped_size(text);
+        let bounds = self.drop_bounds(at, size, cx);
         self.enqueue(m::Ask::DropText(text.to_owned(), bounds, None));
         self.field.close(w, cx);
         self.focus_canvas(w, cx);
         cx.notify();
     }
+}
+
+/// How large words come to lie: an address is the page it leads to.
+fn dropped_size(text: &str) -> (f32, f32) {
+    if zephium_core::product::valid_url(text.trim()) {
+        return (board::PAGE.wide, board::PAGE.high);
+    }
+    let (wide, high) = zephium_core::product::note_size(text);
+    (wide.into(), high.into())
 }
 
 fn canvas_style(look: &Look) -> Style {
@@ -2429,6 +2458,9 @@ fn note_title(text: &str) -> String {
             .is_some_and(|s| s.contains("](data:image/"))
     {
         return "Picture".into();
+    }
+    if text.starts_with('|') {
+        return "Table".into();
     }
     let line = text.lines().find(|l| !l.trim().is_empty());
     zephium_core::notes::name(line.unwrap_or_default())

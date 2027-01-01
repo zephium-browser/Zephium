@@ -156,6 +156,7 @@ impl Page {
                     }
                 }
                 self.buttons.set(self.buttons.get() | mask);
+                super::drag::held(Some(self.item));
                 self.pdf_press
                     .down(native.filter(|_| self.pdf_hit(&binding, client)), client);
                 self.press
@@ -177,6 +178,7 @@ impl Page {
                 self.press
                     .up(at.filter(|_| self.hit(client)), client.x, client.y);
                 self.buttons.set(self.buttons.get() & !mask);
+                super::drag::held(None);
                 let result = send(kind, data);
                 if result.is_err() {
                     self.pdf_press.clear();
@@ -189,7 +191,10 @@ impl Page {
                 }
                 result?;
             }
-            PlatformInput::MouseMove(_) => {
+            PlatformInput::MouseMove(e) => {
+                if e.pressed_button.is_none() {
+                    super::drag::held(None);
+                }
                 self.pdf_press.moved(client);
                 self.press.moved(client.x, client.y);
                 send(WM_MOUSEMOVE, 0)?;
