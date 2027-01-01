@@ -13,6 +13,7 @@ use gpui::{
 use super::found::{lines, say, Scale};
 use super::{Handler, Held, Pointer, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Reach, Relief};
+use crate::sign::{Glyph, Sign};
 use crate::tokens::{line as hair, radius, size, space, text, ActiveLook as _, Look, Step};
 
 /// What one sees of it.
@@ -29,6 +30,9 @@ pub enum Inside {
     Table(super::table::TableData),
     /// Nothing but its site or its name.
     Mark(Option<Arc<RenderImage>>),
+    /// Nothing of it is kept but its name. It is hollow, so that a few of them
+    /// beside each other don't look like work that is gone.
+    Bare(Sign),
     /// What was found, each with the mark of its site.
     Names(Vec<(Option<Arc<RenderImage>>, SharedString)>),
 }
@@ -307,9 +311,20 @@ impl RenderOnce for Cover {
             true => lit,
             false => warm.edge(level, lit, lit),
         };
-        let is_picture = matches!(self.inside, Inside::Pictures(_));
+        let is_bare = matches!(self.inside, Inside::Pictures(_) | Inside::Bare(_));
         let inside: AnyElement = match self.inside {
             Inside::Waits => div().into_any_element(),
+            Inside::Bare(sign) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Glyph::new(sign)
+                        .size(size::icon_l())
+                        .color(look.ink.tertiary),
+                )
+                .into_any_element(),
             Inside::Mark(mark) => super::tile::stand_in(mark, &self.name, (round, px(0.)), &look),
             Inside::Pictures(all) => {
                 pictures(all, self.size, self.alone, (space::s2(), round)).into_any_element()
@@ -363,7 +378,7 @@ impl RenderOnce for Cover {
                     .w_full()
                     .h(self.size.height)
                     .rounded(round)
-                    .when(!is_picture, |el| el.bg(look.tone.raised))
+                    .when(!is_bare, |el| el.bg(look.tone.raised))
                     .child(inside)
                     .child(edge_layer(round, edge))
                     .when(self.ring, |el| el.child(focus_ring(round, &look))),
