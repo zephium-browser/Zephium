@@ -31,15 +31,22 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use block2::RcBlock;
     use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSApplication, NSBackingStoreType, NSWindow, NSWindowStyleMask};
-    use objc2_foundation::{NSDate, NSRect, NSRunLoop, NSSize, NSString, NSURLRequest, NSURL};
+    use objc2_foundation::{
+        NSDate, NSError, NSRect, NSRunLoop, NSSize, NSString, NSURLRequest, NSURL,
+    };
     use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
     use std::{
-        cell::Cell,
-        collections::BTreeSet,
+        cell::{Cell, RefCell},
+        collections::{BTreeMap, BTreeSet},
+        io::{Read, Write},
+        net::{SocketAddr, TcpStream},
         path::Path,
+        process::Command,
         rc::Rc,
         time::{Duration, Instant},
     };
@@ -146,17 +153,20 @@ mod mac {
             let what = format!("the {policy} page's parts");
             // A busy machine takes its time: only a page that stands still is lost.
             let mut deadline = Instant::now() + Duration::from_secs(30);
+            let mut came = 0;
             while !missing.is_empty() {
                 assert!(
                     Instant::now() < deadline,
-                    "no sign of {what}, anonymous {}: {missing:?}",
-                    anonymous.is_some()
+                    "no sign of {what}, anonymous {}: {missing:?}\n{}",
+                    anonymous.is_some(),
+                    standstill(&view, &log, ports, came)
                 );
                 turn();
                 let before = missing.len();
                 missing.retain(|path| !requested(path));
                 if missing.len() < before {
                     deadline = Instant::now() + Duration::from_secs(30);
+                    came = log.lock().unwrap().len();
                 }
             }
             if anonymous.is_none() {
@@ -195,6 +205,104 @@ mod mac {
             }
         }
         log.iter().map(|r| r.path.clone()).collect()
+    }
+
+    /// Where a page that stands still is held: the browser not asking, a
+    /// connection that never forms, a site not reading one, or a view that
+    /// no longer answers. `came` is how much had arrived at the last wanted part.
+    fn standstill(view: &WKWebView, log: &Log, ports: [u16; 2], came: usize) -> String {
+        // Taken before the checks below open connections of their own.
+        let connections = connections(ports);
+        let (since, last) = {
+            let log = log.lock().unwrap();
+            let last = log.iter().rev().take(16).rev();
+            let last: Vec<_> = last.map(|r| r.path.clone()).collect();
+            (log.len() - came, last)
+        };
+        let answers = ports.map(answers);
+        // SAFETY: main-thread WebKit access.
+        let loading = unsafe { view.isLoading() };
+        let said = Rc::new(RefCell::new(None));
+        let say = said.clone();
+        let heard = RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
+            // SAFETY: WebKit passes the script's string, or nil.
+            let value = unsafe { value.cast::<NSString>().as_ref() };
+            *say.borrow_mut() = value.map(ToString::to_string);
+        });
+        let script = "[document.readyState,document.visibilityState,location.pathname].join()";
+        // SAFETY: as above.
+        unsafe {
+            view.evaluateJavaScript_completionHandler(&NSString::from_str(script), Some(&heard))
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        while said.borrow().is_none() && Instant::now() < until {
+            turn();
+        }
+        format!(
+            "sites: first {}, second {}\n\
+             arrived since the last wanted part: {since}; the last to arrive: {last:?}\n\
+             their connections: {connections:?}\n\
+             a new connection is answered: {answers:?}\n\
+             view: loading {loading}, says {:?}",
+            ports[0],
+            ports[1],
+            said.borrow()
+        )
+    }
+
+    /// The system's own account of every socket at either end of the sites:
+    /// whose it is, its state, and whether something lies unread on it. An end
+    /// at the browser with none at the site has not been accepted.
+    fn connections(ports: [u16; 2]) -> BTreeMap<String, usize> {
+        let mut lsof = Command::new("/usr/sbin/lsof");
+        lsof.args(["+c0", "-nP", "-Tqs"]);
+        lsof.args(ports.map(|port| format!("-iTCP@127.0.0.1:{port}")));
+        let mut found = BTreeMap::new();
+        let output = match lsof.output() {
+            Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+            Err(error) => return BTreeMap::from([(error.to_string(), 0)]),
+        };
+        for line in output.lines().skip(1) {
+            let Some((socket, state)) = line.split_once(" (") else {
+                continue;
+            };
+            let holder = socket.split_whitespace().next().unwrap_or_default();
+            let name = socket.split_whitespace().last().unwrap_or_default();
+            let Some((local, remote)) = name.split_once("->") else {
+                continue;
+            };
+            for (site, port) in ["first", "second"].into_iter().zip(ports) {
+                let end = format!(":{port}");
+                let side = if local.ends_with(&end) {
+                    "site"
+                } else if remote.ends_with(&end) {
+                    "browser"
+                } else {
+                    continue;
+                };
+                let unread = if state.contains("QR=0") {
+                    ""
+                } else {
+                    ", unread"
+                };
+                let state = state.split_whitespace().next().unwrap_or_default();
+                *found
+                    .entry(format!("{site} {side} {holder} {state}{unread}"))
+                    .or_default() += 1;
+            }
+        }
+        found
+    }
+
+    fn answers(port: u16) -> bool {
+        let ask = || -> std::io::Result<bool> {
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
+            let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.write_all(b"GET /probe HTTP/1.1\r\n\r\n")?;
+            Ok(stream.read(&mut [0])? == 1)
+        };
+        ask().unwrap_or(false)
     }
 
     /// A window that is never shown: WebKit plays media only inside one.
