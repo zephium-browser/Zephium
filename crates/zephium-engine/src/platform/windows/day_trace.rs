@@ -17,6 +17,7 @@ type Event = (u64, u64, &'static str, &'static str);
 pub(crate) struct Trace {
     events: RefCell<VecDeque<Event>>,
     serial: Cell<u64>,
+    asleep: Cell<bool>,
     pending: Cell<Option<(u64, &'static str, bool)>>,
 }
 
@@ -55,7 +56,16 @@ impl Trace {
         self.push((now(), self.serial.get(), "CapturePreview", state));
     }
 
+    pub(crate) fn write(&self, name: &'static str) {
+        if self.asleep.get() {
+            self.push((now(), 0, name, "suspended"));
+        }
+    }
+
     pub(super) fn visible(&self, visible: bool) {
+        if visible {
+            self.asleep.set(false);
+        }
         self.check();
         self.push((
             now(),
@@ -65,9 +75,17 @@ impl Trace {
         ));
     }
 
-    pub(crate) fn suspend(&self, ok: bool) {
+    pub(crate) fn suspend(&self, answer: Option<bool>) {
         self.check();
-        self.push((now(), 0, "TrySuspend", if ok { "true" } else { "false" }));
+        if answer == Some(true) {
+            self.asleep.set(true);
+        }
+        let state = match answer {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "error",
+        };
+        self.push((now(), 0, "TrySuspend", state));
     }
 
     pub(crate) fn outstanding(&self) -> Option<(&'static str, u64)> {

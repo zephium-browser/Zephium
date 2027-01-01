@@ -54,6 +54,17 @@ impl EngineHost {
         ) else {
             return;
         };
+        #[cfg(windows)]
+        if view.preview.sleeping() {
+            view.preview.pip.set(Some(Box::new(move || {
+                super::dispatch::best_effort_with(move |host| {
+                    if current() {
+                        host.automatic_pip(id, background);
+                    }
+                });
+            })));
+            return;
+        }
         // Capture the document and physical view lifetime before deferring.
         // Even a failed navigation attempt cancels this request permanently.
         if background
@@ -66,6 +77,8 @@ impl EngineHost {
         let url = serde_json::to_string(&url).expect("a string is serializable");
         let script =
             format!("location.href === {url} ? ({SCRIPT})('{action}', {sequence}) : false");
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.Pip");
         crate::platform::imp::automatic_pip(&view.view, script, current);
     }
 

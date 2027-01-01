@@ -118,7 +118,11 @@ struct Page {
 struct Binding {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     paint: Cell<Option<PaintAsk>>,
+    base: ICoreWebView2Controller,
     controller: ICoreWebView2Controller3,
+    pending_geometry: Cell<Option<(Placement, f64)>>,
+    pending_target: Cell<bool>,
+    pending_position: Cell<bool>,
     visual: ICoreWebView2CompositionController,
     environment: ICoreWebView2Environment3,
     provider: IRawElementProviderSimple,
@@ -263,6 +267,13 @@ impl Drop for Target {
     }
 }
 
+#[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+impl Binding {
+    fn trace(&self, name: &'static str) {
+        zephium_engine::measure_controller_write(&self.base, name);
+    }
+}
+
 impl Drop for Binding {
     fn drop(&mut self) {
         unsafe {
@@ -278,6 +289,8 @@ impl Drop for Binding {
             if let Some(token) = self.cursor {
                 let _ = self.visual.remove_CursorChanged(token);
             }
+            #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+            self.trace("DetachTarget");
             let _ = self.visual.SetRootVisualTarget(None);
             let _ = windows::Win32::UI::Accessibility::UiaDisconnectProvider(&self.provider);
         }
@@ -349,6 +362,7 @@ impl Page {
         let environment = environment
             .cast::<ICoreWebView2Environment3>()
             .context("environment")?;
+        let base = controller.clone();
         let controller = controller
             .cast::<ICoreWebView2Controller3>()
             .context("controller")?;
@@ -376,7 +390,11 @@ impl Page {
         let mut binding = Binding {
             #[cfg(all(debug_assertions, feature = "check-app"))]
             paint: Cell::default(),
+            base,
             controller,
+            pending_geometry: Cell::default(),
+            pending_target: Cell::default(),
+            pending_position: Cell::default(),
             environment,
             visual,
             provider,
@@ -447,11 +465,20 @@ impl Page {
             binding.entered = Some(token);
             binding.controller.add_LostFocus(&exited, &mut token)?;
             binding.exited = Some(token);
-            let target = binding.target.get_mut();
-            binding.visual.SetRootVisualTarget(&target.child)?;
-            target.device.Commit()?;
         }
-        self.binding.replace(Some(Rc::new(binding)));
+        let binding = Rc::new(binding);
+        if self.defer(&binding) {
+            binding.pending_target.set(true);
+        } else {
+            let target = binding.target.try_borrow()?;
+            #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+            binding.trace("AttachTarget");
+            unsafe {
+                binding.visual.SetRootVisualTarget(&target.child)?;
+                target.device.Commit()?;
+            }
+        }
+        self.binding.replace(Some(binding));
         if let Some((placement, dpi)) = self.geometry.get() {
             self.configure(placement, dpi, None)?;
             if let Some(binding) = self.binding() {
@@ -563,49 +590,123 @@ impl Page {
             })));
     }
 
-    fn configure(&self, p: Placement, dpi: f64, old: Option<(Placement, f64)>) -> Result<()> {
-        if let Some(binding) = self.binding() {
-            let bounds = |p: Placement, dpi: f64| {
-                let viewport = p.native_frame();
-                let left = (p.bounds.x * dpi).round() as i32;
-                let top = (p.bounds.y * dpi).round() as i32;
-                // Bounds also anchors browser-owned IME candidates and popups.
-                RECT {
-                    left,
-                    top,
-                    right: left + (viewport.width * dpi).ceil() as i32,
-                    bottom: top + (viewport.height * dpi).ceil() as i32,
-                }
+    fn defer(self: &Rc<Self>, binding: &Rc<Binding>) -> bool {
+        let page = Rc::downgrade(self);
+        let owner = Rc::downgrade(binding);
+        zephium_engine::defer_controller_placement(&binding.base, move || {
+            let Some((page, binding)) = page.upgrade().zip(owner.upgrade()) else {
+                return true;
             };
-            let rect = bounds(p, dpi);
-            {
-                let mut target = binding.target.try_borrow_mut()?;
-                target.place(p, dpi, old)?;
-                if self.shown.get() && self.presented.get() {
-                    target.decorate(self.hwnd, p, dpi);
-                }
+            if !page.binding().is_some_and(|b| Rc::ptr_eq(&b, &binding)) {
+                return true;
             }
+            page.flush(&binding).is_ok()
+        })
+    }
+
+    fn flush(&self, binding: &Binding) -> Result<()> {
+        if binding.pending_target.get() {
+            let (child, device) = {
+                let target = binding.target.try_borrow()?;
+                (target.child.clone(), target.device.clone())
+            };
             unsafe {
-                if old.is_none_or(|(q, scale)| scale * q.scale != dpi * p.scale) {
-                    binding.controller.SetRasterizationScale(dpi * p.scale)?;
-                    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
-                    SCALES.set(SCALES.get() + 1);
-                }
-                if old.is_none_or(|(q, scale)| bounds(q, scale) != rect) {
-                    binding.controller.SetBounds(rect)?;
-                    binding.controller.NotifyParentWindowPositionChanged()?;
-                    #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
-                    {
-                        BOUNDS.set(BOUNDS.get() + 1);
-                        if !self.showing() {
-                            HIDDEN_BOUNDS.set(HIDDEN_BOUNDS.get() + 1);
-                        }
+                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                binding.trace("AttachTarget");
+                binding.visual.SetRootVisualTarget(&child)?;
+                device.Commit()?;
+            }
+            if binding.target.try_borrow()?.child == child {
+                binding.pending_target.set(false);
+            }
+        }
+        if let Some((p, dpi)) = binding.pending_geometry.get() {
+            // The preceding requested geometry may never have reached the controller.
+            self.configure_now(binding, p, dpi, None)?;
+            if binding.pending_geometry.get() == Some((p, dpi)) {
+                binding.pending_geometry.take();
+            }
+        }
+        if binding.pending_position.take() {
+            #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+            binding.trace("ParentPosition");
+            if let Err(error) = unsafe { binding.controller.NotifyParentWindowPositionChanged() } {
+                binding.pending_position.set(true);
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn configure(
+        self: &Rc<Self>,
+        p: Placement,
+        dpi: f64,
+        old: Option<(Placement, f64)>,
+    ) -> Result<()> {
+        if let Some(binding) = self.binding() {
+            if self.defer(&binding) {
+                binding.pending_geometry.set(Some((p, dpi)));
+            } else {
+                self.configure_now(&binding, p, dpi, old)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn configure_now(
+        &self,
+        binding: &Binding,
+        p: Placement,
+        dpi: f64,
+        old: Option<(Placement, f64)>,
+    ) -> Result<()> {
+        let bounds = |p: Placement, dpi: f64| {
+            let viewport = p.native_frame();
+            let left = (p.bounds.x * dpi).round() as i32;
+            let top = (p.bounds.y * dpi).round() as i32;
+            // Bounds also anchors browser-owned IME candidates and popups.
+            RECT {
+                left,
+                top,
+                right: left + (viewport.width * dpi).ceil() as i32,
+                bottom: top + (viewport.height * dpi).ceil() as i32,
+            }
+        };
+        let rect = bounds(p, dpi);
+        {
+            let mut target = binding.target.try_borrow_mut()?;
+            target.place(p, dpi, old)?;
+            if self.shown.get() && self.presented.get() {
+                target.decorate(self.hwnd, p, dpi);
+            }
+        }
+        unsafe {
+            if old.is_none_or(|(q, scale)| scale * q.scale != dpi * p.scale) {
+                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                binding.trace("RasterizationScale");
+                binding.controller.SetRasterizationScale(dpi * p.scale)?;
+                #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+                SCALES.set(SCALES.get() + 1);
+            }
+            if old.is_none_or(|(q, scale)| bounds(q, scale) != rect) {
+                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                binding.trace("Bounds");
+                binding.controller.SetBounds(rect)?;
+                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                binding.trace("ParentPosition");
+                binding.controller.NotifyParentWindowPositionChanged()?;
+                #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+                {
+                    BOUNDS.set(BOUNDS.get() + 1);
+                    if !self.showing() {
+                        HIDDEN_BOUNDS.set(HIDDEN_BOUNDS.get() + 1);
                     }
                 }
             }
-            if old.is_none_or(|(q, scale)| q.visible() != p.visible() || scale != dpi) {
-                binding.accessibility.place(p.visible(), dpi)?;
-            }
+        }
+        if old.is_none_or(|(q, scale)| q.visible() != p.visible() || scale != dpi) {
+            binding.accessibility.place(p.visible(), dpi)?;
         }
         Ok(())
     }
@@ -794,9 +895,19 @@ impl Host {
                             target.decorate(page.hwnd, p, dpi);
                         }
                     }
+                    if page.defer(&binding) {
+                        *binding.target.try_borrow_mut()? = target;
+                        binding.pending_target.set(true);
+                        binding.pending_position.set(true);
+                        return Ok(());
+                    }
                     unsafe {
+                        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                        binding.trace("AttachTarget");
                         binding.visual.SetRootVisualTarget(&target.child)?;
                         target.device.Commit()?;
+                        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                        binding.trace("ParentPosition");
                         binding.controller.NotifyParentWindowPositionChanged()?;
                     }
                     *binding.target.try_borrow_mut()? = target;

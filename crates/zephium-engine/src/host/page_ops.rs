@@ -172,11 +172,42 @@ impl EngineHost {
         }
     }
     pub(crate) fn zoom(&mut self, id: ItemId, scale: f64, request: ZoomRequestId) {
+        #[cfg(windows)]
+        if let Some(view) = self.views.get(&id).filter(|v| v.preview.sleeping()) {
+            let permit = view.event_permit.clone();
+            let sink = self.sink.clone();
+            let applied = view.applied_zoom.clone();
+            let navigation = view.navigation.clone();
+            let epoch = navigation.current();
+            view.preview.defer_zoom(move |controller| {
+                if permit.active_token().is_none() || navigation.current() != epoch {
+                    return;
+                }
+                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                crate::measure_controller_write(controller, "Zoom");
+                // SAFETY: this controller belongs to the calling thread.
+                let succeeded = unsafe { controller.SetZoomFactor(scale) }.is_ok();
+                let applied_scale = settled_zoom_scale(applied.get(), scale, succeeded);
+                applied.set(applied_scale);
+                permit.emit(
+                    &sink,
+                    EngineEvent::ZoomSettled {
+                        id,
+                        request,
+                        applied_scale,
+                        succeeded,
+                    },
+                );
+            });
+            return;
+        }
         let Some((permit, applied_scale, succeeded)) = self.views.get_mut(&id).map(|view| {
             #[cfg(target_os = "macos")]
             let native = scale * view.surface_scale;
             #[cfg(not(target_os = "macos"))]
             let native = scale;
+            #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+            view.preview.trace.write("Zoom");
             let succeeded = view.zoom(native).is_ok();
             let applied = settled_zoom_scale(view.applied_zoom.get(), scale, succeeded);
             view.applied_zoom.set(applied);
@@ -533,6 +564,12 @@ impl EngineHost {
         {
             use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
             use wry::WebViewExtWindows;
+            // The visual restores focus on reveal if it still owns the keyboard.
+            if view.preview.sleeping() {
+                return true;
+            }
+            #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+            view.preview.trace.write("MoveFocus");
             // SAFETY: the controller belongs to this live view and this runs
             // on its UI thread.
             unsafe {

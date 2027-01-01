@@ -10,11 +10,14 @@ use wry::WebViewExtWindows;
 
 // A normal reply took 135 ms. Allow several frames on a busy machine.
 const GRACE: Duration = Duration::from_millis(500);
+// Shows of 2–5 ms preceded refusals. Allow several frames and a timer tick.
+const WAKE: Duration = Duration::from_millis(64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Hidden,
     Shown,
+    Waking,
     Capturing,
     Waiting,
     Paused,
@@ -28,12 +31,17 @@ impl State {
         !matches!(self, Self::Shown | Self::Hidden | Self::Closed)
     }
 
+    fn hold_writes(self, suspended: bool) -> bool {
+        suspended && self == Self::Hidden
+    }
+
     fn defer_hide(self) -> bool {
-        matches!(self, Self::Waiting | Self::Recovering)
+        matches!(self, Self::Waiting | Self::Recovering | Self::Waking)
     }
 
     fn hide(self, concealed: bool) -> Self {
         match self {
+            Self::Waking if !concealed => Self::Hidden,
             state if !concealed && state.busy() => Self::Unanswered,
             Self::Shown => Self::Hidden,
             Self::Capturing => Self::Waiting,
@@ -44,6 +52,7 @@ impl State {
     fn show(self) -> Self {
         match self {
             Self::Closed => Self::Closed,
+            Self::Waking => Self::Shown,
             state if state.busy() => Self::Capturing,
             _ => Self::Shown,
         }
@@ -67,8 +76,16 @@ impl State {
         Self::Closed
     }
 
+    #[cfg(any(test, feature = "agentic-browser"))]
+    fn wake_left(self, elapsed: Duration) -> Option<Duration> {
+        matches!(self, Self::Waiting | Self::Recovering)
+            .then(|| WAKE.saturating_sub(elapsed))
+            .filter(|left| !left.is_zero())
+    }
+
     fn elapsed(self) -> Self {
         match self {
+            Self::Waking => Self::Hidden,
             Self::Waiting => Self::Paused,
             Self::Paused => Self::Recovering,
             Self::Recovering => Self::Unanswered,
@@ -82,10 +99,47 @@ thread_local! {
     static VIEWS: RefCell<HashMap<usize, Weak<Preview>>> = RefCell::default();
 }
 
+type Write = Box<dyn FnOnce(&Controller)>;
+
+#[derive(Default)]
+struct Pending {
+    placement: RefCell<Option<Box<dyn Fn() -> bool>>>,
+    zoom: RefCell<Option<Write>>,
+    tracks: RefCell<Option<Write>>,
+    preparing: Cell<bool>,
+}
+
+impl Pending {
+    fn place(&self, apply: impl Fn() -> bool + 'static) {
+        self.placement.replace(Some(Box::new(apply)));
+    }
+
+    fn apply_placement(&self, current: impl Fn() -> bool) -> bool {
+        let Some(apply) = self.placement.take() else {
+            return true;
+        };
+        let applied = apply();
+        if !current() {
+            return false;
+        }
+        // A newer request made inside a native call wins, even on failure.
+        if !applied {
+            self.placement.borrow_mut().get_or_insert(apply);
+        }
+        self.placement.borrow().is_none()
+    }
+}
+
 pub(crate) struct Preview {
+    asleep: Cell<bool>,
+    pending: Pending,
+    on_show: Cell<Option<Box<dyn FnOnce()>>>,
+    pub(crate) pip: Cell<Option<Box<dyn FnOnce()>>>,
     controller: Controller,
     state: Cell<State>,
     timer: Cell<Option<ContentPolicyTimeout>>,
+    #[cfg(feature = "agentic-browser")]
+    picture_wake: Cell<Option<std::time::Instant>>,
     drained: Cell<Option<Box<dyn FnOnce()>>>,
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
     pub(crate) trace: super::day_trace::Trace,
@@ -93,6 +147,37 @@ pub(crate) struct Preview {
 
 pub(super) fn find(controller: &Controller) -> Option<Rc<Preview>> {
     VIEWS.with_borrow(|views| views.get(&(controller.as_raw() as usize))?.upgrade())
+}
+
+#[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+pub fn measure_controller_write(controller: &Controller, name: &'static str) {
+    if let Some(view) = find(controller) {
+        view.trace.write(name);
+    }
+}
+
+/// Keep the latest surface update until this controller is about to show.
+pub fn defer_controller_placement(
+    controller: &Controller,
+    apply: impl Fn() -> bool + 'static,
+) -> bool {
+    let Some(view) = find(controller).filter(|v| v.sleeping()) else {
+        return false;
+    };
+    view.pending.place(apply);
+    true
+}
+
+pub(super) fn prepare_show(controller: &Controller) -> bool {
+    find(controller).is_none_or(|view| view.prepare())
+}
+
+pub(super) fn shown(controller: &Controller) {
+    if let Some(view) = find(controller)
+        && view.state.get() == State::Shown
+    {
+        view.awake();
+    }
 }
 
 impl Preview {
@@ -103,8 +188,14 @@ impl Preview {
     fn bind(controller: Controller, state: State) -> Rc<Self> {
         let preview = Rc::new(Self {
             controller,
+            asleep: Cell::default(),
+            pending: Pending::default(),
+            on_show: Cell::default(),
+            pip: Cell::default(),
             state: Cell::new(state),
             timer: Cell::default(),
+            #[cfg(feature = "agentic-browser")]
+            picture_wake: Cell::default(),
             drained: Cell::default(),
             #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
             trace: Default::default(),
@@ -123,11 +214,122 @@ impl Preview {
         find(controller).unwrap_or_else(|| Self::bind(controller.clone(), State::Shown))
     }
 
-    pub(super) fn hidden(&self) -> bool {
-        self.state.get() == State::Hidden
+    pub(crate) fn suspended(&self, refresh: impl FnOnce() + 'static) {
+        if self.state.get() == State::Hidden {
+            self.asleep.set(true);
+            self.on_show.set(Some(Box::new(refresh)));
+        }
+    }
+
+    pub(crate) fn sleeping(&self) -> bool {
+        self.state.get().hold_writes(self.asleep.get())
+    }
+
+    pub(crate) fn defer_zoom(&self, write: impl FnOnce(&Controller) + 'static) {
+        self.pending.zoom.replace(Some(Box::new(write)));
+    }
+
+    pub(crate) fn defer_tracks(&self, write: impl FnOnce(&Controller) + 'static) {
+        self.pending.tracks.replace(Some(Box::new(write)));
+    }
+
+    fn prepare(&self) -> bool {
+        if !self.sleeping() {
+            return self.state.get() != State::Closed;
+        }
+        let pending = &self.pending;
+        if pending.preparing.replace(true) {
+            return false;
+        }
+        let ready = self.apply_pending();
+        pending.preparing.set(false);
+        ready
+    }
+
+    fn apply_pending(&self) -> bool {
+        let pending = &self.pending;
+        if !pending.apply_placement(|| self.sleeping()) {
+            return false;
+        }
+        for slot in [&pending.zoom, &pending.tracks] {
+            if !self.sleeping() {
+                return false;
+            }
+            if let Some(write) = slot.take() {
+                write(&self.controller);
+            }
+        }
+        // A native call can pump a newer placement.
+        self.sleeping()
+            && pending.placement.borrow().is_none()
+            && pending.zoom.borrow().is_none()
+            && pending.tracks.borrow().is_none()
+    }
+
+    fn awake(&self) {
+        self.asleep.set(false);
+        if let Some(refresh) = self.on_show.take() {
+            refresh();
+        }
+        if let Some(update) = self.pip.take() {
+            update();
+        }
+    }
+
+    /// Only the controller wakes. The stage keeps its visual and input hidden.
+    pub(crate) fn wake(
+        self: &Rc<Self>,
+        allowed: impl Fn() -> bool,
+        done: impl FnOnce(bool) + 'static,
+    ) -> bool {
+        if super::controller_visible(&self.controller) != Some(false)
+            || !allowed()
+            || self.state.get() != State::Hidden
+            || self.sleeping()
+                && (!self.prepare() || !allowed() || self.state.get() != State::Hidden)
+        {
+            return false;
+        }
+        let Some(timer) = self.wake_timer(WAKE, done) else {
+            return false;
+        };
+        self.timer.set(Some(timer));
+        self.state.set(State::Waking);
+        if !self.set_native(true) && self.state.get() == State::Waking {
+            self.state.set(State::Hidden);
+            self.timer.take();
+            return false;
+        }
+        true
+    }
+
+    fn wake_timer(
+        self: &Rc<Self>,
+        delay: Duration,
+        done: impl FnOnce(bool) + 'static,
+    ) -> Option<ContentPolicyTimeout> {
+        let weak = Rc::downgrade(self);
+        schedule_browser_timeout(delay, move || {
+            let Some(view) = weak.upgrade().filter(|v| v.state.get() == State::Waking) else {
+                return;
+            };
+            view.timer.take();
+            view.state.set(State::Waking.elapsed());
+            let drained = view.drained.take();
+            let hidden = view.set_native(false)
+                && super::controller_visible(&view.controller) == Some(false);
+            done(hidden);
+            if let Some(resume) = drained
+                && view.state.get() != State::Closed
+            {
+                resume();
+            }
+        })
     }
 
     pub(crate) fn show(&self) {
+        #[cfg(feature = "agentic-browser")]
+        self.picture_wake.take();
         self.state.set(self.state.get().show());
         self.timer.take();
         self.drained.take();
@@ -137,6 +339,11 @@ impl Preview {
 
     pub(crate) fn close(&self) {
         self.state.set(self.state.get().close());
+        self.pending.placement.take();
+        self.pending.zoom.take();
+        self.pending.tracks.take();
+        self.on_show.take();
+        self.pip.take();
         self.timer.take();
         self.drained.take();
     }
@@ -166,12 +373,23 @@ impl Preview {
     }
 
     fn set_native(&self, visible: bool) -> bool {
+        #[cfg(feature = "agentic-browser")]
+        if visible && matches!(self.state.get(), State::Waiting | State::Recovering) {
+            self.picture_wake.set(Some(std::time::Instant::now()));
+        }
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
         self.trace.visible(visible);
         // SAFETY: this controller belongs to the calling thread.
         let applied = unsafe { self.controller.SetIsVisible(visible) }.is_ok();
+        if applied && visible && self.state.get() != State::Closed {
+            self.awake();
+        }
         let current = match self.state.get() {
-            State::Shown | State::Capturing | State::Waiting | State::Recovering => true,
+            State::Shown
+            | State::Capturing
+            | State::Waiting
+            | State::Recovering
+            | State::Waking => true,
             State::Closed => return false,
             _ => false,
         };
@@ -210,17 +428,25 @@ impl Preview {
     }
 
     #[cfg(feature = "agentic-browser")]
-    fn finish(&self, _result: Option<bool>) {
+    fn finish(self: &Rc<Self>, _result: Option<bool>) {
         let state = self.state.get();
-        if !state.busy() {
+        if !state.busy() || state == State::Waking {
             return;
         }
         #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
         if let Some(ok) = _result {
             self.trace.end(ok);
         }
-        self.state.set(state.answer());
         self.timer.take();
+        if let Some(start) = self.picture_wake.take()
+            && let Some(left) = state.wake_left(start.elapsed())
+            && let Some(timer) = self.wake_timer(left, |_| {})
+        {
+            self.state.set(State::Waking);
+            self.timer.set(Some(timer));
+            return;
+        }
+        self.state.set(state.answer());
         let drained = self.drained.take();
         if state.defer_hide() {
             self.set_native(false);
@@ -252,11 +478,23 @@ pub(crate) fn after_conceal(controller: &Controller, concealed: bool) -> bool {
     let Some(view) = find(controller) else {
         return false;
     };
+    if concealed
+        && view.sleeping()
+        && super::controller_visible(controller) == Some(false)
+        && view.sleeping()
+    {
+        return true;
+    }
     let state = view.state.get();
     view.state.set(state.hide(concealed));
     if !concealed {
         // Never wake a controller behind a visual that failed to hide.
         view.timer.take();
+        if state == State::Waking
+            && let Some(resume) = view.drained.take()
+        {
+            resume();
+        }
     } else if state == State::Capturing {
         view.arm(State::Waiting);
     }
@@ -287,6 +525,8 @@ pub(super) fn offscreen(controller: &Controller) -> impl Fn(bool) -> bool + use<
             return true;
         }
         if super::controller_visible(&view.controller) != Some(false)
+            || view.state.get() != State::Hidden
+            || !view.prepare()
             || view.state.get() != State::Hidden
         {
             return false;
@@ -391,6 +631,53 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::State::*;
+    use super::{Cell, Duration, Pending, Rc, WAKE};
+
+    #[test]
+    fn only_a_hidden_sleeping_controller_holds_placement() {
+        assert!(!Hidden.hold_writes(false));
+        assert!(Hidden.hold_writes(true));
+        assert!(!Hidden.show().hold_writes(true));
+        assert!(!Waking.hold_writes(true));
+        assert!(!Hidden.close().hold_writes(true));
+    }
+
+    #[test]
+    fn only_the_last_placement_is_applied_and_a_failure_blocks_reveal() {
+        let pending = Pending::default();
+        pending.place(|| panic!("superseded"));
+        let failed = Cell::new(false);
+        pending.place(move || failed.replace(true));
+        assert!(!pending.apply_placement(|| true));
+        assert!(pending.apply_placement(|| true));
+        assert!(pending.placement.borrow().is_none());
+    }
+
+    #[test]
+    fn a_reentrant_placement_wins_and_close_cancels_the_retry() {
+        let pending = Rc::new(Pending::default());
+        let next = Rc::downgrade(&pending);
+        pending.place(move || {
+            next.upgrade().unwrap().place(|| true);
+            false
+        });
+        assert!(!pending.apply_placement(|| true));
+        assert!(pending.apply_placement(|| true));
+        pending.place(|| false);
+        assert!(!pending.apply_placement(|| false));
+        assert!(pending.placement.borrow().is_none());
+    }
+
+    #[test]
+    fn only_a_short_offscreen_picture_needs_the_rest_of_the_wake() {
+        let early = Duration::from_millis(4);
+        for state in [Waiting, Recovering] {
+            assert_eq!(state.wake_left(early), Some(WAKE - early));
+            assert_eq!(state.wake_left(WAKE), None);
+            assert_eq!(state.show().wake_left(early), None);
+            assert_eq!(state.close().wake_left(early), None);
+        }
+    }
 
     #[test]
     fn hide_waits_for_the_picture_and_refuses_another() {
@@ -432,6 +719,17 @@ mod tests {
             assert!(shown.busy());
             assert_eq!(shown.elapsed().answer(), Shown);
         }
+    }
+
+    #[test]
+    fn a_native_wake_keeps_pictures_and_sleep_out_until_the_hide() {
+        assert!(Waking.busy());
+        assert!(Waking.begin().is_none());
+        assert!(Waking.hide(true).defer_hide());
+        assert_eq!(Waking.elapsed(), Hidden);
+        assert_eq!(Waking.show().elapsed(), Shown);
+        assert_eq!(Waking.close().elapsed(), Closed);
+        assert_eq!(Waking.hide(false), Hidden);
     }
 
     #[test]

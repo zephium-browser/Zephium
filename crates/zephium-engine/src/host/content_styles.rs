@@ -491,7 +491,13 @@ impl EngineHost {
         }
         // A sleeping page is not woken to restyle; it is owed the refresh.
         #[cfg(target_os = "windows")]
-        if self.dormant.contains(&id) || self.suspending.contains(&id) {
+        if self.dormant.contains(&id)
+            || self.suspending.contains(&id)
+            || self
+                .views
+                .get(&id)
+                .is_some_and(|view| view.preview.sleeping())
+        {
             self.styles_missed.insert(id);
             return;
         }
@@ -611,6 +617,8 @@ impl EngineHost {
         // Wry's callback is Send + Fn, not FnOnce. Contain duplicate callbacks
         // and retain exactly one owner without holding a lock across native work.
         let completion = Mutex::new(Some(delivery));
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.Inspect");
         let _ = view.evaluate_script_with_callback(INSPECT, move |result| {
             let Some(delivery) = completion.lock().unwrap_or_else(|p| p.into_inner()).take() else {
                 return;
@@ -734,7 +742,14 @@ impl EngineHost {
         {
             return;
         }
+        #[cfg(windows)]
+        if view.preview.sleeping() {
+            self.styles_missed.insert(id);
+            return;
+        }
         let completion = Mutex::new(Some(delivery));
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.Style");
         let _ = view.evaluate_script_with_callback(&script, move |result| {
             let Some(delivery) = completion.lock().unwrap_or_else(|p| p.into_inner()).take() else {
                 return;

@@ -2896,10 +2896,13 @@ pub(crate) fn prepare_suspend(
     Some((core, shown))
 }
 
-pub(crate) fn try_suspend(core: ICoreWebView2_3, done: impl FnOnce(bool) + 'static) -> bool {
+pub(crate) fn try_suspend(
+    core: ICoreWebView2_3,
+    done: impl FnOnce(Option<bool>) + 'static,
+) -> bool {
     use webview2_com::TrySuspendCompletedHandler;
     let handler = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
-        done(result.is_ok() && suspended);
+        done(result.is_ok().then_some(suspended));
         Ok(())
     }));
     if let Err(e) = unsafe { core.TrySuspend(&handler) } {
@@ -2907,31 +2910,6 @@ pub(crate) fn try_suspend(core: ICoreWebView2_3, done: impl FnOnce(bool) + 'stat
         return false;
     }
     true
-}
-
-/// A hidden page needs a show and hide to wake. Resume alone leaves it
-/// running as if visible. Return whether the hide was confirmed.
-pub(crate) fn resume(view: &wry::WebView, shown: impl FnOnce()) -> Option<bool> {
-    if !suspended(view) {
-        return None;
-    }
-    let controller = view.controller();
-    let owner = preview::find(&controller)?;
-    if controller_visible(&controller) != Some(false) || !owner.hidden() {
-        return Some(false);
-    }
-    #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
-    owner.trace.visible(true);
-    if unsafe { controller.SetIsVisible(true) }.is_err() {
-        return Some(false);
-    }
-    shown();
-    Some(
-        owner.hidden()
-            && !preview::defer_hide(&controller)
-            && unsafe { controller.SetIsVisible(false) }.is_ok()
-            && controller_visible(&controller) == Some(false),
-    )
 }
 
 /// Whether WebView2 still has the view suspended.

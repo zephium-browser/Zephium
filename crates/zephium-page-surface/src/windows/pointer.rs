@@ -121,7 +121,13 @@ unsafe extern "system" fn messages(
         WM_MOVE | WM_DPICHANGED => {
             for p in pages(hwnd) {
                 if let Some(b) = p.binding() {
+                    if p.defer(&b) {
+                        b.pending_position.set(true);
+                        continue;
+                    }
                     unsafe {
+                        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                        b.trace("ParentPosition");
                         let _ = b.controller.NotifyParentWindowPositionChanged();
                     }
                 }

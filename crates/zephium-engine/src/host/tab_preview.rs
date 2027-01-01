@@ -274,6 +274,11 @@ impl EngineHost {
         let Some(view) = self.views.get(&target.id) else {
             return done(None, 1.);
         };
+        #[cfg(windows)]
+        if view.preview.sleeping() {
+            // A late sample would describe a different visit to the page.
+            return done(None, 1.);
+        }
         let zoom = view.applied_zoom.get();
         let nav = view.navigation.clone();
         let Some((epoch, url)) = nav.committed_snapshot().filter(|(epoch, url)| {
@@ -283,6 +288,8 @@ impl EngineHost {
         };
         let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
         let reply = done.clone();
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.Scroll");
         let result = view.evaluate_script_with_callback(script, move |value| {
             if let Some(done) = reply
                 .lock()

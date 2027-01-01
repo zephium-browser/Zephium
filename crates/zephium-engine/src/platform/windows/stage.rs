@@ -758,6 +758,19 @@ impl Stage {
         })
     }
 
+    pub(crate) fn allows_hidden_wake(&self, id: ItemId) -> bool {
+        self.allows_suspend(id)
+            && self.state.try_borrow().is_ok_and(|state| {
+                state.views.get(&id).is_none_or(|view| {
+                    view.applied.get().window_visible == Some(false)
+                        && view.container.is_none_or(|child| {
+                            // SAFETY: this stage owns the child on the UI thread.
+                            !unsafe { IsWindowVisible(child) }.as_bool()
+                        })
+                })
+            })
+    }
+
     // A temporary show can finish after a layout it pumped. Never let the
     // cached placement suppress the correction in either direction.
     pub(crate) fn after_wake(&self, id: ItemId, hidden: bool) {
@@ -2270,9 +2283,15 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         let mut visible = false;
         let mut failed = false;
         if placement_may_reveal(state, placement) {
-            if let Some(host) = &visual {
+            if let Some(host) = &visual
+                && super::preview::prepare_show(&placement.controller)
+                && placement_may_reveal(state, placement)
+            {
                 super::preview::show(&placement.controller);
                 failed = unsafe { placement.controller.SetIsVisible(true) }.is_err();
+                if !failed {
+                    super::preview::shown(&placement.controller);
+                }
                 #[cfg(all(debug_assertions, feature = "measure"))]
                 if !failed {
                     placement.last_show.set(Some("stage-visual"));
@@ -2345,6 +2364,12 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
     let Some((x, y, width, height)) = placement.rect else {
         return;
     };
+    if super::preview::find(&placement.controller).is_some_and(|view| view.sleeping())
+        && !placement_may_reveal(state, placement)
+    {
+        conceal_superseded_placement(state, placement, applied);
+        return;
+    }
     if placement.delta.container_rect {
         if unsafe {
             SetWindowPos(
@@ -2430,6 +2455,8 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         }
     }
     if placement.delta.controller_size {
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        super::preview::measure_controller_write(&placement.controller, "Bounds");
         if unsafe {
             placement.controller.SetBounds(RECT {
                 left: 0,
@@ -2450,6 +2477,8 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         }
     }
     if placement.delta.notify_parent_position {
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        super::preview::measure_controller_write(&placement.controller, "ParentPosition");
         if unsafe { placement.controller.NotifyParentWindowPositionChanged() }.is_ok() {
             applied.notified_screen_origin = placement.screen_origin.map(|(parent_x, parent_y)| {
                 (parent_x.saturating_add(x), parent_y.saturating_add(y))
@@ -2469,8 +2498,15 @@ fn apply_native_placement(state: &Rc<RefCell<State>>, placement: &NativePlacemen
         && applied.controller_size == Some((width, height));
     if geometry_ready && placement_may_reveal(state, placement) {
         if placement.delta.controller_visibility {
+            if !super::preview::prepare_show(&placement.controller)
+                || !placement_may_reveal(state, placement)
+            {
+                conceal_superseded_placement(state, placement, applied);
+                return;
+            }
             super::preview::show(&placement.controller);
             if unsafe { placement.controller.SetIsVisible(true) }.is_ok() {
+                super::preview::shown(&placement.controller);
                 #[cfg(all(debug_assertions, feature = "measure"))]
                 placement.last_show.set(Some("stage-child"));
                 applied.controller_visible = Some(true);
