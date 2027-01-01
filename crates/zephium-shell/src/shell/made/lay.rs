@@ -76,13 +76,12 @@ pub(super) fn lay(wishes: &[Wish]) -> Vec<Rect> {
         }
         let fits = bottom + UNDER + wish.high <= TALL;
         if !first && (!fits || wish.apart.is_some() || (wish.begins && bottom > BEGUN)) {
-            // The sentence stands over the first one, and nothing begins under
-            // its end.
-            left = right.max(super::CROWN);
             left = match wish.apart {
-                // No line runs to it.
-                Some(least) if !wish.begins => least.max(left + UNDER),
-                _ => left + BESIDE,
+                // Both of them stand under the sentence.
+                Some(least) => least.max(right + BESIDE),
+                // It stands over the first one, and nothing begins under its
+                // end.
+                None => right.max(super::CROWN) + BESIDE,
             };
             right = left;
             bottom = 0.;

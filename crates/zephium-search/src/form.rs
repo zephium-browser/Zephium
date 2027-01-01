@@ -28,6 +28,35 @@ pub enum Seek {
     Code,
 }
 
+/// A name as most of the pages write it, where somebody typed it in a hurry:
+/// "iphone 17" is called "iPhone 17".
+fn as_written<'a>(name: String, titles: impl Iterator<Item = &'a str>) -> String {
+    let own: Vec<_> = name.split_whitespace().map(str::to_lowercase).collect();
+    let mut all: Vec<(String, usize)> = vec![];
+    // A title in capitals tells nothing of how a name is written.
+    for title in titles.filter(|title| title.contains(char::is_lowercase)) {
+        let words = title.split_whitespace();
+        let words = words.map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
+        let words: Vec<_> = words.collect();
+        let mut there = words.windows(own.len().max(1));
+        let same = |some: &&[&str]| {
+            some.iter()
+                .map(|w| w.to_lowercase())
+                .eq(own.iter().cloned())
+        };
+        if let Some(there) = there.find(same) {
+            let there = there.join(" ");
+            match all.iter_mut().find(|(written, _)| *written == there) {
+                Some((_, times)) => *times += 1,
+                None => all.push((there, 1)),
+            }
+        }
+    }
+    // The first of those that are written as often.
+    let most = all.into_iter().rev().max_by_key(|(_, times)| *times);
+    most.map_or(name, |(written, _)| written)
+}
+
 /// Whether somebody asks something, and does not only name it.
 fn is_question(query: &str) -> bool {
     const ASKS: [&str; 42] = [
@@ -64,7 +93,8 @@ impl Seek {
             return Self::Words;
         }
         if let Some(two) = crate::two(&sheet.name).or_else(|| crate::two(query)) {
-            return Self::Two(two);
+            let titles = || sheet.pages.iter().map(|page| page.title.as_ref());
+            return Self::Two(two.map(|one| as_written(one, titles())));
         }
         if crate::asks_best(query) {
             return Self::Best(query.to_owned());
@@ -1686,6 +1716,19 @@ mod tests {
         ] {
             assert_eq!(sentence(cut), None, "{cut}");
         }
+    }
+
+    #[test]
+    fn a_name_is_written_as_the_pages_write_it() {
+        let titles = [
+            "GOOGLE PIXEL 10 VS APPLE IPHONE 17",
+            "Apple iPhone 17: everything new",
+            "Pixel 10 vs iPhone 17, held against each other",
+        ];
+        let written = |name: &str| as_written(name.into(), titles.into_iter());
+        assert_eq!(written("iphone 17"), "iPhone 17");
+        assert_eq!(written("pixel 10"), "Pixel 10");
+        assert_eq!(written("galaxy s25"), "galaxy s25");
     }
 
     #[test]

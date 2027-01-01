@@ -985,6 +985,51 @@ fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
     })
 }
 
+/// Also where one of them was opened before and stands there already.
+#[test]
+fn pages_chosen_in_a_search_open_beside_each_other() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    run(|b| {
+        b.cx.update(bind_keys);
+        let subject = found("descale a kettle", KETTLES)?;
+        super::pictures::search::show(b, "kettle", (*subject).clone(), None, false)?;
+        b.update(|s, _, cx| {
+            s.search.update(cx, |l, cx| {
+                let pages = l.spoken_pages();
+                assert!(l.spoken_result(1, &pages, cx));
+            });
+        })?;
+        b.settle(|_| true, |s| s.board.borrow().in_use.is_some())?;
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            w.refresh();
+        })?;
+        let page = b.read(|s| s.board.borrow().in_use).unwrap();
+        b.settle(|_| true, |s| s.pages.borrow().presented(page))?;
+        draw(b)?;
+        draw(b)?;
+        let focus = b.update(|s, _, cx| s.search.read(cx).focus())?;
+        let press = |b: &mut Bench, name: &'static str| {
+            let key = gpui::Keystroke::parse(name).unwrap();
+            let focus = focus.clone();
+            b.cx.update_window(b.window, move |_, w, cx| {
+                focus.focus(w, cx);
+                w.draw(cx).clear(cx);
+                w.dispatch_keystroke(key, cx)
+            })
+        };
+        // The page has the keys until then.
+        press(b, "down")?;
+        for page in 0..3 {
+            b.update(|s, _, cx| s.search.update(cx, |l, cx| l.go_to_page(page, cx)))?;
+            press(b, "space")?;
+        }
+        press(b, "enter")?;
+        b.settle(|_| true, |s| s.beside_cards().len() == 3)?;
+        Ok(())
+    })
+}
+
 /// A note that lies on the canvas, for what must stay as it is.
 fn notes_here(b: &mut Bench) -> anyhow::Result<CardId> {
     let there = b.read(|s| s.cards().len());

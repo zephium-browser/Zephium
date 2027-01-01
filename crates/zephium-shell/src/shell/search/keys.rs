@@ -202,7 +202,7 @@ impl SearchLayer {
         true
     }
 
-    #[cfg(feature = "check-app")]
+    #[cfg(any(test, feature = "check-app"))]
     pub(in crate::shell) fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.go(Spot::Page(page), cx);
     }
