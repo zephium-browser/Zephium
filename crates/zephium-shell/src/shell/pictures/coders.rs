@@ -603,7 +603,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
             start_ms: 0,
             end_ms: None,
             doer: Doer::Coding {
-                agent: r#""codex""#.into(),
+                agent: r#"{"kind":"codex"}"#.into(),
                 folder: "/Users/ada/low-tide".into(),
             },
         }];
