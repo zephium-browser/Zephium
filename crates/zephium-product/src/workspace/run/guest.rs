@@ -83,6 +83,36 @@ impl Source {
     }
 }
 
+#[cfg(all(debug_assertions, feature = "life-check"))]
+impl Document {
+    /// What parts and the words over them come to, for a made-up life. Nothing
+    /// of it is kept.
+    pub fn made_up(
+        words: &str,
+        parts: Vec<blocks::Made>,
+        pages: &[(Card, String)],
+    ) -> Result<Self> {
+        let sources: Vec<_> = pages
+            .iter()
+            .map(|(card, url)| Source::guest(card, url.clone(), "", None, 0))
+            .collect();
+        let mut answer = Answer::default();
+        for made in parts {
+            answer.put_up(made)?;
+        }
+        let read = written::read(&super::made::over(words), &Pages::new(&sources, ""));
+        answer.write(read)?;
+        Ok(Self {
+            outputs: answer.render(&sources, words)?,
+            request: words.to_owned(),
+            asks: None,
+            road: None,
+            answer,
+            sources,
+        })
+    }
+}
+
 /// Parts and words count the pages of their own call. This is what those are
 /// among all.
 fn counted(value: &mut Value, numbers: &[Citation]) -> std::result::Result<(), String> {

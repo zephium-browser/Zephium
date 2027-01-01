@@ -4,7 +4,7 @@
 use super::sessions::{frame, put, Teller};
 use super::*;
 use crate::model::{Open, Origin};
-use crate::shell::sessions::{Copy, SessionIntent};
+use crate::shell::sessions::{Copy, SessionIntent, SignsIn, Work};
 use zephium_host::cards::outside::protocol::{
     self as agent, AttachmentKind as Kind, FileChangeKind as How, ItemStatus,
 };
@@ -342,6 +342,9 @@ fn minds(shots: &mut Shots) -> anyhow::Result<()> {
         ),
         ("sonnet", "Sonnet", "Sonnet 4.6 · Best for everyday tasks"),
         ("haiku", "Haiku", "Haiku 4.5 · Fastest for quick answers"),
+        ("opus", "Opus 4.6", "Most capable for complex work"),
+        ("sonnet-4", "Sonnet 4", "For everyday tasks"),
+        ("haiku-3-5", "Haiku 3.5", "Fast"),
     ]);
     let theirs = can(&[
         (
@@ -369,7 +372,44 @@ fn minds(shots: &mut Shots) -> anyhow::Result<()> {
         shots.bench.update(|s, w, cx| s.show_minds(w, cx))?;
         std::thread::sleep(zephium_ui::tokens::motion::open() * 2);
         shots.take(name)?;
-        shots.bench.update(|s, w, cx| s.end_begin(w, cx))?;
+        if name == "minds" {
+            let of = ours_is.clone();
+            shots.bench.update(|s, _, cx| s.show_older(of, cx))?;
+            shots.take("minds-older")?;
+        }
+        shots.bench.update(|s, w, cx| {
+            s.shut_minds(w, cx);
+            s.end_begin(w, cx)
+        })?;
+    }
+    signs(shots)
+}
+
+/// One that nobody is signed in to: found out at once, signed in to, and
+/// where that came to no end.
+fn signs(shots: &mut Shots) -> anyhow::Result<()> {
+    let provider = agent::Provider::Claude;
+    begin(shots, "Rain at night")?;
+    let card = CardId::from(4096);
+    let command = agent::sign_in_command(&provider);
+    for (now, name) in [
+        (SignsIn::No, "signs-out"),
+        (SignsIn::Now, "signs-in"),
+        (SignsIn::Failed(command), "signs-failed"),
+    ] {
+        let mut work = Work::new(card, &provider, "Make it rain on the page", "rain");
+        let will_be = shots.bench.update(|s, _, _| {
+            s.working.will_be(&mut work, &provider);
+            work
+        })?;
+        let mut work = will_be;
+        work.mode = "Ask first".into();
+        work.signs = now;
+        work.sending = None;
+        work.take(&agent::SessionEvent::State(agent::State::Failed(
+            agent::Failure::SignedOut,
+        )));
+        tell(shots, Teller::of(work), None, &[], name)?;
     }
     Ok(())
 }
@@ -479,4 +519,207 @@ pub(super) fn guest(shots: &mut Shots) -> anyhow::Result<()> {
     first.activity.push(Activity::Note(left));
     show(shots, first.clone(), None, &[], "end")?;
     show(shots, first, None, &[issue, source], "end-all")
+}
+
+/// What a coding agent waits for, in the bell and in its section.
+pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::shell::places::{TaskRow, TaskState as At, TasksView};
+    use zephium_core::product::{CardKind, Doer, Proof, WorkSpan, WorkState};
+    use zephium_host::cards::outside::Visited;
+    use zephium_host::cards::runs::RunView;
+    begin(shots, "Low tide")?;
+    let title = "Find what makes the sun jump";
+    let card = shots.bench.works(title, &[], None)?;
+    let kind = shots
+        .bench
+        .read(|s| s.run_cards().get(&card).map(|c| c.kind.clone()));
+    let Some(CardKind::AgentSession(run)) = kind else {
+        anyhow::bail!("no run");
+    };
+    let (scope, at) = shots.bench.read(|s| (s.store.scope().0, s.run_key(run)));
+    let at = at.ok_or_else(|| anyhow::anyhow!("no workspace"))?;
+    let told = Visited {
+        key: zephium_host::cards::outside::Session { scope, card, run },
+        who: "Codex".into(),
+        title: title.into(),
+        told: vec![],
+        archived: false,
+    };
+    let option = |native: &str, kind| agent::RequestOption {
+        native: native.into(),
+        kind,
+        label: native.into(),
+    };
+    let request = agent::Request {
+        id: agent::RequestId("1".into()),
+        item: None,
+        kind: agent::RequestKind::Command {
+            command: r#"/bin/zsh -lc "rg -n sunset src""#.into(),
+            cwd: "/Users/ada/low-tide".into(),
+            reason: None,
+            alone: true,
+        },
+        options: vec![
+            option("once", agent::OptionKind::AllowOnce),
+            option("no", agent::OptionKind::Deny),
+        ],
+    };
+    shots.bench.update(|s, _, cx| {
+        s.set_travel(Duration::ZERO, cx);
+        let mut row = RunView::new(at, title.into());
+        (row.live, row.by) = (true, Some("Codex".into()));
+        s.pretend_visit(told, row, None, cx);
+        s.session_layer.update(cx, |l, cx| {
+            l.hold_still(0.7);
+            let asks = |w: &mut Work| {
+                w.visitor = false;
+                w.take(&agent::SessionEvent::State(agent::State::NeedsYou {
+                    turn: None,
+                }));
+                w.asks(request, Some(std::path::Path::new("/Users/ada/low-tide")));
+            };
+            l.change(card, asks, cx);
+        });
+        s.place_sessions(cx);
+        s.tell_sessions(cx);
+        s.quiet(cx);
+    })?;
+    frame(shots, &[card], 1.)?;
+    shots.bench.update(|s, _, cx| {
+        let row = TaskRow {
+            agent: true,
+            run: true,
+            workspace: Some((at.workspace, "Low tide".into())),
+            ..TaskRow::new(run, title.to_owned(), At::Waiting)
+        };
+        s.work.spans = vec![WorkSpan {
+            workspace: Some(at.workspace),
+            source: Proof::Run(run),
+            title: title.into(),
+            line: String::new(),
+            state: WorkState::NeedsYou,
+            all_day: false,
+            start_ms: 0,
+            end_ms: None,
+            doer: Doer::Coding {
+                agent: r#""codex""#.into(),
+                folder: "/Users/ada/low-tide".into(),
+            },
+        }];
+        let tasks = vec![row];
+        let outside = vec![];
+        s.set_tasks(TasksView { tasks, outside }, cx);
+        s.show_bell(cx);
+        s.quiet(cx);
+    })?;
+    shots.take("1")
+}
+
+/// What a coding agent put up as parts, behind the piece of work they are of.
+pub(super) fn parts(shots: &mut Shots) -> anyhow::Result<()> {
+    use zephium_core::product::{CardKind, ResourceId, TaskState};
+    use zephium_host::cards::outside::Visited;
+    use zephium_host::cards::runs::{Activity, Document, Line, RunView};
+    begin(shots, "Slugs")?;
+    let title = "Why slugify cuts contractions in two";
+    let card = shots.bench.works(title, &[], None)?;
+    let kind = shots
+        .bench
+        .read(|s| s.run_cards().get(&card).map(|c| c.kind.clone()));
+    let Some(CardKind::AgentSession(run)) = kind else {
+        anyhow::bail!("no run");
+    };
+    let (scope, at) = shots.bench.read(|s| (s.store.scope().0, s.run_key(run)));
+    let at = at.ok_or_else(|| anyhow::anyhow!("no workspace"))?;
+    let told = Visited {
+        key: zephium_host::cards::outside::Session { scope, card, run },
+        who: "Codex".into(),
+        title: title.into(),
+        told: vec![],
+        archived: false,
+    };
+    let answer = CardId::from(2048);
+    shots.bench.update(|s, _, _| {
+        let state = std::sync::Arc::make_mut(&mut s.store.state);
+        let canvas = std::sync::Arc::make_mut(&mut state.canvas);
+        if let Some(of) = canvas.run_cards.get(&card).cloned() {
+            let made = zephium_core::product::Card {
+                id: answer,
+                kind: CardKind::Answer(ResourceId::generate()),
+                origin: zephium_core::product::Origin::Agent(card),
+                ..of
+            };
+            std::sync::Arc::make_mut(&mut canvas.run_cards).insert(answer, made);
+        }
+    })?;
+
+    let rules = serde_json::json!({"calls": [["compare", {
+        "id": "rules", "title": "What becomes of a title",
+        "items": [
+            {"id": "now", "name": "The rule today", "facts": {
+                "Don't!": "don-t", "it's, then": "it-s-then", "90's": "90-s", "Rows it breaks": "7"}},
+            {"id": "next", "name": "No letter may follow", "facts": {
+                "Don't!": "dont", "it's, then": "its-then", "90's": "90-s", "Rows it breaks": "1"}}],
+        "by": [{"name": "Don't!"}, {"name": "it's, then"}, {"name": "90's"},
+            {"name": "Rows it breaks", "better": "less"}]}]]});
+    let way = serde_json::json!({"calls": [["works", {
+        "id": "way", "title": "The way of a title",
+        "parts": [
+            {"id": "title", "name": "The title", "what": "As it was written"},
+            {"id": "split", "name": "Decamelize", "what": "Parts words that were joined"},
+            {"id": "join", "name": "Contractions", "what": "Takes out the apostrophe"},
+            {"id": "cut", "name": "Separate", "what": "Puts a dash for every other sign"},
+            {"id": "slug", "name": "The slug", "what": "What stands in the address"}],
+        "ways": [
+            {"from": "title", "to": "split", "says": "it"},
+            {"from": "split", "to": "join", "says": "words"},
+            {"from": "join", "to": "cut", "says": "joined"},
+            {"from": "cut", "to": "slug", "says": "small"}],
+        "steps": [
+            {"at": "title", "says": "A title comes in as somebody wrote it", "holds": "Don't!"},
+            {"at": "join", "says": "The rule wants a space or the end after the t. Here a sign follows, so it does nothing", "holds": "Don't!"},
+            {"at": "cut", "says": "So the apostrophe becomes a dash like any other sign", "holds": "don-t"}]}]]});
+    let first = super::blocks::made_of("rules", &rules)?;
+    let mut both = first.clone();
+    both.extend(super::blocks::made_of("way", &way)?);
+    let says = "# One sign after the t is enough to cut a word in two\n\nWith the new rule six of seven titles come out right.";
+    let row = |live: bool, parts: Option<Vec<_>>| -> anyhow::Result<RunView> {
+        let mut row = RunView::new(at, title.into());
+        (row.live, row.by) = (live, Some("Codex".into()));
+        let words = match live {
+            true => "Trying both rules on the titles of the tests.",
+            false => "Both rules are up there side by side. The new one leaves only numbers such as 90's.",
+        };
+        row.told = vec![Line {
+            after: 0,
+            yours: false,
+            words: words.into(),
+        }];
+        if let Some(parts) = parts {
+            let doc = Document::made_up(says, parts, &[]);
+            let doc = doc.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            row.document = Some(std::sync::Arc::new(doc));
+            row.answer = Some(answer);
+            row.activity.push(Activity::Answer(answer));
+        }
+        if !live {
+            row.state = TaskState::Done;
+        }
+        Ok(row)
+    };
+    let show = |shots: &mut Shots, row: RunView, name: &str| {
+        let told = told.clone();
+        shots.bench.update(|s, _, cx| {
+            s.session_layer.update(cx, |l, _| l.hold_still(0.7));
+            s.pretend_visit(told, row, None, cx);
+            s.tell_parts(cx);
+            s.quiet(cx);
+        })?;
+        frame(shots, &[card], 1.)?;
+        shots.bench.update(|s, _, cx| s.show_all(cx))?;
+        shots.take(name)
+    };
+    show(shots, row(true, None)?, "01-works")?;
+    show(shots, row(true, Some(first))?, "02-first-part")?;
+    show(shots, row(false, Some(both))?, "03-both")
 }
