@@ -51,6 +51,7 @@ pub struct Head {
 const UNDER: f32 = 44.;
 /// The least room for what is said over it.
 pub(in crate::shell) const CROWN: f32 = 760.;
+pub(in crate::shell) use lay::BESIDE;
 /// How much larger the block is that they came for.
 const GRAND: f32 = 1.25;
 
@@ -73,6 +74,8 @@ pub struct MadeView {
     came: HashMap<String, Instant>,
     /// Where one is in a case that is followed, and since when.
     steps: HashMap<String, (usize, Instant)>,
+    /// When the last word over it was there, if that was seen to come.
+    ended: Option<Instant>,
     /// The part of a drawing that is open.
     open: HashMap<String, usize>,
     /// As it was last laid out. What waits for something has no place yet.
@@ -123,6 +126,7 @@ impl MadeView {
             },
             came: HashMap::new(),
             steps: HashMap::new(),
+            ended: None,
             open: HashMap::new(),
             laid: vec![],
             mover: Some(cx.entity().downgrade()),
@@ -163,6 +167,9 @@ impl MadeView {
         }
         for one in &self.planned {
             self.came.entry(kept(one)).or_insert(now);
+        }
+        if self.works && !works && !self.made.is_empty() {
+            self.ended = Some(now);
         }
         (self.head, self.works) = (head, works);
         (self.made, self.got, self.sources) = (made, got, sources);
@@ -220,10 +227,14 @@ impl MadeView {
 
     /// How large a block is drawn beside the others.
     fn by(&self, made: &Made) -> f32 {
-        if self.grand(made) {
-            GRAND
-        } else {
-            1.
+        // What is moved by hand is read with what it moves.
+        let moves = matches!(made.what, What::Control(_)).then(|| {
+            let moved = |m: &Made| m.hangs_on(&made.id) && self.grand(m);
+            self.made.iter().any(moved)
+        });
+        match moves.unwrap_or_else(|| self.grand(made)) {
+            true => GRAND,
+            false => 1.,
         }
     }
 
@@ -283,11 +294,15 @@ impl MadeView {
                 begins: !planned.of.is_empty(),
             }
         });
+        let over = match self.works {
+            true => Crown::height(),
+            false => self.crown(Scale(1.)).own(cx),
+        };
         let wishes: Vec<_> = wishes.into_iter().chain(planned).collect();
         let kept = self.made.len()..self.made.len() + self.planned.len();
         let mut out = vec![None; kept.end];
         for (at, place) in order.into_iter().chain(kept).zip(lay::lay(&wishes)) {
-            let origin = Point::new(place.origin.x, place.origin.y + Crown::height() + UNDER);
+            let origin = Point::new(place.origin.x, place.origin.y + over + UNDER);
             out[at] = Some(Rect { origin, ..place });
         }
         out
@@ -489,13 +504,17 @@ impl MadeView {
         ends
     }
 
-    /// How far to the right each of them reaches, whatever stands over it or
-    /// under it, and how large it is drawn. What they say stands over all.
-    pub(in crate::shell) fn parts(&self) -> Vec<(f32, f32)> {
+    /// Where each of them ends, whatever stands over it or under it, and how
+    /// large its words are beside the smallest there are. What they say stands
+    /// over all.
+    pub(in crate::shell) fn parts(&self) -> Vec<(Point, f32)> {
         let by = |i: usize| self.made.get(i).map_or(1., |made| self.by(made));
         let parts = self.laid.iter().enumerate();
-        let parts = parts.filter_map(|(i, r)| Some((r.as_ref()?.end().x, by(i))));
-        std::iter::once((CROWN, 1.)).chain(parts).collect()
+        let parts = parts.filter_map(|(i, r)| Some((r.as_ref()?.end(), by(i))));
+        let says = f32::from(text::lead().size) / f32::from(text::small().size);
+        std::iter::once((Point::new(CROWN, 0.), says))
+            .chain(parts)
+            .collect()
     }
 
     /// Something in it is on its way, so it has to be drawn again.
@@ -503,6 +522,7 @@ impl MadeView {
         self.looks.arriving()
             || self.grounds.arriving()
             || self.came.values().any(|at| at.elapsed() < motion::open())
+            || self.ended.is_some_and(|at| at.elapsed() < motion::open())
             || self.steps.values().any(|(_, at)| at.elapsed() < follows())
     }
 }
@@ -550,10 +570,17 @@ impl Render for MadeView {
         if self.moves() && !look.reduce_motion {
             window.request_animation_frame();
         }
-        let lines = self.lines(s, look.link, cx);
+        let crown = self.crown(s);
+        // What was kept for words that never came closes once.
+        let closes = self.ended.map_or(0., |at| {
+            let part = rises(at.elapsed(), look.reduce_motion);
+            (Crown::height() - crown.own(cx)) * (1. - part)
+        });
+        let lines = cables(self.lines(s, look.link, cx), s);
+        let under = div().absolute().size_full().top(s.at(closes));
         let mut kids: Vec<AnyElement> = vec![
-            cables(lines, s).into_any_element(),
-            self.crown(s).into_any_element(),
+            under.child(lines).into_any_element(),
+            crown.into_any_element(),
         ];
         for at in 0..self.made.len() {
             let Some(place) = self.laid[at] else {
@@ -574,7 +601,7 @@ impl Render for MadeView {
                     .id(("made", at))
                     .absolute()
                     .left(s.at(place.origin.x))
-                    .top(s.at(place.origin.y + rise))
+                    .top(s.at(place.origin.y + closes + rise))
                     .opacity(part)
                     .child(drawn)
                     .into_any_element(),
@@ -592,7 +619,7 @@ impl Render for MadeView {
                 div()
                     .absolute()
                     .left(s.at(place.origin.x))
-                    .top(s.at(place.origin.y))
+                    .top(s.at(place.origin.y + closes))
                     .opacity(there)
                     .child(part)
                     .into_any_element(),

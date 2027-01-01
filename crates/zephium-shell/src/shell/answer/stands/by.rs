@@ -64,6 +64,7 @@ impl AnswerLayer {
                 let _ = layer.update(cx, |layer, cx| layer.go_by_another(from, window, cx));
             });
             let change = look::Act::new(said.clone(), change).sign(Sign::Rename);
+            let change = change.within(on.width, cx);
             change.draw(("based-on", n), &look, s).into_any_element()
         });
         let parts: Vec<_> = parts.collect();

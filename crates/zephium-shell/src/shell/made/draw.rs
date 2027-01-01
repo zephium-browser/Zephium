@@ -3,7 +3,7 @@
 
 use super::*;
 use zephium_core::thing::{self, Kind};
-use zephium_host::cards::runs::blocks::{about, Amount, Cell, Item, Planned};
+use zephium_host::cards::runs::blocks::{about, Amount, Cell, Item, Place, Planned};
 use zephium_host::cards::runs::regional;
 use zephium_ui::parts::answer::{Dial, Setting};
 use zephium_ui::parts::block::*;
@@ -49,6 +49,17 @@ fn starts_with_a_figure(text: &str) -> bool {
     let after = text.trim_start_matches(|c: char| !c.is_alphanumeric());
     let figure = after.split_whitespace().next().unwrap_or_default();
     figure.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Whether these follow each other day by day. Weeks that begin on a date are
+/// called by their names.
+fn by_day(days: &[blocks::Day]) -> bool {
+    let date = |d: &blocks::Day| d.date.get(..10)?.parse::<jiff::civil::Date>().ok();
+    let dates: Option<Vec<_>> = days.iter().map(date).collect();
+    dates.is_some_and(|dates| {
+        let mut two = dates.windows(2);
+        two.all(|two| two[0].tomorrow().is_ok_and(|next| next == two[1]))
+    })
 }
 
 fn val(cell: &Cell) -> Val {
@@ -534,6 +545,21 @@ impl MadeView {
             }
             What::Days(days) => {
                 let mut n = 0;
+                let by_day = by_day(&days.days);
+                // What the pins of a map beside it say.
+                let map = self.made.iter().find(|other| {
+                    let shows = match &other.what {
+                        What::Map(map) => &map.shows,
+                        _ => return false,
+                    };
+                    shows.contains(&made.id) && self.mapped(other)
+                });
+                let pins = map.map_or(vec![], |map| board.places(map));
+                let pin = |nth: usize| {
+                    let is = |p: &&Place| p.block == made.id && p.nth == nth;
+                    let pin = pins.iter().find(is).filter(|p| p.at.is_some())?;
+                    Some(pin.number? + 1)
+                };
                 let all = days.days.iter().map(|d| {
                     let sky = board.weather(&days.place, &d.date).and_then(|w| {
                         let day = w.days.iter().find(|w| w.date == d.date)?;
@@ -547,16 +573,17 @@ impl MadeView {
                             name: stop.name.clone().into(),
                             why: told(&stop.why),
                             picture: still(n - 1),
-                            number: None,
+                            number: pin(n - 1),
                             price: val_text(&val(&price)).into(),
+                            open: val_text(&val(&board.value(&stop.open, Some(made), None))).into(),
                         }
                     });
                     let stops = stops.collect();
                     let name = match (day(&d.date, false), d.name.as_str()) {
                         (Some(day), "") => day,
                         (Some(day), name) if name.chars().count() < 12 => format!("{day}  {name}"),
-                        (Some(day), _) => day,
-                        (None, name) => name.to_owned(),
+                        (Some(day), _) if by_day => day,
+                        (_, name) => name.to_owned(),
                     };
                     Day {
                         name: name.into(),
@@ -567,13 +594,14 @@ impl MadeView {
                 });
                 let all: Vec<_> = all.collect();
                 let cols = columns(all.len(), 5).max(all.len().min(5)) as f32;
-                Drawn::Days(Days {
+                let days = Days {
                     name,
                     days: all,
                     wide: cols * DAY + (cols - 1.) * DAYS,
                     does,
                     scale: s,
-                })
+                };
+                Drawn::Days(days.sized())
             }
             What::Works(works) => Drawn::Works(self.works(made, works, name, does, s).grown(cx)),
             What::FindOut(find) => {

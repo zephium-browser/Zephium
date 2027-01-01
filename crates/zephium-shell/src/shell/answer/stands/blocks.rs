@@ -15,6 +15,8 @@ use crate::shell::made::{Head, MadeIntent, MadeView};
 const APART: f32 = 40.;
 /// About as high as that is.
 const FOOT: f32 = 60.;
+/// Both together.
+pub(in crate::shell::answer) const ASKS_ON: f32 = APART + FOOT;
 /// As wide as what one asks on in.
 const ON: f32 = 720.;
 
@@ -46,9 +48,17 @@ pub(in crate::shell::answer) struct Kept {
     pub view: Entity<MadeView>,
     /// How large it will be with what one asks on in, before it was drawn.
     pub size: Point,
-    /// How far to the right each of its parts reaches, and how large it is.
-    pub parts: Vec<(f32, f32)>,
+    /// Where each of its parts ends, and how large it is.
+    pub parts: Vec<(Point, f32)>,
     _hears: [gpui::Subscription; 2],
+}
+
+impl Kept {
+    /// What was asked for, before all else there is to it.
+    pub(in crate::shell::answer) fn main(&self) -> Option<&(Point, f32)> {
+        let blocks = self.parts.get(1..)?;
+        blocks.iter().find(|(_, by)| *by > 1.).or(blocks.first())
+    }
 }
 
 /// Who finds what the blocks show, given to the view that draws them.
@@ -158,7 +168,7 @@ impl AnswerLayer {
         self.ends.replace(ends);
         if let Some(kept) = &mut self.of_blocks {
             kept.parts = parts;
-            kept.size = Point::new(wants.wide, wants.high + APART + FOOT);
+            kept.size = Point::new(wants.wide, wants.high + ASKS_ON);
         }
     }
 

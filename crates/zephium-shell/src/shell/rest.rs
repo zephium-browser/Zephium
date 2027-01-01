@@ -41,6 +41,35 @@ pub(super) struct Stand {
     pub least: f32,
     /// Where it has no room, its last row is seen and not its first.
     pub ends: bool,
+    /// The most that is seen to the right of it, up to the edge of the window,
+    /// where more stands there that would be cut through.
+    pub after: f32,
+    /// The same to the left of it.
+    pub before: f32,
+    /// Where all of its height has no room, so much of it is enough, the most
+    /// of it first. None of it is 0.
+    pub enough: [f32; 2],
+}
+
+/// How near something is seen in its height, and how much of that is meant:
+/// all of it, or what is `enough` of it. Where none of that can be had from
+/// `least` on, it is as near as its width allows.
+pub(super) fn near(free: Point, size: Point, enough: [f32; 2], least: f32) -> (f32, f32) {
+    /// Smaller than this it is read with some effort, and the last of it is
+    /// not worth that.
+    const EASY: f32 = 0.8;
+    let wide = (free.x / size.x).clamp(0.5, 1.);
+    let easy = if enough[0] > 0. {
+        least.max(EASY)
+    } else {
+        least
+    };
+    let all = [(size.y, easy), (enough[0], least), (enough[1], least)];
+    let mut all = all.into_iter().filter_map(|(high, least)| {
+        let near = free.y / (high + NEAR);
+        (high > 0. && near >= least.min(wide)).then_some((near.min(wide), high))
+    });
+    all.next().unwrap_or((wide, size.y))
 }
 
 impl Stand {
@@ -49,19 +78,21 @@ impl Stand {
     pub fn view(&self, area: camera::Area, over: impl Fn(f32) -> f32) -> Camera {
         let (free, size) = (area.free.size, self.whole.size);
         let wide = (free.x / size.x).clamp(0.5, 1.);
-        let high = free.y / (size.y + NEAR);
-        let zoom = match (wide * self.least..wide).contains(&high) {
-            true => high,
-            false => wide,
-        };
+        let (zoom, high) = near(free, size, self.enough, wide * self.least);
         let room = free.scaled(1. / zoom);
-        let left = room.y - size.y;
+        let left = room.y - high;
         let over = match left {
             left if left >= 0. => over(left).min(left),
             left if self.ends => left,
             _ => over(0.),
         };
-        let free = Point::new((room.x - size.x).max(0.) / 2., over);
+        let left = (room.x - size.x).max(0.);
+        // What is free ends before the window does.
+        let (edge, over_edge) = (area.free.origin.x - area.view.origin.x, area.view.end().x);
+        let before = (self.before - edge / zoom).max(0.);
+        let after = (self.after - (over_edge - area.free.end().x) / zoom).max(0.);
+        let aside = (left / 2.).max(left - after).min(before);
+        let free = Point::new(aside, over);
         let off = (area.view.center() - area.free.origin).scaled(1. / zoom);
         Camera::new(self.whole.origin - free + off, zoom)
     }
@@ -90,6 +121,9 @@ impl Shell {
                     // Steps have no "more" that some of them could wait behind.
                     least: if search.has_steps() { LEAST } else { 1. },
                     ends: false,
+                    after: f32::MAX,
+                    before: f32::MAX,
+                    enough: [0.; 2],
                 };
                 Some(stand.view(self.area(), |_| air))
             }
@@ -217,6 +251,9 @@ mod tests {
             whole: Rect::new(4000., -900., 800., high),
             least,
             ends,
+            after: f32::MAX,
+            before: f32::MAX,
+            enough: [0.; 2],
         }
     }
 
@@ -233,6 +270,49 @@ mod tests {
         let (rect, zoom) = seen(&stand(600., LEAST, false), 24.);
         assert!((LEAST..1.).contains(&zoom));
         assert!(rect.end().y <= free.end().y + 0.01);
+    }
+
+    #[test]
+    fn its_foot_waits_where_the_rest_is_whole_for_that() {
+        let free = area().free;
+        let long = Stand {
+            enough: [540., 300.],
+            ..stand(640., LEAST, false)
+        };
+        let (rect, zoom) = seen(&long, 24.);
+        assert_eq!(zoom, 1.);
+        assert!(rect.end().y - 100. <= free.end().y && rect.end().y > free.end().y);
+        // With all of it in sight nothing waits.
+        let (rect, zoom) = seen(
+            &Stand {
+                enough: [540., 300.],
+                ..stand(600., LEAST, false)
+            },
+            24.,
+        );
+        assert!(zoom < 1. && rect.end().y <= free.end().y + 0.01);
+    }
+
+    #[test]
+    fn what_is_beside_it_is_not_cut_through() {
+        let narrow = Stand {
+            whole: Rect::new(4000., -900., 600., 400.),
+            ..stand(400., 1., false)
+        };
+        let free = area().free;
+        let middle = seen(&narrow, 24.).0.origin.x;
+        assert_eq!(middle, free.origin.x + 118.);
+        let before = Stand {
+            before: 72.,
+            ..narrow
+        };
+        assert_eq!(seen(&before, 24.).0.origin.x, area().view.origin.x + 72.);
+        let after = Stand {
+            before: f32::MAX,
+            after: 72.,
+            ..before
+        };
+        assert_eq!(seen(&after, 24.).0.end().x, area().view.end().x - 72.);
     }
 
     #[test]

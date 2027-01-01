@@ -10,7 +10,7 @@ const TALL: f32 = 1040.;
 /// A column this high is no longer waited for by what begins anew.
 const BEGUN: f32 = 620.;
 /// Between two columns, where the lines run.
-pub(super) const BESIDE: f32 = 88.;
+pub(in crate::shell) const BESIDE: f32 = 88.;
 /// Between two blocks over each other.
 const UNDER: f32 = 48.;
 
