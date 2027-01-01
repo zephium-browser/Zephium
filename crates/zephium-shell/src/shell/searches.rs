@@ -416,7 +416,7 @@ impl Shell {
     /// Keeps the first pictures of what was searched for lately once they are
     /// there: the app may be closed before one goes away from it.
     pub(super) fn keep_soon(&mut self, cx: &mut Context<Self>) {
-        let is_new = |id: CardId| self.card(id).is_some() && !self.rows.kept.contains(&id);
+        let is_new = |id: CardId| self.card(id).is_some() && !self.rows.kept.contains_key(&id);
         let mut cards = self.searches.iter().filter_map(|s| s.layer.read(cx).card());
         if self.store.link.private || self.rows.keeps.is_some() || !cards.any(is_new) {
             return;
@@ -441,13 +441,14 @@ impl Shell {
         let Some(subject) = there.subject().filter(|_| !self.store.link.private) else {
             return;
         };
-        let pictures = search::to_keep(subject, lent.pictures());
-        if !self.rows.kept.insert(card) {
+        if self.rows.kept.get(&card) == Some(&true) {
             return;
         }
+        let pictures = search::to_keep(subject, lent.pictures());
+        self.rows.kept.insert(card, pictures.is_some());
         if let Some(pictures) = pictures {
             let keeps = self.store.link.keep_found(card, pictures);
-            cx.background_spawn(async move { _ = keeps.await }).detach();
+            cx.spawn(async move |_, _| keeps.await).detach();
         }
     }
 
