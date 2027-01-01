@@ -71,6 +71,12 @@ impl Runs {
             let model = services::answers(self.scope.profile, &chosen, effort, proxy);
             return Ok(model.await?);
         }
+        #[cfg(debug_assertions)]
+        if development(self.partition).is_some()
+            && let Some(said) = replay::said()
+        {
+            return Ok(said);
+        }
         let mut account = None;
         let (origin, credential): (String, Arc<dyn LeadCredential>) = if let Some(local) =
             development(self.partition)
