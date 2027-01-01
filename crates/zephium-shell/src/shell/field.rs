@@ -707,6 +707,7 @@ impl Shell {
     fn field_invites(&self, cx: &gpui::App) -> bool {
         let bare = self.cards().is_empty()
             && self.working.new.is_none()
+            && self.session_layer.read(cx).works.is_empty()
             && self.answer_layer.read(cx).is_empty();
         bare || self.field.meant || self.field.waits
     }
