@@ -346,6 +346,10 @@ fn completed(one: &[Word], other: Vec<Word>) -> Vec<Word> {
 pub struct Row {
     pub name: String,
     pub of: [String; 2],
+    /// The one that is better in it, where nobody would say otherwise.
+    pub better: Option<usize>,
+    /// For whoever asks for all of it.
+    pub rest: bool,
 }
 
 const LOOKED_AT: usize = 400;
@@ -841,6 +845,8 @@ fn row(name: &Cell, one: &Cell, other: &Cell) -> Option<Row> {
     let row = Row {
         name: label(name)?,
         of: [value(one)?, value(other)?],
+        better: None,
+        rest: false,
     };
     let same = |v: &str| plain(v).trim_end_matches('.').to_owned();
     (same(&row.of[0]) != same(&row.of[1])).then_some(row)

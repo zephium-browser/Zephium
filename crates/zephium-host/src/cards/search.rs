@@ -1426,7 +1426,12 @@ pub(super) async fn apart(
     kind: thing::Kind,
 ) -> Option<(Vec<zephium_search::Row>, Vec<zephium_search::form::By>)> {
     let sides = known.sides([&two[0], &two[1]], kind).await?;
-    let row = |(name, of)| zephium_search::Row { name, of };
+    let row = |side: zephium_known::Side| zephium_search::Row {
+        name: side.name,
+        of: side.of,
+        better: side.better,
+        rest: side.rest,
+    };
     let by = sides.from.into_iter();
     let by = by.filter_map(|from| Some((from.name, from.url.parse().ok()?)));
     Some((sides.rows.into_iter().map(row).collect(), by.collect()))

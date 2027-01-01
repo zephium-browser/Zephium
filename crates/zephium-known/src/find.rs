@@ -21,6 +21,10 @@ const MAX_NAMES: usize = 20;
 const PAGE_SEARCHES: usize = 6;
 /// Names asked of the other sources in one call.
 const SEARCHES: usize = 3;
+/// Languages of other countries in which places are looked for in one call.
+const THERE: usize = 2;
+/// Other languages asked for a photograph of what has only a drawing here.
+const PICTURED: usize = 2;
 /// Facts give up this long before the whole answer does, so that the rest of
 /// it still arrives.
 const MARGIN: std::time::Duration = std::time::Duration::from_millis(150);
@@ -45,6 +49,8 @@ struct State {
     skipped: bool,
     /// The thing is told, but not all that could be.
     partial: bool,
+    /// Its number where facts are kept.
+    item: Option<String>,
 }
 
 pub(crate) async fn all(
@@ -58,26 +64,38 @@ pub(crate) async fn all(
         state.skipped = true;
     }
     let mut closed = false;
-    let languages = if language == "en" {
-        vec!["en"]
-    } else {
-        vec![language, "en"]
-    };
-    'rounds: for language in languages {
-        let mut searches = PAGE_SEARCHES;
+    let mut languages = vec![language];
+    if language != "en" {
+        languages.push("en");
+    }
+    let own = languages.len();
+    // A place is often only known by its name there.
+    for there in wanted.iter().filter_map(|w| w.there) {
+        if !languages.contains(&there) && languages.len() < own + THERE {
+            languages.push(there);
+        }
+    }
+    'rounds: for (round, language) in languages.into_iter().enumerate() {
+        let foreign = round >= own;
+        let mut searches = match foreign {
+            true => SEARCHES,
+            false => PAGE_SEARCHES,
+        };
         for searching in [false, true] {
             let mut open: Vec<usize> = (0..wanted.len().min(MAX_NAMES))
                 .filter(|&i| !states[i].settled)
+                .filter(|&i| !foreign || wanted[i].there == Some(language))
                 .collect();
             if open.is_empty() {
-                break 'rounds;
+                break;
             }
             if net.closed("wikipedia.org") {
                 closed = true;
                 break 'rounds;
             }
             let looks: Vec<(usize, Result<Look, Failed>)> = if searching {
-                for &i in open.iter().skip(searches) {
+                // What was not asked there is no reason to ask everywhere again.
+                for &i in open.iter().skip(searches).filter(|_| !foreign) {
                     states[i].skipped = true;
                 }
                 open.truncate(searches);
@@ -95,7 +113,16 @@ pub(crate) async fn all(
                     Err(Failed) => open.into_iter().map(|i| (i, Err(Failed))).collect(),
                 }
             };
+            let before: Vec<bool> = states.iter().map(|s| s.thing.is_some()).collect();
             settle(net, wanted, &mut states, looks, deadline).await;
+            let found = states.iter_mut().zip(before).filter(|(_, had)| !had);
+            if foreign {
+                // How it looks and where it is needs no language. What is said
+                // of it there, they may not read.
+                for thing in found.filter_map(|(state, _)| state.thing.as_mut()) {
+                    (thing.what, thing.words) = Default::default();
+                }
+            }
         }
     }
     let closed = closed || net.closed("wikipedia.org");
@@ -103,6 +130,7 @@ pub(crate) async fn all(
         elsewhere(net, wanted, &mut states, deadline).await;
     }
     series(net, wanted, &mut states, deadline).await;
+    photographs(net, &mut states, language, deadline).await;
     wanted
         .iter()
         .zip(states)
@@ -177,6 +205,7 @@ async fn settle(
                     None => state.partial |= facts.is_err(),
                 }
             }
+            state.item = item.map(str::to_owned);
             state.thing = Some(thing);
             state.settled = true;
             break;
@@ -246,6 +275,45 @@ async fn series(net: &Net, wanted: &[Wanted], states: &mut [State], deadline: In
     }
 }
 
+/// What is made and sold often has only a drawing or a mark in one language and
+/// a photograph in another.
+async fn photographs(net: &Net, states: &mut [State], language: &str, deadline: Instant) {
+    let others = crate::LANGUAGES.into_iter();
+    let others = others.filter(|other| *other != language && *other != "en");
+    for other in others.take(PICTURED) {
+        let bare = |state: &State| {
+            let thing = state.thing.as_ref()?;
+            let is = thing.kind == Kind::Ware && thing.pictures.is_empty();
+            let item = state.item.clone().filter(|_| is)?;
+            Some((thing.name.clone(), item))
+        };
+        let bare: Vec<_> = states.iter().filter_map(bare).collect();
+        if bare.is_empty() || net.closed("wikipedia.org") {
+            return;
+        }
+        let asked = wiki::pictured(net, other, &bare);
+        let Ok(Ok(found)) = timeout_at(deadline - MARGIN, asked).await else {
+            return;
+        };
+        let files: Vec<whose::File> = found.values().map(|(_, file)| file.clone()).collect();
+        let makers = timeout_at(deadline, whose::of(net, &files)).await;
+        let makers = makers.unwrap_or_default();
+        for state in states.iter_mut() {
+            let item = state.item.as_ref().and_then(|item| found.get(item));
+            let (Some((picture, file)), Some(thing)) = (item, &mut state.thing) else {
+                continue;
+            };
+            if !thing.pictures.is_empty() {
+                continue;
+            }
+            let maker = makers.get(file).cloned();
+            state.partial |= maker.is_none();
+            thing.pictures = vec![picture.clone()];
+            thing.shown_by = vec![maker.unwrap_or_else(|| file.unnamed())];
+        }
+    }
+}
+
 fn answer(wanted: &Wanted, state: State, closed: bool) -> Answer {
     let State {
         mut thing,
@@ -253,6 +321,7 @@ fn answer(wanted: &Wanted, state: State, closed: bool) -> Answer {
         failed,
         skipped,
         partial,
+        ..
     } = state;
     if let Some(thing) = &mut thing
         && wanted.kind == Kind::Place

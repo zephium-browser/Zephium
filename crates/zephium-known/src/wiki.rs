@@ -37,6 +37,8 @@ pub(crate) struct Wanted {
     pub near: String,
     /// Where the town is that `near` names, if it names one.
     pub around: Option<(f64, f64)>,
+    /// The language spoken there.
+    pub there: Option<&'static str>,
 }
 
 pub(crate) struct Candidate {
@@ -445,14 +447,48 @@ fn position(page: &Page) -> Option<(f64, f64)> {
 fn thing(kind: Kind, page: &Page) -> Thing {
     Thing {
         kind,
-        name: clip(words::bare(&page.title), SHORT),
+        name: clip(&spelt(words::bare(&page.title), &page.extract), SHORT),
         what: clip(&page.description, SHORT),
-        words: clip(&page.extract, MAX_WORDS),
+        words: clip(&words::unspoken(&page.extract), MAX_WORDS),
         pictures: picture(page).into_iter().collect(),
         at: position(page),
         from: vec![credit(page)],
         ..Thing::default()
     }
+}
+
+/// A title always begins with a capital: "IPhone 17". Its own first words say
+/// how it is written.
+fn spelt(title: &str, words: &str) -> String {
+    const BEGINS: usize = 80;
+    let (title, begins) = (title.trim(), &words[..words.floor_char_boundary(BEGINS)]);
+    let long = title.chars().count();
+    let mut from = begins.char_indices();
+    let same = from.find_map(|(at, _)| {
+        let end = begins[at..].char_indices().nth(long);
+        let there = &begins[at..at + end.map_or(begins.len() - at, |(end, _)| end)];
+        (there.to_lowercase() == title.to_lowercase()).then_some(there)
+    });
+    same.unwrap_or(title).to_owned()
+}
+
+/// The pictures another language has of these, by their numbers. What is asked
+/// for carries its name in all of them, as most of what is made does.
+pub(crate) async fn pictured(
+    net: &Net,
+    language: &str,
+    of: &[(String, String)],
+) -> Result<HashMap<String, (String, File)>, Failed> {
+    let titles: Vec<&str> = of.iter().map(|(title, _)| title.as_str()).collect();
+    let query = ask(net, language, &[("titles", &titles.join("|"))]).await?;
+    let known = |page: Page| {
+        let item = page.pageprops.wikibase_item.clone()?;
+        let is = of.iter().any(|(_, of)| *of == item);
+        let picture = picture(&page).filter(|_| is)?;
+        let file = File::of(&picture, &page.pageimage)?;
+        Some((item, (picture, file)))
+    };
+    Ok(query.pages.into_iter().filter_map(known).collect())
 }
 
 /// One model of a family: the family says what it is and nothing more.
