@@ -337,7 +337,7 @@ impl Shell {
         });
         let notice = if self.board.borrow().interruptions.contains_key(&id) {
             let size = window.viewport_size();
-            self.render_notices(size.width.into(), size.height.into(), cx)
+            self.render_notices(size.width.into(), size.height.into(), None, cx)
                 .map(|(el, bounds)| {
                     covers.push(bounds);
                     el

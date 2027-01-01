@@ -155,7 +155,8 @@ impl Shell {
             overlays.push(b);
             el
         });
-        let notices = self.render_notices(cw, ch, cx).map(|(el, b)| {
+        let foot = self.island_bounds.map(|b| well.bottom() - b.top());
+        let notices = self.render_notices(cw, ch, foot, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
