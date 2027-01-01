@@ -95,7 +95,17 @@ impl Choice {
     fn room(pick: &Pick) -> f32 {
         match pick.is_seen() {
             true => WIDE - EDGE - SEEN - 2. * IN,
+            false if pick.facts.is_empty() => WIDE - 2. * IN,
             false => (WIDE - 3. * IN) / 2.,
+        }
+    }
+
+    /// How much there is for what it costs and whose word it is. Alone, that
+    /// is a line.
+    fn under(pick: &Pick) -> f32 {
+        match pick.is_seen() || pick.price != Val::None {
+            true => FOOT,
+            false => 32.,
         }
     }
 
@@ -129,13 +139,13 @@ impl Choice {
         let why = lines(&pick.why, text::reading(), room, 4, cx);
         let why = high(text::reading(), why) + if why > 0 { 10. } else { 0. };
         let facts = Self::facts(pick, cx);
-        let told = role + high(text::heading(), name) + why + FOOT;
+        let told = role + high(text::heading(), name) + why;
         let told = match pick.is_seen() {
             true if facts > 0. => told + facts + 18.,
             true => told,
             false => told.max(facts),
         };
-        2. * IN + told
+        2. * IN + told + Self::under(pick)
     }
 
     /// How high the large one is. Those with a picture are all as high as the
@@ -245,26 +255,31 @@ impl Choice {
             })
             .when(!beside.is_empty(), |el| {
                 el.child(div().mt(s.at(18.)).children(beside))
-            })
-            .child(self.foot(pick, room, look, cx));
-        let shown = div()
-            .size_full()
-            .flex()
-            .when(is_seen, |el| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .m(s.at(EDGE))
-                        .mr_0()
-                        .w(s.at(SEEN))
-                        .child(seen(pick, s)),
-                )
-            })
-            .child(words)
-            .when(!apart.is_empty(), |el| {
-                let facts = div().w(s.at(room)).my(s.at(IN)).mr(s.at(IN));
-                el.child(facts.flex_none().children(apart))
             });
+        let shown = match is_seen {
+            true => {
+                let place = div().flex_none().m(s.at(EDGE)).mr_0().w(s.at(SEEN));
+                let words = words.child(self.foot(pick, room, look, cx));
+                let shown = div().size_full().flex();
+                shown.child(place.child(seen(pick, s))).child(words)
+            }
+            // What it costs and whose word it is stands under both halves.
+            false => {
+                let facts = div().w(s.at(room)).mt(s.at(IN)).mr(s.at(IN));
+                let has_facts = !apart.is_empty();
+                let halves = div().flex().child(words.pb_0());
+                let halves =
+                    halves.when(has_facts, |el| el.child(facts.flex_none().children(apart)));
+                let foot = div().mt_auto().px(s.at(IN)).pb(s.at(IN));
+                let foot = foot.child(self.foot(pick, WIDE - 2. * IN, look, cx));
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(halves)
+                    .child(foot)
+            }
+        };
         // Another one comes into the place in one short breath.
         let shown = match look.reduce_motion {
             true => shown.into_any_element(),
@@ -292,7 +307,7 @@ impl Choice {
             .then(|| say(self.per.clone(), text::body(), 1, look.ink.tertiary, s));
         div()
             .mt_auto()
-            .h(s.at(FOOT))
+            .h(s.at(Self::under(pick)))
             .flex()
             .items_end()
             .justify_between()

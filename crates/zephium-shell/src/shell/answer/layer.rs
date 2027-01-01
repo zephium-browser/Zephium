@@ -830,7 +830,7 @@ impl AnswerLayer {
         // Where something goes on over every end, the widest that has room is
         // seen whole at least.
         let all = kept.parts.iter().map(|(end, _)| end.x).filter(reads);
-        let least = kept.main().map_or(first, |(end, _)| end.x.max(first));
+        let least = first.max(self.main_wide());
         let clean = all
             .clone()
             .filter(|end| *end >= least && ends.contains(end));
