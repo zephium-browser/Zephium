@@ -799,6 +799,20 @@ fn kept_answers_are_hashed_files_and_the_oldest_leave_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "asks the real sources for places, by name and with | between them"]
+async fn live_places() {
+    let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());
+    routes.set_app_proxy(None);
+    let known = Known::new(routes, None);
+    let names = std::env::var("KNOWN_PLACES").unwrap();
+    for name in names.split('|') {
+        let thing = known.thing(name, Kind::Place, "", "en").await;
+        let told = thing.map(|t| (t.name, t.what, t.at, t.pictures.len()));
+        println!("{name}: {told:?}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "asks the real sources"]
 async fn live() {
     let routes = zephium_public_fetch::RouteSource::new(&tokio::runtime::Handle::current());

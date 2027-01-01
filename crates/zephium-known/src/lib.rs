@@ -211,6 +211,13 @@ impl Known {
 }
 
 fn wanted((name, near, kind): &(String, String, Kind)) -> Wanted {
+    // "Market Hall, Porto" is called Market Hall, and is in Porto.
+    let parts = name
+        .rsplit_once(',')
+        .filter(|_| near.is_empty() && *kind == Kind::Place);
+    let parts = parts.map(|(name, town)| (name.trim(), town.trim()));
+    let parts = parts.filter(|(name, town)| !name.is_empty() && places::place(town).is_some());
+    let (name, near) = parts.unwrap_or((name, near));
     let town = *kind == Kind::Place && !near.is_empty() && !places::is_country(near);
     let town = town.then(|| places::place(near)).flatten();
     // "MAAT — Museum of Art, Architecture and Technology" is called both, and
@@ -220,7 +227,7 @@ fn wanted((name, near, kind): &(String, String, Kind)) -> Wanted {
     Wanted {
         name: called.unwrap_or(name).to_owned(),
         kind: *kind,
-        near: near.clone(),
+        near: near.to_owned(),
         around: town.as_ref().map(|town| (town.lat, town.lon)),
         there: town.and_then(|town| places::spoken(&town.country)),
     }

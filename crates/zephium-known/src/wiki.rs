@@ -208,7 +208,11 @@ pub(crate) async fn search(
     wanted: &Wanted,
     last: bool,
 ) -> Result<Look, Failed> {
+    // There the town is called otherwise, and its place on earth tells which
+    // of them is meant.
+    let is_there = language != "en" && wanted.there == Some(language) && wanted.around.is_some();
     let words = match wanted.near.as_str() {
+        _ if is_there => wanted.name.clone(),
         "" => match hint(wanted.kind, language) {
             "" => wanted.name.clone(),
             hint => format!("{} {hint}", wanted.name),
@@ -221,7 +225,8 @@ pub(crate) async fn search(
         ("gsrlimit", "5"),
     ];
     let mut pages = ask(net, language, &generator).await?.pages;
-    pages.sort_by_key(|page| page.index);
+    // Its own article comes before the station that is called after it.
+    pages.sort_by_key(|page| (!page.title.starts_with(&wanted.name), page.index));
     let mut look = Look::default();
     for page in &pages {
         let Some(candidate) = judge(wanted, page, language, None, false) else {
