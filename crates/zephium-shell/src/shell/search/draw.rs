@@ -53,6 +53,13 @@ impl SearchLayer {
             // The page of results had it with the link.
             return self.reads.still(url);
         }
+        if zephium_search::is_hidden(url) {
+            // Kept from before, it is from where its words say.
+            let sheet = self.sheet()?;
+            let mut pages = sheet.pages.iter().chain(&sheet.voices);
+            let at = pages.find(|page| page.url == *url)?.at.as_ref()?;
+            return self.site_icon(at, None);
+        }
         let host = url.host_str()?;
         self.icons
             .bundled(host.strip_prefix("www.").unwrap_or(host))

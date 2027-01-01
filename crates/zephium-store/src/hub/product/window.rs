@@ -81,6 +81,8 @@ pub enum CanvasEdit {
     GoBackTo(i64),
     /// How it was then, or when they left it last, without changing anything.
     AsItWas(Option<i64>, AsItWas),
+    /// Somebody opened the row this card is in.
+    Used(CardId),
     /// What a run did here, where it still is as the run left it.
     TakeBackRun(ResourceId),
     Leave,
@@ -137,6 +139,7 @@ impl CanvasEdit {
                 | Self::SaveRun { .. }
                 | Self::AnonymousPages(_)
                 | Self::AsItWas(..)
+                | Self::Used(_)
         ) {
             return Ok(false);
         }
@@ -632,6 +635,7 @@ impl Edit<'_> {
                 tell(steps::as_it_was(self, w, at)?);
                 Ok(())
             }
+            CanvasEdit::Used(card) => self.looks_at(w, card),
             CanvasEdit::BringBack(ids) => self.bring_back(w, &ids),
             CanvasEdit::Leave => self.leave(w),
             CanvasEdit::Enter { sidebar, leaving } => {

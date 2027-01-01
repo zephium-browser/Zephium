@@ -39,6 +39,25 @@ fn tile(image: &image::RgbaImage) -> Option<Vec<u8>> {
     jpeg(&small)
 }
 
+/// One that a search showed. It may be seen large again.
+fn found(image: &image::RgbaImage) -> Option<Vec<u8>> {
+    const SIDE: u32 = 640;
+    let (w, h) = image.dimensions();
+    let most = w.max(h);
+    let small = (most > SIDE).then(|| {
+        let side = |of: u32| (of * SIDE / most).max(1);
+        image::imageops::thumbnail(image, side(w), side(h))
+    });
+    on_white(small.as_ref().unwrap_or(image))
+}
+
+/// Its clear parts are seen on white, as on most pages.
+fn on_white(image: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut ground = image::RgbaImage::from_pixel(image.width(), image.height(), [255; 4].into());
+    image::imageops::overlay(&mut ground, image, 0, 0);
+    jpeg(&image::DynamicImage::ImageRgba8(ground).into_rgb8())
+}
+
 fn jpeg(small: &image::RgbImage) -> Option<Vec<u8>> {
     [84, 68, 50].into_iter().find_map(|quality| {
         let mut body = Cursor::new(Vec::new());
@@ -65,10 +84,7 @@ fn small(bytes: &[u8]) -> Option<Vec<u8>> {
     } else {
         image
     };
-    // Its clear parts are seen on white, as on most pages.
-    let mut ground = image::RgbaImage::from_pixel(small.width(), small.height(), [255; 4].into());
-    image::imageops::overlay(&mut ground, &small.into_rgba8(), 0, 0);
-    jpeg(&image::DynamicImage::ImageRgba8(ground).into_rgb8())
+    on_white(&small.into_rgba8())
 }
 
 fn bookmarked(store: &dyn Store, profile: ProfileId, url: &str) -> bool {
@@ -226,6 +242,98 @@ impl Window {
             let store = store?;
             let read = move || Some(store.upgrade()?.bookmarks(profile, asked));
             tokio::task::spawn_blocking(read).await.ok()?
+        }
+    }
+
+    /// Whether what they came back to may be offered as a workspace now, where
+    /// the day began at `today`. Never in a private window.
+    pub fn may_offer(
+        &self,
+        about: String,
+        today: i64,
+    ) -> impl Future<Output = bool> + Send + 'static + use<> {
+        let service = self.library().then(|| self.service.clone());
+        let space = self.issued.canvas.scope.space;
+        async move {
+            match service {
+                Some(service) => {
+                    let may = service.may_offer(space, about, today).await;
+                    may.unwrap_or(false)
+                }
+                None => false,
+            }
+        }
+    }
+
+    /// They don't want that to be a workspace.
+    pub fn refuse_offer(&self, about: String) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let service = self.library().then(|| self.service.clone());
+        let space = self.issued.canvas.scope.space;
+        async move {
+            if let Some(service) = service {
+                let _ = service.refuse_offer(space, about).await;
+            }
+        }
+    }
+
+    /// Keeps the first pictures a search showed, for when it is looked at
+    /// after the app was closed: at most four, and 60 MiB of all of them. They
+    /// go with the search, the history of that time and the data of their
+    /// sites. A private window keeps none.
+    pub fn keep_found<F>(
+        &self,
+        card: CardId,
+        pictures: F,
+    ) -> impl Future<Output = bool> + Send + 'static + use<F>
+    where
+        F: FnOnce() -> Vec<(String, Option<String>, image::RgbaImage)> + Send + 'static,
+    {
+        let service = self.library().then(|| self.service.clone());
+        async move {
+            let Some(service) = service else {
+                return false;
+            };
+            let made = tokio::task::spawn_blocking(move || {
+                let small = |(name, page, picture): (String, Option<String>, image::RgbaImage)| {
+                    let body = found(&picture)?;
+                    Some(FoundPicture { name, page, body })
+                };
+                pictures().into_iter().filter_map(small).take(4).collect()
+            });
+            match made.await {
+                Ok(all) => service.keep_found(card, now(), all).await.is_ok(),
+                Err(_) => false,
+            }
+        }
+    }
+
+    /// The pictures a search showed first, each with what it is of and the
+    /// page it is from.
+    pub fn found_pictures(
+        &self,
+        card: CardId,
+    ) -> impl Future<Output = Vec<(String, Option<String>, image::RgbaImage)>> + Send + 'static + use<>
+    {
+        let service = self.library().then(|| self.service.clone());
+        async move {
+            let Some(service) = service else {
+                return Vec::new();
+            };
+            let all = service.found_pictures(card).await.unwrap_or_default();
+            if all.is_empty() {
+                return Vec::new();
+            }
+            let drawn = tokio::task::spawn_blocking(move || {
+                let drawn = all.into_iter().filter_map(|picture| {
+                    let image = image::load_from_memory_with_format(
+                        &picture.body,
+                        image::ImageFormat::Jpeg,
+                    );
+                    Some((picture.name, picture.page, image.ok()?.into_rgba8()))
+                });
+                drawn.collect()
+            });
+            drawn.await.unwrap_or_default()
         }
     }
 

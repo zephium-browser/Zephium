@@ -254,6 +254,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         | Ask::Redo
         | Ask::GoBackTo(_)
         | Ask::AsItWas(_)
+        | Ask::Used(_)
         | Ask::TakeBackRun(_)
         | Ask::External(_)
         | Ask::NewSpace(_) => true,
@@ -291,6 +292,15 @@ impl Fixture {
     }
     pub async fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {
         self.0.snapshot(scope).await
+    }
+    /// What a page looked like when they were on it.
+    pub async fn seen(&self, url: String, at: i64, picture: Vec<u8>) -> Result<(), Error> {
+        self.0.keep_picture(url, at, picture).await.map(|_| ())
+    }
+    /// Asks an agent whose answer is known, and waits for it.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub async fn asks(&self, scope: Scope, asked: crate::life::Question) -> anyhow::Result<()> {
+        crate::life::ask(&self.0, scope, asked).await
     }
     pub async fn propose(
         &self,

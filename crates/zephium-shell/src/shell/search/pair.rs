@@ -45,6 +45,10 @@ impl Lent {
         Self { row, pictures }
     }
 
+    pub fn pictures(self) -> Vec<(Url, super::reads::Ready)> {
+        self.pictures
+    }
+
     pub(super) fn parts(self) -> (Row, Vec<(Url, super::reads::Ready)>) {
         (self.row, self.pictures)
     }
@@ -129,10 +133,10 @@ pub(super) fn small(sheet: &Sheet) -> impl Iterator<Item = &Url> {
         .chain(sheet.badges())
 }
 
-/// Every picture a sheet may show.
-fn pictures(sheet: &Sheet) -> HashSet<Url> {
+/// Every picture a sheet may show, those it is about first.
+fn pictures(sheet: &Sheet) -> indexmap::IndexSet<Url> {
     let shots = sheet.shots.iter().map(|s| &s.picture.url);
-    small(sheet).chain(shots).cloned().collect()
+    shots.chain(small(sheet)).cloned().collect()
 }
 
 /// What is around a search that would take the one in the hand, and begins
