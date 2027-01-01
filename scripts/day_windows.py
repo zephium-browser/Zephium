@@ -31,12 +31,17 @@ NOTES = (
     "CPU and switches include exits since the preceding sample. The last row may be shorter.",
     "Sleep lists [zero-based page, engine decision, native suspended, scheduled pause in seconds, "
     "native visible, visible before the last try, last try succeeded, last show reason, "
-    "page kind, CSS animation]. Visibility before the try is sampled before any repair. "
+    "page kind, CSS animation, outstanding CapturePreview]. The last field is [kind, age_ms], "
+    "null for none or 'unavailable' for missing readings. Visibility before the try precedes repair. "
     "A null pause means no timer. Other nulls mean unavailable. "
-    "Pages 30 and 31 were live on the canvas. Page 38 is the muted video.",
+    "Pages 30 and 31 are the two live slots on the arranged canvas. Page 38 is the day video.",
     "Retry means a timer is pending. Refused means no further retry is scheduled. "
     "The -native suffix means a current request reached native suspension and failed.",
-    "Rest renderer identities are sampled once before rest. A page may use several renderers.",
+    "Renderer identities are sampled before rest, or after it on passive runs. A page may use several renderers.",
+    "Page rates show the entire matched renderer. Shared renderers can appear under several pages.",
+    "Native rows give milliseconds since tracing began, call number, event and result. "
+    "A capture timeout marks two seconds without a reply. The call can still finish. "
+    "The first and latest different rings are kept for awake pages and canvas pages 36 and 37.",
     "Page picture bytes count one selected image per card. Snapshot bytes include both sizes. "
     "Heap counters cover the default process heap. SQLite page heap is part of SQLite memory. "
     "These measures overlap.",
@@ -65,6 +70,11 @@ NOTES = (
 
 def options(parser):
     parser.add_argument("--exe", type=Path, help="existing check executable in this checkout")
+    parser.add_argument("--sleep-only", action="store_true", help="eight canvas pages and 45 s at rest")
+    parser.add_argument("--moving", action="store_true", help="include canvas motion, video and workspace changes")
+    parser.add_argument("--keep-layout", action="store_true", help="use the same default layout as older checks")
+    parser.add_argument("--probe-rest", action="store_true", help="also ask for frames and sleep during the short rest")
+    parser.add_argument("--no-previews", action="store_true", help="omit native tab pictures in the short walk")
     parser.add_argument("--no-cut", action="store_true", help="also omit the native field mask")
     parser.add_argument("--no-acrylic", action="store_true", help="also use an opaque window")
     parser.add_argument("--beside-search", action="store_true",
@@ -555,7 +565,9 @@ class Job:
                 if self.roles[pid, birth] == "renderer"}
         counts = Counter()
         for page, pid in rows:
-            require(type(page) is int and 0 <= page < 39 and type(pid) is int, "renderer row")
+            require(type(page) is int and 0 <= page < day.page_count
+                    and type(pid) is int, "renderer row")
+            page += day.offset
             if pid in live:
                 counts[page] += 1
                 day.processes[f"g.rest/page-{page:02}/renderer-{counts[page]:02}"] = live[pid]

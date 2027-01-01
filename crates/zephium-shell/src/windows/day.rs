@@ -290,8 +290,7 @@ impl Day {
         Ok(())
     }
 
-    async fn page(&mut self, cx: &mut AsyncApp) -> Result<()> {
-        let n = self.cards.len();
+    async fn page(&mut self, n: usize, cx: &mut AsyncApp) -> Result<()> {
         ensure!(n <= 38);
         let url = format!("{}/page/{n}", self.site);
         let feeds = self.feeds.as_ref().context("closed")?;
@@ -470,13 +469,13 @@ impl Day {
         })?
     }
 
-    async fn arrange(&self, cx: &mut AsyncApp) -> Result<()> {
-        ensure!(self.cards.len() == 38);
+    async fn arrange(&self, start: usize, cx: &mut AsyncApp) -> Result<()> {
+        ensure!(self.cards.len() == start + 8);
         let canvas = self.canvas()?;
         let size = cx.update(|cx| canvas.read(cx).viewport().size);
         let (w, h) = (size.x * 2., size.y * 2.);
         // Two readable pages across the top. Six pictures beneath them.
-        let places: Vec<_> = self.cards[30..]
+        let places: Vec<_> = self.cards[start..]
             .iter()
             .enumerate()
             .map(|(i, &id)| {
@@ -524,7 +523,7 @@ impl Day {
         self.until(cx, |cx| {
             let c = canvas.read(cx);
             let travelling = c.travelling();
-            let seen = board(&link, c, &self.cards[30..]);
+            let seen = board(&link, c, &self.cards[start..]);
             ensure!(
                 !travelling && seen.ready(),
                 "arrange: travelling={travelling} {seen}"
@@ -640,6 +639,17 @@ impl Day {
             if host.has_page(id) {
                 let sample = host.measured_sleep(id);
                 let s = sample.as_ref();
+                // Compare the two last canvas pages even when both report sleep.
+                let canvas_pair =
+                    matches!(index, 36 | 37) || (self.cards.len() <= 9 && matches!(index, 6 | 7));
+                if let Some(sample) = s
+                    && (sample.suspended != Some(true) || canvas_pair)
+                {
+                    // Keep even a full ring within the reader's line limit.
+                    for events in sample.trace.chunks(32) {
+                        println!("TRACE day {}", json!([index, events]));
+                    }
+                }
                 sleep.push((
                     index,
                     s.map_or("unknown", |s| s.state),
@@ -649,6 +659,7 @@ impl Day {
                     s.and_then(|s| s.visible_before_try),
                     s.and_then(|s| s.last_try),
                     s.and_then(|s| s.last_show),
+                    s.and_then(|s| s.capture),
                 ));
             }
         }
@@ -693,7 +704,10 @@ impl Day {
         let mut opaque = false;
         self.switch(1, cx).await?;
         #[cfg(windows)]
-        println!("DAY ready {{\"rest\":true,\"storage\":true}}");
+        println!(
+            "DAY ready {}",
+            json!({"rest":true, "storage":true, "short_board":true, "moving":true, "trace":true})
+        );
         #[cfg(not(windows))]
         println!("DAY ready");
         while let Ok(word) = rx.recv().await {
@@ -707,6 +721,15 @@ impl Day {
                 }
                 "search" => self.search(cx).await?,
                 #[cfg(windows)]
+                "omit-previews" => {
+                    ensure!(self.cards.is_empty());
+                    self.link()?
+                        .host
+                        .borrow()
+                        .engine
+                        .measure_without_previews(true);
+                }
+                #[cfg(windows)]
                 "beside" => self.beside(cx).await?,
                 #[cfg(windows)]
                 "targets" => reply = self.targets(cx).await?,
@@ -714,9 +737,13 @@ impl Day {
                 "renderers" => reply = self.renderers(cx).await?,
                 "first" => self.switch(0, cx).await?,
                 "second" => self.switch(1, cx).await?,
-                "page" => self.page(cx).await?,
+                "page" => self.page(self.cards.len(), cx).await?,
+                #[cfg(windows)]
+                "short-page" => self.page(30 + self.cards.len(), cx).await?,
                 "leave" => self.leave(cx).await?,
-                "arrange" => self.arrange(cx).await?,
+                "arrange" => self.arrange(30, cx).await?,
+                #[cfg(windows)]
+                "short-board" => self.arrange(0, cx).await?,
                 "state" => reply = self.state(cx)?,
                 #[cfg(windows)]
                 "storage" => cx.update(|cx| shared_storage(cx, &mut reply)),
@@ -739,10 +766,16 @@ impl Day {
                     ensure!(matches!(word.as_str(), "normal" | "restore"));
                 }
                 "motion" => {
-                    ensure!(self.cards.len() == 38);
+                    let start = if cfg!(windows) && self.cards.len() == 8 {
+                        0
+                    } else {
+                        ensure!(self.cards.len() == 38);
+                        30
+                    };
                     let link = self.link()?;
                     let mut window = link.handle.update(cx, |_, w, cx| w.to_async(cx))?;
-                    reply = motion(&link, &self.canvas()?, &self.cards[30..], &mut window).await?;
+                    let cards = &self.cards[start..];
+                    reply = motion(&link, &self.canvas()?, cards, &mut window).await?;
                 }
                 "close" => {
                     drop(guard.take());
@@ -754,6 +787,12 @@ impl Day {
                     guard = Some(self.ready(cx).await?);
                 }
                 "quit" => {
+                    #[cfg(windows)]
+                    self.link()?
+                        .host
+                        .borrow()
+                        .engine
+                        .measure_without_previews(false);
                     drop(guard);
                     println!("DAY quit");
                     return Ok(());
