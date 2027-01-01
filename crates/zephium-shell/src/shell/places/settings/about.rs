@@ -166,6 +166,12 @@ impl Shell {
             "What blocks ads and trackers. Creative Commons BY-SA 3.0 and GPL 3.0.",
             "https://easylist.to/",
         ));
+        thanks.push(credit(
+            4,
+            "Towns by GeoNames",
+            "Where a town lies and what time it is there. Creative Commons Attribution 4.0.",
+            "https://www.geonames.org/",
+        ));
         vec![
             Part::new("", who).bare(),
             Part::new("", rows),
