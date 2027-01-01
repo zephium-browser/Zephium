@@ -230,6 +230,12 @@ impl SearchLayer {
             Spot::Half(i) => self.look_at(i, cx),
             Spot::Steps => self.ask_steps(cx),
             Spot::Brief => self.be_brief(cx),
+            Spot::All => {
+                if let Some(now) = &mut self.now {
+                    now.all = !now.all;
+                    self.lay(cx);
+                }
+            }
             Spot::Step(i) => self.look_alone(Some(i), cx),
             Spot::Kind(i) => self.choose_kind(i, cx),
             // The film has all the room it can have.
@@ -483,6 +489,7 @@ impl SearchLayer {
             | Spot::Held(..)
             | Spot::Steps
             | Spot::Brief
+            | Spot::All
             | Spot::Step(_)
             | Spot::Kind(_)
             | Spot::Film

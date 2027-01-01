@@ -72,13 +72,16 @@ impl Shell {
                 let (two, kind) = asks.apart.as_ref()?;
                 host.apart(two, *kind).await
             };
-            let (things, zone, rows) = futures_util::join!(host.things(&asks.things), zone, rows);
+            let sums = host.sums(&asks.prices);
+            let things = host.things(&asks.things);
+            let (things, zone, rows, sums) = futures_util::join!(things, zone, rows, sums);
             let (rows, by) = rows.unwrap_or_default();
             let told = Told {
                 things,
                 zone,
                 rows,
                 by,
+                sums,
             };
             let _ = search.update(cx, |l, cx| l.know_things(told, cx));
         });

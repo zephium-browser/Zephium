@@ -7,7 +7,7 @@ use super::*;
 use zephium_host::cards::runs::regional;
 use zephium_search::form::{By, Computer, Form};
 use zephium_search::{Door, Page};
-use zephium_ui::parts::found::{Scale, Shelf, Way};
+use zephium_ui::parts::found::{coded, Scale, Shelf, Way};
 
 /// So many pages are read for it.
 const PAGES: usize = 4;
@@ -141,7 +141,8 @@ impl SearchLayer {
                     }
                 }
                 let words = all.into_iter();
-                State::Said(words.map(|(words, _)| regional(&words)).collect(), by)
+                let words = words.map(|(words, _)| coded(&words, regional));
+                State::Said(words.collect(), by)
             }
         };
         self.lay(cx);

@@ -168,6 +168,9 @@ impl SearchLayer {
         let out = form.reads.iter().filter(|i| is_out(i)).count();
         let most = match sheet.answered_by {
             None if sheet.held.is_empty() && sheet.picks.is_empty() => 2 + out.saturating_sub(1),
+            // What they name is known. How it looks, and why, a test says that
+            // can be read.
+            None if sheet.picks.iter().any(|pick| pick.picture.is_none()) => 2,
             _ => 0,
         };
         form.reads.iter().copied().take(most)
@@ -220,9 +223,11 @@ impl SearchLayer {
             Lead::Told { told, .. } if told.answers(&sheet.seek) => Some((i, told.clone())),
             _ => None,
         };
-        let answer = form.reads.iter().copied().find_map(answers);
-        if let Some(((i, told), now)) = answer.zip(self.now.as_mut()) {
-            Arc::make_mut(&mut now.row.sheet).take_answer(i, &told);
+        let all: Vec<_> = form.reads.iter().copied().filter_map(answers).collect();
+        let most = if sheet.picks.is_empty() { 1 } else { all.len() };
+        let Some(now) = self.now.as_mut() else { return };
+        for (i, told) in all.iter().take(most) {
+            Arc::make_mut(&mut now.row.sheet).take_answer(*i, told);
         }
     }
 

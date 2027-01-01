@@ -15,6 +15,8 @@ pub(in crate::shell) struct Wonder {
     pub town: Option<String>,
     /// Nor what tells these two apart.
     pub apart: Option<([String; 2], Kind)>,
+    /// What these come to in the money the person pays with.
+    pub prices: Vec<String>,
 }
 
 /// What they say, as far as they know.
@@ -24,6 +26,7 @@ pub(in crate::shell) struct Told {
     pub zone: Option<String>,
     pub rows: Vec<zephium_search::Row>,
     pub by: Vec<zephium_search::form::By>,
+    pub sums: Vec<(String, String)>,
 }
 
 impl EventEmitter<Wonder> for SearchLayer {}
@@ -35,6 +38,7 @@ impl Wonder {
         (other.things.is_empty() || other.things == self.things)
             && (other.town.is_none() || other.town == self.town)
             && (other.apart.is_none() || other.apart == self.apart)
+            && other.prices.iter().all(|price| self.prices.contains(price))
     }
 }
 
@@ -112,7 +116,19 @@ impl SearchLayer {
             return Wonder::default();
         };
         let form = Form::of(sheet, Computer::here());
+        let home = zephium_search::Home::get();
+        let prices = sheet.picks.iter().filter_map(|pick| pick.price.as_ref());
+        let is_told = |price: &str| sheet.sums.iter().any(|(of, _)| of == price);
+        let is_foreign = |price: &&String| {
+            let home = home.as_ref();
+            home.is_some_and(|home| zephium_search::foreign(price, &home.currency).is_some())
+        };
         Wonder {
+            prices: prices
+                .filter(|price| !is_told(price))
+                .filter(is_foreign)
+                .cloned()
+                .collect(),
             things: match sheet.things.is_empty() {
                 true => form.wonders(sheet),
                 false => Vec::new(),
@@ -132,7 +148,10 @@ impl SearchLayer {
         {
             let sheet = Arc::make_mut(&mut now.row.sheet);
             sheet.zone = told.zone.or(sheet.zone.take());
-            sheet.take_known(told.things, told.rows, told.by);
+            sheet.sums.extend(told.sums);
+            if !told.things.is_empty() || !told.rows.is_empty() {
+                sheet.take_known(told.things, told.rows, told.by);
+            }
             self.wonders.taken = true;
         }
     }
