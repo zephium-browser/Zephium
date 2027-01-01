@@ -109,6 +109,7 @@ impl Host for Web {
             title: "In a browser".into(),
             dated: None,
             picture: None,
+            shown: vec![],
             passages: vec![Passage {
                 heading: false,
                 text: says.repeat(12),
@@ -129,6 +130,7 @@ impl Host for Web {
             title: format!("Kettle {n} tested"),
             dated: Some("2026-11-02".into()),
             picture: Some(format!("https://site{n}.example.com/kettle.gif")),
+            shown: vec![],
             passages: vec![Passage {
                 heading: false,
                 text: format!(
@@ -152,10 +154,17 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            // A quick look at each page is beside the conversation.
-            if request.tools.is_empty() && request.max_output_tokens <= 640 {
+            // A quick look at each page is beside the conversation, and so is
+            // the one who reads it all before them.
+            let rules = request.system.first().map_or("", |block| &block.text);
+            let is = match request.tools.is_empty() {
+                true if request.max_output_tokens <= 640 => "glance",
+                true if rules.starts_with("You are the person who asked") => "reads",
+                _ => "",
+            };
+            if !is.is_empty() {
                 let mut left = self.0.lock().unwrap();
-                let is_look = |(_, calls): &Reply| calls.first().is_some_and(|c| c.0 == "glance");
+                let is_look = |(_, calls): &Reply| calls.first().is_some_and(|c| c.0 == is);
                 let look = left.iter().position(is_look);
                 let look = look.map(|i| left.remove(i).1.remove(0).1);
                 drop(left);
@@ -694,6 +703,7 @@ fn page(text: &str) -> Source {
         read_ms: None,
         dated: None,
         picture: None,
+        shown: vec![],
         entered: false,
         extraction: zephium_core::work::WorkArtifactId::generate(),
     }
@@ -1693,6 +1703,7 @@ fn a_page_that_sells_and_names_no_price_hides_it() {
         title: "Plans".into(),
         dated: None,
         picture: None,
+        shown: vec![],
         passages: vec![Passage {
             heading: false,
             text: says.into(),
@@ -2734,6 +2745,71 @@ async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
     let card = run.answer_card().unwrap().0;
     let document = service.document(run.key().scope(), card).await.unwrap();
     assert_eq!(document.answer.made().len(), 2);
+}
+
+/// What one could not act on is mended once, and what is said over it and what
+/// stands large under it are one choice.
+#[tokio::test]
+async fn it_is_read_as_they_will_before_they_see_it() {
+    let kinds = json!({"id":"one","title":"Machines","items":[
+        {"name":"Front loader","facts":{"Washes":"generally well"}},
+        {"name":"Top loader","facts":{"Washes":"generally well"}},
+        {"name":"Small one","facts":{"Washes":"generally well"}}]});
+    let models = json!({"id":"one","title":"Machines","items":[
+        {"name":"Harbour W7","price":"€450","facts":{"Opening":"60 cm up"}},
+        {"name":"Tide L3","price":"€520","facts":{"Opening":"85 cm up"}},
+        {"name":"Mill S1","price":"€380","facts":{"Opening":"50 cm up"}}]});
+    let asks = json!({"open":[{"asks":"Which one do I order?","look":"easy machine price"}],"idle":["Washes"]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"machine"}))]),
+        (0, vec![("choose", kinds)]),
+        (0, vec![("say", json!("# Take a front loader"))]),
+        (0, vec![("reads", asks)]),
+        (0, vec![("choose", models)]),
+        (0, vec![("say", json!("# The Tide L3 opens highest"))]),
+    ];
+    let (_dir, _service, mut run, lead, script) = run(script).await;
+    through(&mut run, &lead).await;
+    assert_eq!(run.state.status, TaskState::Done);
+    let asked = script.1.lock().unwrap();
+    let told = serde_json::to_string(&asked.last().unwrap().messages).unwrap();
+    assert!(told.contains("Which one do I order? Look for: easy machine price"));
+    assert_eq!(asked.len(), 5, "it is mended once");
+    let blocks::What::Choose(choose) = &run.answer().made()[0].what else {
+        panic!("no choice");
+    };
+    assert_eq!(choose.items[choose.taken].name, "Tide L3");
+}
+
+/// What was mended may say more, but not less: a price that is gone again
+/// or a thing that became a kind of thing leaves it as it was.
+#[tokio::test]
+async fn what_was_mended_holds_no_less() {
+    let models = json!({"id":"one","title":"Kettles","items":[
+        {"name":"Kettle 2","price":"$29.50","facts":{"Boils":"2 minutes"}},
+        {"name":"Kettle 3","price":"$39.50","facts":{"Boils":"3 minutes"}},
+        {"name":"Kettle 4","price":"$49.50","facts":{"Boils":"4 minutes"}}]});
+    let kinds = json!({"id":"one","title":"Kettles","items":[
+        {"name":"A quiet kettle","facts":{"Boils":"slowly"}},
+        {"name":"A loud kettle","facts":{"Boils":"fast"}},
+        {"name":"A small kettle","facts":{"Boils":"often"}}]});
+    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise"}]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"kettle"}))]),
+        (0, vec![("choose", models)]),
+        (0, vec![("say", json!("# Take Kettle 2"))]),
+        (0, vec![("reads", asks)]),
+        (0, vec![("choose", kinds)]),
+        (0, vec![("say", json!("# Take a quiet kettle"))]),
+    ];
+    let (_dir, _service, mut run, lead, _script) = run(script).await;
+    through(&mut run, &lead).await;
+    let blocks::What::Choose(choose) = &run.answer().made()[0].what else {
+        panic!("no choice");
+    };
+    assert_eq!(choose.items[choose.taken].name, "Kettle 2");
+    let says = serde_json::to_string(run.answer().blocks()).unwrap();
+    assert!(says.contains("Take Kettle 2"), "{says}");
 }
 
 /// What nobody who knows of it can show is looked for by its name, and what

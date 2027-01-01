@@ -27,8 +27,6 @@ pub(super) enum Back {
     Fill(String),
     /// Not all they asked for is in it, or done.
     Whole(String),
-    /// What its choice hangs on for them is still open.
-    Look(String),
     /// Nothing is left of what it wrote.
     Again(String),
 }

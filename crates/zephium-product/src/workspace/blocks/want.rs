@@ -25,6 +25,8 @@ pub enum Want {
         from: String,
         to: String,
     },
+    /// What one of another money is worth in the one they pay with.
+    Money { of: String },
 }
 
 /// What came of it. What is still asked for is not there at all.
@@ -35,6 +37,11 @@ pub enum Got {
     Weather(Box<Weather>),
     /// Where its pictures are, the one to show first.
     Seen(Vec<String>),
+    /// So much of their own money for one.
+    Worth {
+        one: f64,
+        unit: String,
+    },
     /// Nobody knows of it, or nobody answered in time.
     Nothing,
 }
@@ -58,6 +65,7 @@ impl Want {
                 let days = days_between(from, to);
                 named(place) && days.is_some_and(|days| days <= DAYS)
             }
+            Self::Money { of } => of.len() <= 8 && money::currency(of),
         }
     }
 
@@ -67,6 +75,7 @@ impl Want {
             Self::Thing { name, near, .. } => format!("{name} {near}").trim().to_owned(),
             Self::Picture { name } => name.clone(),
             Self::Weather { place, .. } => place.clone(),
+            Self::Money { of } => of.clone(),
         }
     }
 }
@@ -143,6 +152,18 @@ impl Made {
                 add(item.wants());
             }
         }
+        if let Some(place) = self.reach() {
+            add(place.wants());
+        }
+        for value in self.values() {
+            let paid = match value {
+                Value::Said { text, .. } => asked::amounts(text).map(|n| n.unit).collect(),
+                Value::Sum { unit, .. } => vec![unit.clone()],
+            };
+            for of in paid {
+                add(Want::Money { of });
+            }
+        }
         out
     }
 }
@@ -170,7 +191,7 @@ pub fn about(title: &str, name: &str) -> bool {
 }
 
 /// A letter without its accent: the same place is written both ways.
-fn bare(letter: char) -> char {
+pub(super) fn bare(letter: char) -> char {
     const ALL: [(&str, char); 14] = [
         ("áàâäãåą", 'a'),
         ("çćč", 'c'),

@@ -204,6 +204,7 @@ impl Real<'_> {
             title: read.title.unwrap_or_default(),
             dated: None,
             picture: None,
+            shown: vec![],
         })
     }
 

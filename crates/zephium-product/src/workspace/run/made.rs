@@ -3,7 +3,7 @@
 use super::*;
 use crate::workspace::blocks::{self, Evidence, Got, Told, Want};
 use crate::workspace::comparison::contains_value;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zephium_core::spoken::{self, Spoken};
 
 /// Longer nobody waits for a picture or the weather once all else is there.
@@ -80,22 +80,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if let Some(there) = made.after(&self.made_before()) {
             return Err(why(there));
         }
-        let (needs, told) = (&self.needs.0, self.needs.1);
-        let silent = made.silent_on(needs);
-        let silent = (!silent.is_empty()).then(|| {
-            format!(
-                "They need it for this, and nothing here says how these are at it: {}. Say it of each under that name, from a page you read or one you look up now, and leave out what settles nothing.",
-                silent.join(", ")
-            )
-        });
-        if let Some(silent) = silent
-            .as_ref()
-            .filter(|_| !told && made.silent_on(needs).len() == needs.len())
-        {
-            let silent = silent.clone();
-            self.needs.1 = true;
-            return Err(why(silent));
-        }
         // A letter may well be for somebody who speaks another language.
         let letter = matches!(made.what, blocks::What::Letter(_));
         if !letter && let Some(other) = self.other_language(&made.own_words()) {
@@ -126,9 +110,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if !notes.is_empty() {
             told["left_out"] = json!(notes);
         }
-        if let Some(silent) = silent {
-            told["missing"] = json!(silent);
-        }
         if !open.is_empty() {
             told["not_worked_out"] = json!(open);
         }
@@ -149,22 +130,202 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Some((made, board.taken(made)))
     }
 
-    /// A choice is not finished while what it hangs on is open for the one
-    /// they are to take. Then it is looked up, once.
-    pub(super) fn unfinished(&self) -> Option<String> {
+    /// What the one they are to take costs, where nothing says so.
+    fn unpriced(&self) -> Option<String> {
         let (made, taken) = self.choice()?;
-        let (item, open) = made.open_on(taken, &self.needs.0)?;
+        let item = self.answer().board(false).unpriced(made, taken)?;
         Some(format!(
-            "Not finished. What it hangs on for them, and nothing says it of {}: {}. Look for exactly that now, one search for each and all in this turn: its name and that one thing, in a test or from somebody who lives with it, never in a shop. Then put {} up again with what they say, each in the words of how good it is at that. If another one turns out better, take that one. What nobody says even then is left out and stands in half a sentence of your second line.",
-            item.name,
-            open.join(", "),
-            made.id,
+            "What does {} cost? Look for its name and the word for price in the language of where they live, and read the page of one shop that sells it there today.",
+            item.name
+        ))
+    }
+
+    /// Reasons in a choice that what stands beside them takes back.
+    fn loose_reasons(&self) -> Option<String> {
+        let board = self.answer().board(false);
+        let mut all = self.answer().made().iter();
+        let loose = all.find_map(|made| {
+            let loose = board.loose_reasons(made);
+            (!loose.is_empty()).then_some(loose)
+        })?;
+        let price = |item| board.price(item).text().unwrap_or_default().to_owned();
+        let told = loose.iter().map(|(item, other)| {
+            format!(
+                "“{}” stands at {} for {}, and {} costs {}",
+                item.why,
+                item.name,
+                price(item),
+                other.name,
+                price(other)
+            )
+        });
+        let told: Vec<_> = told.collect();
+        Some(format!("That reason does not hold: {}.", told.join("; ")))
+    }
+
+    /// The sentence and the part under it take the same one. Where it names
+    /// another than stands there large, that one is what they decided on last.
+    pub(super) async fn take_the_named(&mut self, text: &str) -> Result<()> {
+        let head = text.lines().next().unwrap_or_default();
+        let Some((made, taken)) = self.choice() else {
+            return Ok(());
+        };
+        let named = made.named_in(head);
+        let (now, follows) = match &made.what {
+            blocks::What::Choose(choose) => (Some(choose.taken), false),
+            // What follows from what they set is worked out, and not taken.
+            blocks::What::Compare(compare) => (taken, compare.follows()),
+            _ => return Ok(()),
+        };
+        let Some(named) = named.filter(|named| !follows && Some(*named) != now) else {
+            return Ok(());
+        };
+        self.trace(|| "the sentence takes another one, so the part does".into());
+        let id = made.id.clone();
+        self.state.answer.take(&id, named);
+        self.stand_card().await?;
+        self.events.push(Event::Made);
+        Ok(())
+    }
+
+    /// Reads all of it once as they will, beside everything else.
+    pub(super) fn read_it_once(&mut self, writer: &LeadModel) {
+        /// After that they have waited long enough for the sentence.
+        const WITHIN: Duration = Duration::from_secs(12);
+        // Somebody else than who made it, where that may see what is theirs.
+        let strong = writer.page.as_deref().filter(|_| !self.private());
+        let reader = strong.unwrap_or(writer).clone();
+        let home = zephium_search::Home::get();
+        let lives = home.map_or(String::new(), |home| {
+            format!(
+                " You live in {} and pay in {}.",
+                home.country, home.currency
+            )
+        });
+        let needs = match self.needs.is_empty() {
+            true => String::new(),
+            false => format!(" It hangs on this for you: {}.", self.needs.join(", ")),
+        };
+        let today = jiff::Zoned::now().strftime("%A, %-d %B %Y");
+        let asked = format!("{}\n\nToday is {today}.{lives}{needs}", self.state.words());
+        let boundary = zephium_agentic::PageDataBoundary::for_run(self.key().run.bytes());
+        let parts = format!(
+            "{}\n\n{}",
+            self.state.chat.page,
+            self.answer().board(false).aloud()
+        );
+        let request = model::eyes::request(&reader, asked, boundary.evidence(parts));
+        self.log(Activity::Checking);
+        self.work.since = Some(Instant::now());
+        self.work.jobs.spawn(async move {
+            let said = flow::told(reader, request, WITHIN).await;
+            flow::Landed::Read(said.map(|(usage, said)| (usage, model::eyes::read(&said))))
+        });
+    }
+
+    /// How much somebody can take as it stands: how many have a price and how
+    /// many have none, and whether the one to take has one and is called by
+    /// the name a page gives it. A kind of thing is called like that nowhere.
+    fn can_take(&self) -> ([usize; 2], bool, bool) {
+        let board = self.answer().board(false);
+        let is_priced = |item: &blocks::Item| board.price(item).text().is_some();
+        let all = self.answer().made().iter().flat_map(|made| made.items());
+        let (priced, bare): (Vec<_>, Vec<_>) = all.partition(|item| is_priced(item.is()));
+        let priced = [priced.len(), bare.len()];
+        let Some((made, taken)) = self.choice() else {
+            return (priced, false, false);
+        };
+        let at = match &made.what {
+            blocks::What::Choose(choose) => Some(choose.taken),
+            _ => taken,
+        };
+        let item = at.and_then(|at| made.items().get(at)).map(blocks::Item::is);
+        let is_named = |item: &blocks::Item| {
+            let pages = self.state.sources.iter().filter(|source| !source.entered);
+            pages.clone().any(|page| page.says_name(&item.name))
+        };
+        (
+            priced,
+            item.is_some_and(is_priced),
+            item.is_some_and(is_named),
+        )
+    }
+
+    /// What was mended may say more and never less. Where a price is gone or
+    /// a thing became a kind of thing, it stands again as it was. Tells which
+    /// words belong over it then.
+    pub(super) async fn keep_the_better(&mut self) -> Result<Option<String>> {
+        let Some((made, words)) = self.before.take() else {
+            return Ok(None);
+        };
+        let now = self.answer().made().to_vec();
+        let ([priced, bare], has_price, has_name) = self.can_take();
+        self.state.answer.put_back(made);
+        let ([had, were_bare], had_price, had_name) = self.can_take();
+        let is_bare = priced < had && bare > were_bare || priced * 2 < had;
+        let is_less = had_price && !has_price || had_name && !has_name || is_bare;
+        if !is_less {
+            self.state.answer.put_back(now);
+            return Ok(None);
+        }
+        self.trace(|| "what was mended holds less, so it stands as before".into());
+        self.stand_card().await?;
+        self.events.push(Event::Made);
+        Ok(Some(words))
+    }
+
+    /// What is still to be done before they can act on it, said once.
+    pub(super) fn repair(&self, read: &model::eyes::Read) -> Option<String> {
+        let open = read.open.iter().map(|open| match open.look.is_empty() {
+            true => open.asks.clone(),
+            false => format!("{} Look for: {}", open.asks, open.look),
+        });
+        let price = self.unpriced();
+        let price = price.filter(|_| !read.open.iter().any(|open| is_about_money(&open.asks)));
+        let open: Vec<String> = open.chain(price).chain(self.loose_reasons()).collect();
+        if open.is_empty() {
+            return None;
+        }
+        let list = open.iter().map(|one| format!("\n- {one}"));
+        let idle = match read.idle.is_empty() {
+            true => String::new(),
+            false => format!(
+                "\nThese lines tell them nothing. Give each what it says for this one and no other, or leave it out: {}.",
+                read.idle.join("; ")
+            ),
+        };
+        Some(format!(
+            "Somebody read it as they will, and could not act on it yet. They would ask:{}{idle}\nSettle that now and nothing else: everything there is to look for in this one turn, and then the parts it changes once more, whole, with the same ids. Where what stands there is no thing one can take, other things take its place. What nobody says even then goes into half a sentence of your second line, for a price with the shop where they see it.",
+            list.collect::<String>()
+        ))
+    }
+
+    /// What is wrong with the words over it, each of it told once.
+    pub(super) fn wrong_words(&mut self, text: &str) -> Option<String> {
+        if let Some(other) = self.other_language(text) {
+            self.trace(|| "another language, told so".into());
+            return Some(other);
+        }
+        if let Some(misses) = self.misses_the_choice(text).filter(|_| !self.headed) {
+            self.headed = true;
+            self.trace(|| "the sentence does not say which one, told so".into());
+            return Some(misses);
+        }
+        let wrong = self.made_up(text);
+        if wrong.is_empty() || std::mem::replace(&mut self.recounted, true) {
+            return None;
+        }
+        self.trace(|| "figures over it stand nowhere, told so".into());
+        Some(format!(
+            "{} in your words stands in none of the parts and on no page. What the parts come to now: {}. Write your words again with the figures that stand there.",
+            wrong.join(", "),
+            self.sums(),
         ))
     }
 
     /// What is wrong with the sentence over a choice: it names the one to
     /// take and why it is theirs, and never what could not be found.
-    pub(super) fn misses_the_choice(&self, text: &str) -> Option<String> {
+    fn misses_the_choice(&self, text: &str) -> Option<String> {
         let (made, taken) = self.choice()?;
         let item = match &made.what {
             blocks::What::Choose(choose) => choose.items.get(choose.taken)?.is(),
@@ -172,7 +333,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             _ => return None,
         };
         let head = text.lines().next().unwrap_or_default();
-        let wrong = !blocks::names(head, &item.name) || blocks::says_nothing(head);
+        let wrong = made.named_in(head).is_none() || blocks::says_nothing(head);
         wrong.then(|| {
             format!(
                 "The large sentence names the one you would take, {}, and why it is right for this person. What was not found never stands in it: that is half a sentence in the second line.",
@@ -259,13 +420,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         for name in bare {
             self.look_for(name);
         }
-        self.map_the_days();
+        self.map_the_places();
         self.events.push(Event::Made);
     }
 
     /// Where the places of a day are is seen beside it, without anybody asking
-    /// for a map. It needs to be known of two of them at least.
-    fn map_the_days(&mut self) {
+    /// for a map, and so is where the places are that they choose from and the
+    /// one they have to reach. It needs to be known of two of them at least.
+    fn map_the_places(&mut self) {
         let is_map = |what: &blocks::What| matches!(what, blocks::What::Map(_));
         let all = self.answer().made();
         if all.iter().any(|m| is_map(&m.what))
@@ -274,8 +436,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             return;
         }
         let days = all.iter().find(|m| matches!(m.what, blocks::What::Days(_)));
-        let Some(days) = days else { return };
-        let map = blocks::Made::map_of(&days.id);
+        let reached = all.iter().find(|m| m.reach().is_some());
+        let Some(of) = days.or(reached) else { return };
+        let mut map = blocks::Made::map_of(&of.id);
+        if let blocks::What::Map(map) = &mut map.what {
+            map.items.extend(of.reach());
+        }
         let places = self.answer().board(false).places(&map);
         if places.iter().filter(|place| place.at.is_some()).count() > 1 {
             let _ = self.state.answer.put_up(map);
@@ -301,6 +467,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// last time is for one that stands large.
     fn look_for(&mut self, name: String) {
         const MOST: usize = 3;
+        if let Some(url) = self.shown_beside(&name) {
+            let seen = Got::Seen(vec![url]);
+            return self.state.answer.take_in(Want::Picture { name }, seen);
+        }
         let stands = |made: &blocks::Made| {
             let is_seen = !matches!(made.what, blocks::What::Costs(_));
             is_seen && made.items().iter().any(|item| item.is().name == name)
@@ -367,6 +537,52 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         pages.filter(move |s| s.page.as_ref().is_some_and(|(_, title)| !is_other(title)))
     }
 
+    /// The picture that stands with what a page says of this one: one that
+    /// says it shows it and none beside it, or the first under its heading.
+    fn shown_beside(&self, name: &str) -> Option<String> {
+        let items = self.answer().made().iter().flat_map(|made| made.items());
+        let others = items.map(|item| item.is().name.as_str());
+        let others: Vec<_> = others.filter(|other| !blocks::about(other, name)).collect();
+        let is_it = |words: &str| {
+            blocks::about(words, name) && !others.iter().any(|other| blocks::about(words, other))
+        };
+        let pages = self.state.sources.iter().filter(|source| !source.entered);
+        let mut shown = pages.flat_map(|source| &source.shown);
+        let says = shown.clone().find(|shown| is_it(&shown.says));
+        let shown = says.or_else(|| shown.find(|shown| is_it(&shown.under)))?;
+        Some(shown.url.clone())
+    }
+
+    /// What was read since may show one that nobody could show before.
+    fn look_again(&mut self) {
+        let items = self.answer().made().iter().flat_map(|made| made.items());
+        let board = self.answer().board(false);
+        let unseen = items.map(blocks::Item::is).filter(|item| {
+            let known = board.thing(item).is_some_and(|t| !t.pictures.is_empty());
+            !known && board.seen(item).is_empty() && !self.is_shown_by_a_page(&item.name)
+        });
+        let unseen: Vec<_> = unseen.map(|item| item.name.clone()).collect();
+        for name in unseen {
+            if let Some(url) = self.shown_beside(&name) {
+                let seen = Got::Seen(vec![url]);
+                self.state.answer.take_in(Want::Picture { name }, seen);
+            }
+        }
+    }
+
+    /// What still does not hold once the work is over is not said.
+    fn leave_loose_reasons(&mut self) {
+        let board = self.answer().board(false);
+        let all = self.answer().made().iter().flat_map(|made| {
+            let loose = board.loose_reasons(made).into_iter();
+            loose.map(|(item, _)| (made.id.clone(), item.name.clone()))
+        });
+        let all: Vec<_> = all.collect();
+        for (block, name) in all {
+            self.state.answer.unsay(&block, &name);
+        }
+    }
+
     /// Whether a page that is about this thing and none beside it shows it.
     fn is_shown_by_a_page(&self, name: &str) -> bool {
         self.pages_of(name).next().is_some()
@@ -383,6 +599,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         self.state.answer.drop_loose_controls();
         self.state.answer.plan(vec![]);
+        self.look_again();
+        self.leave_loose_reasons();
         self.prefer_seen();
     }
 
@@ -505,6 +723,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             text,
         )
     }
+}
+
+fn is_about_money(asks: &str) -> bool {
+    let asks = asks.to_lowercase();
+    ["price", "cost", "how much", "cena", "ile kosztuje"]
+        .iter()
+        .any(|word| asks.contains(word))
 }
 
 /// The sentence over the parts and what is said under it, out of all that

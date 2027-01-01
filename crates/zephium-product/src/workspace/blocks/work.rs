@@ -103,6 +103,15 @@ fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
     north.hypot(east)
 }
 
+/// As far as one says it: "850 m", "3.4 km", "46 km".
+pub fn distance(far: f64) -> String {
+    match far {
+        far if far < 0.95 => format!("{:.0} m", (far * 20.).round() * 50.),
+        far if far < 10. => format!("{far:.1} km"),
+        far => format!("{far:.0} km"),
+    }
+}
+
 /// One far away from all the others is another one of that name.
 fn without_strays(all: &mut [Place]) {
     let known: Vec<_> = all.iter().filter_map(|p| p.at).collect();
@@ -211,6 +220,52 @@ impl<'a> Board<'a> {
         }
     }
 
+    /// An amount in the money they pay with. `None` where it is in that
+    /// already, or where nobody knows what one of it is worth.
+    fn exchanged(&self, number: &Number) -> Option<Number> {
+        self.got.iter().find_map(|(want, got)| match (want, got) {
+            (Want::Money { of }, Got::Worth { one, unit }) if *of == number.unit => Some(Number {
+                is: (number.is as f64 * one) as i128,
+                unit: unit.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// The same amounts as they are for somebody who pays with another money,
+    /// as round as a rate of today allows: "about 32 zł a month".
+    pub fn theirs(&self, cell: &Cell) -> Option<String> {
+        self.in_theirs(cell.text()?)
+    }
+
+    pub fn in_theirs(&self, text: &str) -> Option<String> {
+        let (mut out, mut last) = (String::new(), 0);
+        for (at, number) in asked::spots(text) {
+            let mut number = self.exchanged(&number)?;
+            let size = (number.is.abs() / ONE).max(1).ilog10();
+            let step = ONE * 10i128.pow(size.saturating_sub(2));
+            number.is = (number.is + step / 2) / step * step;
+            let between = &text[last..at.start];
+            let about = last == 0 && !between.trim_end().ends_with("about");
+            out.extend([between, if about { "about " } else { "" }]);
+            out += &number.written(self.language);
+            last = at.end;
+        }
+        (last > 0).then(|| out + &text[last..])
+    }
+
+    /// Amounts in one money, so that they can be held against each other:
+    /// theirs, where they are in several.
+    fn in_one(&self, all: Vec<Option<Number>>) -> Vec<Option<Number>> {
+        let mut units = all.iter().flatten().map(|n| &n.unit);
+        let first = units.next();
+        if units.all(|unit| Some(unit) == first) {
+            return all;
+        }
+        let one = |n: Number| self.exchanged(&n).unwrap_or(n);
+        all.into_iter().map(|n| n.map(one)).collect()
+    }
+
     fn sum(
         &self,
         sum: &str,
@@ -222,7 +277,12 @@ impl<'a> Board<'a> {
         if deep > DEEP {
             return Err("these sums go round in a circle".into());
         }
-        let mut number = work_out(sum, &|name| self.name(name, within, item, deep + 1))?;
+        let of = |name: &str| self.name(name, within, item, deep + 1);
+        let mut number = work_out(sum, &of).or_else(|why| {
+            // What is in two kinds of money is worked out in theirs.
+            let one = |name: &str| of(name).map(|n| self.exchanged(&n).unwrap_or(n));
+            work_out(sum, &one).map_err(|_| why)
+        })?;
         if !unit.is_empty() {
             unit.clone_into(&mut number.unit);
         }
@@ -267,6 +327,57 @@ impl<'a> Board<'a> {
             None if self.price(item.is()) == Cell::Coming => Cell::Coming,
             None => Cell::None,
         }
+    }
+
+    /// The one of several that is to be taken, if it has to be paid for and
+    /// nothing says what it costs.
+    pub(in crate::workspace) fn unpriced(
+        &self,
+        made: &'a Made,
+        taken: Option<usize>,
+    ) -> Option<&'a Item> {
+        let item = match &made.what {
+            What::Choose(choose) => choose.items.get(choose.taken)?,
+            What::Compare(compare) => compare.items.get(taken?)?,
+            _ => return None,
+        };
+        let has = |item: &Item| {
+            let told = item.is().facts.iter().any(|(name, _)| key(name) == "price");
+            told || self.price(item.is()) != Cell::None
+        };
+        let is_sold = item.is().kind == Some(Kind::Ware) || made.items().iter().any(has);
+        (is_sold && !has(item)).then(|| item.is())
+    }
+
+    /// Reasons that do not hold beside what stands next to them: one is taken
+    /// for what it costs, and another one costs less. The other ones are held
+    /// against the one that is to be taken.
+    pub(in crate::workspace) fn loose_reasons(&self, made: &'a Made) -> Vec<(&'a Item, &'a Item)> {
+        let (items, first) = match &made.what {
+            What::Choose(choose) => (&choose.items, choose.taken),
+            What::Compare(compare) => match self.taken(made) {
+                Some(taken) => (&compare.items, taken),
+                None => return vec![],
+            },
+            _ => return vec![],
+        };
+        let costs = |item: &Item| self.costs(item, Some(made), 0);
+        let under = |one: &Item, other: &Item| {
+            let two = self.in_one(vec![costs(one), costs(other)]);
+            match &two[..] {
+                [Some(one), Some(other)] => other.unit == one.unit && other.is < one.is,
+                _ => false,
+            }
+        };
+        let loose = items.iter().enumerate().filter_map(|(at, item)| {
+            let other = match at == first {
+                true => items.iter().find(|other| under(item, other))?,
+                false => items.get(first).filter(|first| under(item, first))?,
+            };
+            let claims = worth::is_for_money(&item.is().why);
+            claims.then(|| (item.is(), other.is()))
+        });
+        loose.collect()
     }
 
     fn of(&self, item: &Item, what: &str, deep: usize) -> Option<Number> {
@@ -351,7 +462,7 @@ impl<'a> Board<'a> {
             .items()
             .iter()
             .map(|i| self.costs(i, Some(made), deep + 1));
-        let costs: Vec<_> = costs.collect();
+        let costs = self.in_one(costs.collect());
         let unpriced = costs.iter().filter(|c| c.is_none()).count();
         let mut sum: Option<Number> = None;
         for cost in costs.into_iter().flatten() {
@@ -385,12 +496,19 @@ impl<'a> Board<'a> {
         };
         kit.unpriced = unpriced;
         kit.total = Cell::is(total.written(self.language));
-        let of = |item: &Item| {
-            let cost = self.costs(item, Some(made), 0).map_or(0, |n| n.is);
+        let costs = set.items.iter().map(|i| self.costs(i, Some(made), 0));
+        let of = |cost: Option<Number>| {
+            let cost = cost.map_or(0, |n| n.is);
             cost as f32 / (total.is.max(1)) as f32
         };
-        kit.shares = set.items.iter().map(of).collect();
+        kit.shares = self.in_one(costs.collect()).into_iter().map(of).collect();
         let limit = self.number(&set.limit, Some(made), None, 0);
+        let total = match &limit {
+            Some(limit) if limit.is_money() && limit.unit != total.unit => {
+                self.exchanged(&total).unwrap_or(total)
+            }
+            _ => total,
+        };
         let limit = limit.filter(|limit| limit.unit == total.unit || !limit.is_money());
         kit.left = limit.map(|limit| {
             let left = Number {
@@ -447,6 +565,17 @@ impl<'a> Board<'a> {
         (0..).zip(pinned).for_each(|(n, p)| p.number = Some(n));
         bare.into_iter().for_each(|p| p.number = None);
         out
+    }
+
+    /// How far one of several is from where they have to get to, as the bird
+    /// flies.
+    pub fn away(&self, made: &Made, item: &Item) -> Option<(String, f64)> {
+        let to = made.reach()?;
+        let at = |item: &Item| self.thing(item)?.at;
+        let far = apart(at(&to)?, at(item)?);
+        let name = format!("To {}", to.name);
+        // Another place of that name is no answer.
+        (far < 500.).then_some((name, far))
     }
 
     /// Which of several is the one to take, as it stands now.
@@ -579,6 +708,7 @@ impl<'a> Board<'a> {
                 .items
                 .iter()
                 .map(|i| self.measured(measure, i, made));
+            let numbers = self.in_one(numbers.collect()).into_iter();
             let numbers: Vec<_> = numbers.map(|n| n.map(|n| n.is)).collect();
             let all: Vec<_> = numbers.iter().flatten().copied().collect();
             let most = all.iter().copied().max().unwrap_or(0);
@@ -621,6 +751,19 @@ impl<'a> Board<'a> {
             }
         };
         let mut out = self.sky(&compare.items, &compare.then);
+        let away = compare.items.iter().map(|item| self.away(made, item));
+        if let Some(away) = away.collect::<Option<Vec<_>>>() {
+            let least = away.iter().map(|(_, far)| *far).fold(f64::MAX, f64::min);
+            let cell = |(_, far): &(String, f64)| Held {
+                value: Cell::is(distance(*far)),
+                part: None,
+                best: *far <= least,
+            };
+            out.extend(away.first().map(|(name, _)| Row {
+                name: name.clone(),
+                cells: away.iter().map(cell).collect(),
+            }));
+        }
         // What a page says of the same is no second row of it.
         let is_sky = |row: &Row| {
             let is_heat = |cell: &Held| cell.value.text().is_some_and(|said| said.contains('°'));
@@ -659,7 +802,7 @@ impl<'a> Board<'a> {
             return (vec![], None);
         };
         let number = |value: &Value| self.number(value, Some(made), None, 0);
-        let numbers: Vec<_> = chart.rows.iter().map(|r| number(&r.value)).collect();
+        let numbers = self.in_one(chart.rows.iter().map(|r| number(&r.value)).collect());
         let line = number(&chart.line);
         let most = numbers.iter().chain([&line]).flatten().map(|n| n.is).max();
         let most = most.unwrap_or(0).max(1) as f32;

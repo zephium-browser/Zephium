@@ -4,12 +4,18 @@
 
 use super::value::{same_money, Number};
 use crate::workspace::{formula, money};
+use std::ops::Range;
 
 const BLANK: [char; 3] = [' ', '\u{a0}', '\u{202f}'];
 const SIGNS: &str = "$€£¥₴₽₹₺₩₪฿₫₸₾";
 
 /// Every amount in `text` with the money it is in.
 pub(super) fn amounts(text: &str) -> impl Iterator<Item = Number> + '_ {
+    spots(text).map(|(_, number)| number)
+}
+
+/// The same, each with where it stands, and its money with it.
+pub(super) fn spots(text: &str) -> impl Iterator<Item = (Range<usize>, Number)> + '_ {
     let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
     let mut from = 0;
     std::iter::from_fn(move || loop {
@@ -46,13 +52,17 @@ pub(super) fn amounts(text: &str) -> impl Iterator<Item = Number> + '_ {
         let sign = |c: Option<char>| c.filter(|c| SIGNS.contains(*c)).map(String::from);
         let word = |w: &str| money::currency(w).then(|| w.to_owned());
         let other = |c: char| !c.is_alphabetic();
-        let unit = sign(after.chars().next())
-            .or_else(|| word(&after[..after.find(other).unwrap_or(after.len())]))
-            .or_else(|| sign(ahead.chars().next_back()))
+        let behind = sign(after.chars().next())
+            .or_else(|| word(&after[..after.find(other).unwrap_or(after.len())]));
+        let before = sign(ahead.chars().next_back())
             .or_else(|| word(&ahead[ahead.trim_end_matches(char::is_uppercase).len()..]));
-        if let Some(unit) = unit {
+        // "$5 USD" says it on both sides.
+        let begins = before.as_ref().map_or(at, |w| ahead.len() - w.len());
+        let ends = text.len() - after.len() + behind.as_ref().map_or(0, String::len);
+        let ends = if behind.is_some() { ends } else { end };
+        if let Some(unit) = behind.or(before) {
             let unit = same_money(&unit).to_owned();
-            return Some(Number { is, unit });
+            return Some((begins..ends, Number { is, unit }));
         }
     })
 }

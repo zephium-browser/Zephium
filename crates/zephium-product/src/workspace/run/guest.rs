@@ -60,6 +60,7 @@ impl Source {
             read_ms: Some(now),
             dated: None,
             picture,
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         }
@@ -77,6 +78,7 @@ impl Source {
             read_ms: Some(now),
             dated: None,
             picture: None,
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         }

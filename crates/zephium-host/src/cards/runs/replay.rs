@@ -52,8 +52,11 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            // The first look at what was found is beside the conversation.
-            let looks = request.tools.is_empty() && request.max_output_tokens <= 640;
+            // The first look at what was found is beside the conversation, and
+            // so is the one who reads it before them.
+            let rules = request.system.first().map_or("", |block| &block.text);
+            let reads = rules.starts_with("You are the person who asked");
+            let looks = request.tools.is_empty() && (reads || request.max_output_tokens <= 640);
             let i = match looks {
                 true => 0,
                 false => self.0.fetch_add(1, Ordering::SeqCst),

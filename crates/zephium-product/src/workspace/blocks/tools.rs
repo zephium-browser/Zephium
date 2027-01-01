@@ -43,11 +43,11 @@ pub fn tools() -> Vec<ToolSpec> {
             "id":{"type":"string","description":"One word that sums and other blocks call it"},
             "name":{"type":"string","description":"As those who know it call it, whole"},
             "kind":kind,
-            "page":{"type":"integer","minimum":1,"description":"The page it was seen on"},
+            "page":{"type":"integer","minimum":1,"description":"The page it was seen on. Its own site before one that only tells of it"},
             "price":value,
             "why":{"type":"string","description":"Why this one for them, up to ten words"},
             "near":{"type":"string","description":"The town, for a place"},
-            "facts":{"type":"object","additionalProperties":{"type":["string","number"]},"description":"What sums, checks and measures need: {\"Length\":\"304 mm\"}"}
+            "facts":{"type":"object","additionalProperties":{"type":["string","number"]},"description":"What sums, checks and measures need: {\"Length\":\"304 mm\"}. Each by the one or two words a person would say: Open and not Closing day, Known for and not Signature"}
         });
         for (name, schema) in more {
             props[*name] = schema.clone();
@@ -109,6 +109,7 @@ pub fn tools() -> Vec<ToolSpec> {
     let then = |says: &str| json!({"type":"string","description":says});
     let from = then("Only for towns and regions, YYYY-MM-DD: the first day they are there. How warm it is and how often it rains then comes by itself for each");
     let to = then("The last day");
+    let reach = then("Where they have to get to from each of these places: the one place they named themselves, such as where they work or arrive, by its own name and never an address. How far each is from it is worked out, and a map shows them all");
     let measure = object(
         json!({"name":{"type":"string","description":"As in facts, or Price. What it means in use, one to three words: \"One charge\", not \"mAh\". Never what is compared"},"better":better,"best":{"type":"string","description":"The id of the one that is better in it, where that is no figure"},"value":{"type":"string","description":"Only where it is worked out for each: \"= item.price + item.fee * months\""}}),
         "name",
@@ -116,7 +117,7 @@ pub fn tools() -> Vec<ToolSpec> {
     add(
         "compare",
         "Two to five things held against each other by what decides for them, three to six measures, and always where it is one or the other. Both are seen, with the same rows between them and the better one of each marked. Each value stands in the facts of its thing, one to six words or a figure, and every thing answers every measure. why is when one would take it. take is the id of the one to take, or \"least Price\", \"most Battery\" where that follows from what they set.",
-        json!({"items":list(&thing(&[])),"by":list(&measure),"take":string,"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to}),
+        json!({"items":list(&thing(&[])),"by":list(&measure),"take":string,"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to,"reach":reach}),
         "items by take",
     );
     let rating = (
@@ -125,11 +126,11 @@ pub fn tools() -> Vec<ToolSpec> {
     );
     add(
         "choose",
-        "Three or four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Of two, put up a compare. The first is the one you would take. It stands large, with its picture, what it costs and why it is right for them. The others stand small under it for changing their mind, so the why of those is one line: what would make them take it instead. One without such a reason is left out. Give each two to four facts, the same for all, in a few words. First what they need it for, by the names you gave that at the beginning, and each says how good it is at that: \"Photos\": \"sharp by day, weak at night\", \"Easy to use\": \"three large keys, no menus\". Not what it is or has. Never what stands on every page of a shop and settles nothing here. They take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
+        "Three or four of a kind that one looks at to settle on one: where to sleep, where to eat, which phone, which gift. Each is one they can take as it stands there, by its full name: the model in the shop, the hotel, the street or part of town. A kind of thing is a reason for one and nothing to take. Of two, put up a compare. The first is the one you would take. It stands large, with its picture, what it costs and why it is right for them. The others stand small under it for changing their mind, so the why of those is one line, as one says it to a friend: what it is or has that the first has not, \"Closer to the station, with a kitchen\", \"Half the price, a duller screen\". Never \"Choose for\" or \"Choose it for\". Every why holds against what stands beside it: none is cheap or leaves money where another costs less. One without such a reason is left out. Give each its price, for what it costs is always asked. Give each two to four facts, the same for all, in a few words. First what they need it for, by the names you gave that at the beginning, and each says how good it is at that: \"Photos\": \"sharp by day, weak at night\", \"Easy to use\": \"three large keys, no menus\". Not what it is or has. Never what stands on every page of a shop and settles nothing here. They take another themselves, and id.price in a sum is the one that is taken. Then no compare over the same things.",
         json!({"items":list(&thing(&[rating, (
             "role",
             json!({"type":"string","description":"Where it is, or what sets it apart, two to four words"}),
-        )])),"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to}),
+        )])),"per":{"type":"string","description":"What the price is for: \"a night\""},"from":from,"to":to,"reach":reach}),
         "items",
     );
     let bar = object(
@@ -526,6 +527,7 @@ impl Made {
                 item.facts.retain(|(_, value)| !value.is_empty());
                 let said = !item.why.is_empty();
                 item.why = value::known_part(&item.why).unwrap_or_default();
+                worth::said_plainly(&mut item.why);
                 if said && item.why.is_empty() {
                     handed_back.push(name);
                 }
@@ -558,6 +560,11 @@ impl Made {
                 item.rating.on_page(&format!("{name}, rating"), page, seen);
                 for (what, value) in &mut item.facts {
                     value.found(&format!("{name}, {what}"), page, seen, aside);
+                }
+                if let Some(own) = seen.own(&name) {
+                    let facts = item.facts.iter_mut().map(|(_, value)| value);
+                    let all = facts.chain([&mut item.price]);
+                    all.for_each(|value| value.rests_on(own, seen));
                 }
             });
         }
@@ -592,6 +599,10 @@ impl Made {
                     stop.price.found(&stop.name, stop.page, seen, false);
                     stop.open
                         .on_page(&format!("{}, open", stop.name), stop.page, seen);
+                    if let Some(own) = seen.own(&stop.name) {
+                        stop.open.rests_on(own, seen);
+                        stop.price.rests_on(own, seen);
+                    }
                 }
             }
             What::Works(works) => works.parts.iter_mut().for_each(|p| there(&mut p.page)),

@@ -91,6 +91,7 @@ impl Host for Pages {
             title: s.page.as_ref().unwrap().1.clone(),
             dated: s.dated.clone(),
             picture: s.picture.clone(),
+            shown: s.shown.clone(),
             passages: s
                 .text
                 .lines()
@@ -340,6 +341,7 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
             read_ms: None,
             dated: None,
             picture: None,
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         });

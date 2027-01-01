@@ -101,6 +101,7 @@ impl Web for Screen {
             title: format!("Page of {url}"),
             dated: None,
             picture: Some("https://shop1.example/lamp.jpg".into()),
+            shown: vec![],
             passages: vec![
                 passage(false, &"It lights a desk. ".repeat(40)),
                 passage(true, "Price"),

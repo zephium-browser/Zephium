@@ -344,7 +344,18 @@ pub struct Found {
     pub dated: Option<String>,
     /// The picture the page names for itself.
     pub picture: Option<String>,
+    /// Those that stand in what it says.
+    pub shown: Vec<Pictured>,
     pub passages: Vec<Passage>,
+}
+
+/// A picture as it stands on a page: under which heading, and what it says it
+/// shows.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Pictured {
+    pub under: String,
+    pub says: String,
+    pub url: String,
 }
 
 /// Implement on the existing retained page and workflow owners. Read only
@@ -575,6 +586,9 @@ pub struct Source {
     /// The picture the page names for itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     picture: Option<String>,
+    /// The pictures beside what it says of one thing and another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shown: Vec<Pictured>,
     /// Read signed in as the person, so it is looked at nowhere else.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub entered: bool,
@@ -584,6 +598,16 @@ impl Source {
     /// Whether the page names a picture of its own.
     fn pictured(&self) -> bool {
         self.picture.is_some()
+    }
+
+    /// Whether it calls something by just this name, without what stands
+    /// behind it in brackets or after a comma.
+    fn says_name(&self, name: &str) -> bool {
+        let end = name.find([',', '(']).unwrap_or(name.len());
+        let name = blocks::spelled(&name[..end]);
+        let (_, title) = self.page.as_ref().map_or(("", ""), |(u, t)| (u, t));
+        let all = [title, &self.text];
+        !name.is_empty() && all.iter().any(|all| blocks::spelled(all).contains(&name))
     }
 
     /// The picture the page names for itself.

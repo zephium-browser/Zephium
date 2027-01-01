@@ -782,13 +782,17 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             asked_for: vec![],
             needs: Default::default(),
             recounted: false,
+            raced: false,
+            let_down: false,
             weighed: false,
+            before: None,
             headed: false,
             finds: false,
             shortened: false,
             translated: 0,
             urged: false,
             looked: 0,
+            rounds: flow::ROUNDS,
             noted: std::collections::HashSet::new(),
             told: false,
             written: false,
@@ -932,6 +936,7 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             read_ms: None,
             dated: None,
             picture: None,
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         });
@@ -1274,13 +1279,18 @@ pub struct Run<H> {
     glances: usize,
     /// What the app looks for by itself, or has.
     asked_for: Vec<super::blocks::Want>,
-    /// What the choice hangs on for them, and whether a part that answers none
-    /// of it was sent back already.
-    needs: (Vec<String>, bool),
+    /// What the choice hangs on for them.
+    needs: Vec<String>,
     /// It was told once that figures over its blocks stand nowhere.
     recounted: bool,
-    /// It was told once what its choice hangs on and nothing is said of.
+    /// Both models were asked once what this is.
+    raced: bool,
+    /// The stronger model failed, and is not asked again.
+    let_down: bool,
+    /// It was read once as the person will.
     weighed: bool,
+    /// How it stood before that was mended, with the words over it.
+    before: Option<(Vec<super::blocks::Made>, String)>,
     /// It was told once what the sentence over a choice says.
     headed: bool,
     /// It looks for just that now.
@@ -1291,8 +1301,10 @@ pub struct Run<H> {
     translated: u8,
     /// It was told once to put up what it has before it looks further.
     urged: bool,
-    /// How often it looked further once it had the first pages.
+    /// How often it looked further once it had the first pages, and how often
+    /// it may.
     looked: u8,
+    rounds: u8,
     /// Blocks already told what was left out of them; telling twice only
     /// starts a loop of republishing.
     noted: std::collections::HashSet<u16>,

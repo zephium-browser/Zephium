@@ -83,6 +83,7 @@ fn found(page: &Value) -> Result<Found> {
         title: text(&page["title"]).unwrap_or_default(),
         dated: text(&page["dated"]),
         picture: text(&page["picture"]),
+        shown: serde_json::from_value(page["shown"].clone()).unwrap_or_default(),
         passages: (passages.iter())
             .map(|p| Passage {
                 heading: p[0].as_bool().unwrap_or_default(),

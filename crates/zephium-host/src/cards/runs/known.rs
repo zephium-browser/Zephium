@@ -38,7 +38,7 @@ pub(super) async fn ask(known: &Known, search: Option<&Search>, wants: &[Want]) 
                 kind: *kind,
                 near,
             }),
-            Want::Weather { .. } | Want::Picture { .. } => None,
+            Want::Weather { .. } | Want::Picture { .. } | Want::Money { .. } => None,
         })
         .collect();
     let skies = wants.iter().map(|want| async move {
@@ -47,12 +47,16 @@ pub(super) async fn ask(known: &Known, search: Option<&Search>, wants: &[Want]) 
                 let (from, to) = (from.parse().ok()?, to.parse().ok()?);
                 known.weather(place, from, to).await
             }
-            Want::Thing { .. } | Want::Picture { .. } => None,
+            Want::Thing { .. } | Want::Picture { .. } | Want::Money { .. } => None,
         }
     });
     let looks = wants.iter().map(|want| async move {
         match want {
-            Want::Picture { name } => search?.pictures_of(name).await,
+            Want::Picture { name } => search?.pictures_of(name).await.map(Got::Seen),
+            Want::Money { of } => {
+                let (one, unit) = search?.worth(of).await?;
+                Some(Got::Worth { one, unit })
+            }
             Want::Thing { .. } | Want::Weather { .. } => None,
         }
     });
@@ -68,7 +72,7 @@ pub(super) async fn ask(known: &Known, search: Option<&Search>, wants: &[Want]) 
         .map(|(want, (sky, look))| match want {
             Want::Thing { .. } => things.next().flatten().map(|t| Got::Thing(Box::new(t))),
             Want::Weather { .. } => sky.map(|w| Got::Weather(Box::new(w))),
-            Want::Picture { .. } => look.map(Got::Seen),
+            Want::Picture { .. } | Want::Money { .. } => look,
         })
         .map(|got| got.unwrap_or(Got::Nothing))
         .collect()

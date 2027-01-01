@@ -757,10 +757,31 @@ impl Answer {
         }
     }
 
+    /// The parts as they stood at some time before.
+    pub(super) fn put_back(&mut self, made: Vec<Made>) {
+        self.made = made;
+    }
+
+    /// A reason that does not hold is none.
+    pub(super) fn unsay(&mut self, block: &str, name: &str) {
+        let made = self.made.iter_mut().filter(|made| made.id == block);
+        for item in made.flat_map(Made::items_mut) {
+            item.all_mut(&mut |item| {
+                if item.name == name {
+                    item.why.clear();
+                }
+            });
+        }
+    }
+
     pub(super) fn take_in(&mut self, want: Want, got: Got) {
         const MOST: usize = 96;
-        if self.got.len() < MOST && !self.got.iter().any(|(w, _)| *w == want) {
-            self.got.push((want, got));
+        let has_room = self.got.len() < MOST;
+        match self.got.iter_mut().find(|(had, _)| *had == want) {
+            // Somebody else may know it after all.
+            Some((_, had @ Got::Nothing)) => *had = got,
+            None if has_room => self.got.push((want, got)),
+            _ => {}
         }
     }
 

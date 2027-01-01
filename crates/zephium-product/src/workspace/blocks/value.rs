@@ -201,6 +201,20 @@ impl Value {
         }
     }
 
+    /// Whose word it is: that of the place itself, where it says so too.
+    pub(super) fn rests_on(&mut self, own: Citation, seen: &Evidence) {
+        let Self::Said { text, page, .. } = self else {
+            return;
+        };
+        let says = |s: &Source| {
+            comparison::contains_value(&s.text, text) || comparison::tells(&s.text, text)
+        };
+        let moves = page.is_some_and(|page| page != THEIRS && page != own);
+        if moves && seen.page(own).is_some_and(says) {
+            *page = Some(own);
+        }
+    }
+
     /// The same for what only the page of the thing itself can say, as what
     /// others think of it. Without that it is taken out.
     pub(super) fn on_page(&mut self, name: &str, from: Option<Citation>, seen: &Evidence) {
@@ -264,16 +278,8 @@ impl Number {
 /// An amount of money in words that hold just one.
 pub fn priced(text: &str) -> Option<Number> {
     let is = formula::amount(text)?;
-    let word = |w: &&str| {
-        money::currency(w.trim_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',')))
-    };
-    let mut words = text.split_whitespace();
-    let unit = words.find(word)?;
-    let unit = unit.trim_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '/'));
-    Some(Number {
-        is,
-        unit: same_money(unit).to_owned(),
-    })
+    let unit = asked::amounts(text).next()?.unit;
+    Some(Number { is, unit })
 }
 
 /// One way to write each money, so that amounts can be added.

@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 use tokio::{sync::mpsc, task::JoinSet};
+pub(super) mod eyes;
 mod parts;
 pub(super) mod quote;
 pub(super) mod review;

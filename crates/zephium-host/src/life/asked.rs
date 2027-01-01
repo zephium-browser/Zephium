@@ -78,6 +78,7 @@ impl w::Host for Web {
             title,
             dated: None,
             picture: None,
+            shown: vec![],
             passages: vec![w::Passage {
                 heading: false,
                 text,

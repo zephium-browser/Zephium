@@ -19,10 +19,74 @@ pub(super) fn stems(text: &str) -> std::collections::HashSet<String> {
     words.map(stem).collect()
 }
 
-/// Whether `text` names it, by any of the words that make it this one.
-pub(in crate::workspace) fn names(text: &str, name: &str) -> bool {
-    let (text, name) = (stems(text), stems(name));
-    name.is_empty() || name.iter().any(|word| text.contains(word))
+/// A name as it is written in an address: "Oceanário" is "oceanario".
+pub(in crate::workspace) fn spelled(name: &str) -> String {
+    let name = name.to_lowercase();
+    let letters = name.chars().filter(|c| c.is_alphanumeric());
+    letters.map(want::bare).collect()
+}
+
+/// Whether a reason is that it costs less than another.
+pub(super) fn is_for_money(why: &str) -> bool {
+    const LESS: &str =
+        "cheap inexpens tańs najtań oszczęd günstiger günstigst billig sparen spart \
+        économ économ moins-cher barat ahorr econom risparm дешев эконом заощад";
+    const SAID: [&str; 12] = [
+        "costs less",
+        "less money",
+        "leaves money",
+        "leaves more",
+        "saves money",
+        "lower price",
+        "lowest price",
+        "kosztuje mniej",
+        "zostaje na",
+        "kostet weniger",
+        "coûte moins",
+        "cuesta menos",
+    ];
+    let why = why.to_lowercase();
+    let begins = |word: &str| LESS.split_whitespace().any(|stem| word.starts_with(stem));
+    why.split(|c: char| !c.is_alphanumeric()).any(begins)
+        || SAID.iter().any(|said| why.contains(said))
+}
+
+/// How somebody says it who tells another what it is: without the word that
+/// sends them to take it.
+pub(super) fn said_plainly(why: &mut String) {
+    const SENDS: [&str; 12] = [
+        "choose it for ",
+        "choose this for ",
+        "choose for ",
+        "choose ",
+        "pick it for ",
+        "pick for ",
+        "pick this for ",
+        "take it for ",
+        "take for ",
+        "go for ",
+        "best for ",
+        "opt for ",
+    ];
+    // "Choose it if you cook" says for whom, and stays.
+    let sends = SENDS
+        .iter()
+        .filter(|begins| why.to_lowercase().starts_with(**begins));
+    let Some(begins) = sends.max_by_key(|begins| begins.len()) else {
+        return;
+    };
+    let rest = why[begins.len()..].trim();
+    let rest = rest
+        .strip_suffix(" instead.")
+        .or(rest.strip_suffix(" instead"))
+        .unwrap_or(rest);
+    let mut letters = rest.chars();
+    let whole = ["it ", "this ", "if "]
+        .iter()
+        .any(|word| rest.starts_with(word));
+    if let Some(first) = letters.next().filter(|_| !whole) {
+        *why = first.to_uppercase().chain(letters).collect();
+    }
 }
 
 /// What a thing is called without its colour, its size or where it is sold.
@@ -232,62 +296,47 @@ impl Made {
         out.join("\n")
     }
 
-    /// Which of what they need this says nothing of.
-    pub(in crate::workspace) fn silent_on<'a>(&self, needs: &'a [String]) -> Vec<&'a str> {
-        let (What::Choose(Choose { items, then, .. }) | What::Compare(Compare { items, then, .. })) =
-            &self.what
-        else {
-            return vec![];
+    /// Which of the things in it a sentence speaks of first. Several of them
+    /// share words, such as their maker or their town, and those say nothing.
+    pub(in crate::workspace) fn named_in(&self, says: &str) -> Option<usize> {
+        const STEM: usize = 5;
+        let words = |text: &str| -> Vec<String> {
+            let words = text.split(|c: char| !c.is_alphanumeric());
+            let stem = |word: &str| match word.bytes().any(|b| b.is_ascii_digit()) {
+                true => spelled(word),
+                false => spelled(word).chars().take(STEM).collect(),
+            };
+            words.filter(|w| !w.is_empty()).map(stem).collect()
         };
-        let is_like = |a: &str, b: &str| {
-            let (a, b) = (key(a), key(b));
-            a.contains(&b) || b.contains(&a)
-        };
-        let by = match &self.what {
-            What::Compare(compare) => compare.by.as_slice(),
-            _ => &[],
-        };
-        let priced = items.iter().any(|item| !item.price.is_empty());
-        let weather = !then.from.is_empty();
-        let is_told = |need: &str| {
-            let mut facts = items.iter().flat_map(|item| &item.facts);
-            facts.any(|(name, _)| is_like(name, need))
-                || by.iter().any(|measure| is_like(&measure.name, need))
-                || priced && is_like("price", need)
-                || weather && ["weather", "rain", "warm"].iter().any(|w| is_like(w, need))
-        };
-        let needs = needs.iter().map(String::as_str);
-        needs.filter(|need| !is_told(need)).collect()
-    }
-
-    /// What it hangs on for them and nothing is said of in the one of several
-    /// that is to be taken.
-    pub(in crate::workspace) fn open_on<'a>(
-        &self,
-        taken: Option<usize>,
-        needs: &'a [String],
-    ) -> Option<(&Item, Vec<&'a str>)> {
-        let item = match &self.what {
-            What::Choose(choose) => choose.items.get(choose.taken)?.is(),
-            What::Compare(compare) => compare.items.get(taken?)?,
-            _ => return None,
-        };
-        let mut alone = self.clone();
-        match &mut alone.what {
-            What::Choose(choose) => choose.items = vec![item.clone()],
-            What::Compare(compare) => {
-                compare.items = vec![item.clone()];
-                // What is only asked is no answer.
-                let said = |m: &Measure| {
-                    let called = key(&m.name);
-                    !m.value.is_empty() || item.facts.iter().any(|(name, _)| key(name) == called)
-                };
-                compare.by.retain(said);
+        let says = words(says);
+        let names = self.items().iter().map(|item| words(&item.is().name));
+        let names: Vec<_> = names.collect();
+        let at = |n: usize| {
+            let others = || {
+                names
+                    .iter()
+                    .enumerate()
+                    .filter(move |(other, _)| *other != n)
+            };
+            let own = names[n].iter().filter(|word| {
+                let is_shared = others().any(|(_, other)| other.contains(word));
+                !is_shared && (word.chars().count() > 2 || word.bytes().any(|b| b.is_ascii_digit()))
+            });
+            let own: Vec<_> = own.collect();
+            if own.is_empty() {
+                // "iPhone 17" beside "iPhone 17 Pro": by all of it.
+                let long = names[n].len().max(1);
+                return says.windows(long).position(|part| part == names[n]);
             }
-            _ => {}
-        }
-        let open = alone.silent_on(needs);
-        (!open.is_empty()).then_some((item, open))
+            // Its name begins before the word that is its own.
+            let at = says.iter().position(|word| own.contains(&word))?;
+            let before = says[..at].iter().rev();
+            Some(at - before.take_while(|word| names[n].contains(word)).count())
+        };
+        let named = (0..names.len()).filter_map(|n| Some((at(n)?, names[n].len(), n)));
+        // Where two begin alike, the longer name is the one that is meant.
+        let first = named.min_by_key(|(at, length, _)| (*at, std::cmp::Reverse(*length)));
+        first.map(|(_, _, n)| n)
     }
 
     /// What this has to do with things that stand on the canvas from before:
@@ -530,7 +579,7 @@ pub fn begin() -> ToolSpec {
         schema: json!({
             "type":"object","additionalProperties":false,"required":["parts","searches"],
             "properties":{
-            "needs":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"Where something is chosen: what it hangs on for this person, two to four, each one to three words as they would say it themselves: \"Photos\", \"Easy to use\", \"Loud enough\", \"Weather in March\". First what they said, then what somebody who knows the field would ask them. Not what a shop lists. Look up exactly these: each thing you put up answers every one of them under this name"},
+            "needs":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"Where something is chosen: what it hangs on for this person, two to four, each one to three words as they would say it themselves: \"Photos\", \"Easy to use\", \"Loud enough\", \"Weather in March\". First what they said, every device, person, place and limit they named among it, then what somebody who knows the field would ask them. Not what a shop lists. Look up exactly these: each thing you put up answers every one of them under this name"},
             "guide":{"type":"string","description":"The name of the guide this kind of work goes by, if one fits"},
             "searches":{"type":"array","maxItems":6,"items":{
                 "type":"object","additionalProperties":false,"required":["query"],

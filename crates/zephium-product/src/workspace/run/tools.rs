@@ -322,6 +322,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .and_then(|d| d.as_millis().try_into().ok()),
             dated: None,
             picture: None,
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         });
@@ -1305,7 +1306,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let parts = blocks::Planned::read(parts).map_err(why)?;
                 let needs = needs.into_iter().map(|need| need.trim().to_owned());
                 let needs = needs.filter(|need| safe(need, 48));
-                self.needs = (needs.take(4).collect(), false);
+                self.needs = needs.take(4).collect();
                 if self.state.chat.skills.contains(&guide)
                     && !self.state.chat.closed.contains(&guide)
                     && !self.state.guides.contains(&guide)

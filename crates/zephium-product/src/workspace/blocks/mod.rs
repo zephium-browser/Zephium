@@ -4,6 +4,7 @@
 //! follows from them come from the app, so each of them is as good as the
 //! last one, whoever put it up: our agent, one from outside, a person.
 
+mod aloud;
 mod asked;
 #[cfg(test)]
 mod tests;
@@ -18,9 +19,9 @@ pub(in crate::workspace) use value::says_nothing;
 pub use value::{figure, key, priced, Number, Value, THEIRS};
 pub use want::{about, Got, Want};
 pub(crate) use words::written;
-pub use work::{Amount, Board, Cell, Held, Kit, Line, Place, Row};
+pub use work::{distance, Amount, Board, Cell, Held, Kit, Line, Place, Row};
 pub use worth::{begin, Planned};
-pub(in crate::workspace) use worth::{month_meant, names};
+pub(in crate::workspace) use worth::{month_meant, spelled};
 
 use super::answer::{Citation, Op};
 use super::formula::{self, ONE};
@@ -282,6 +283,9 @@ pub struct Compare {
     pub per: String,
     #[serde(flatten)]
     pub then: Then,
+    /// Where they have to get to from each of them, as they call it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reach: String,
     /// They stand on the canvas from before, so nobody has to see them again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub known: bool,
@@ -301,8 +305,21 @@ pub struct Choose {
     pub per: String,
     #[serde(flatten)]
     pub then: Then,
+    /// Where they have to get to from each of them, as they call it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reach: String,
     #[serde(skip_serializing_if = "is_first")]
     pub taken: usize,
+}
+
+impl Compare {
+    /// Which one to take is worked out from what they set.
+    pub(in crate::workspace) fn follows(&self) -> bool {
+        let take = self.take.trim();
+        ["most ", "least "]
+            .iter()
+            .any(|order| take.starts_with(order))
+    }
 }
 
 impl Choose {
@@ -348,6 +365,7 @@ impl Choose {
             by,
             per: self.per,
             then: self.then,
+            reach: self.reach,
             ..Compare::default()
         }
     }
@@ -681,7 +699,7 @@ impl Item {
         std::iter::once(self).chain(&self.others)
     }
 
-    fn all_mut(&mut self, each: &mut dyn FnMut(&mut Self)) {
+    pub(in crate::workspace) fn all_mut(&mut self, each: &mut dyn FnMut(&mut Self)) {
         each(self);
         self.others.iter_mut().for_each(each);
     }
@@ -713,6 +731,26 @@ impl Stop {
 }
 
 impl Made {
+    /// The place they have to get to from each of these. One with a figure in
+    /// it is an address, and that is told to nobody.
+    pub fn reach(&self) -> Option<Item> {
+        let (What::Choose(Choose { reach, items, .. })
+        | What::Compare(Compare { reach, items, .. })) = &self.what
+        else {
+            return None;
+        };
+        let is_place = !reach.is_empty() && !reach.bytes().any(|b| b.is_ascii_digit());
+        is_place.then(|| Item {
+            name: reach.clone(),
+            kind: Some(Kind::Place),
+            near: items
+                .first()
+                .map(|item| item.near.clone())
+                .unwrap_or_default(),
+            ..Item::default()
+        })
+    }
+
     pub fn items(&self) -> &[Item] {
         match &self.what {
             What::Thing(one) => std::slice::from_ref(&one.item),
@@ -724,7 +762,7 @@ impl Made {
         }
     }
 
-    fn items_mut(&mut self) -> &mut [Item] {
+    pub(in crate::workspace) fn items_mut(&mut self) -> &mut [Item] {
         match &mut self.what {
             What::Thing(one) => std::slice::from_mut(&mut one.item),
             What::Set(set) | What::Costs(set) => &mut set.items,
@@ -735,35 +773,39 @@ impl Made {
         }
     }
 
-    /// Every sum and condition in it.
-    fn sums(&self) -> Vec<&str> {
-        fn add<'a>(out: &mut Vec<&'a str>, value: &'a Value) {
-            if let Value::Sum { sum, .. } = value {
-                out.push(sum);
-            }
-        }
+    /// Every value in it.
+    fn values(&self) -> Vec<&Value> {
         let mut out = vec![];
         for item in self.items().iter().flat_map(Item::all) {
-            add(&mut out, &item.price);
-            add(&mut out, &item.count);
-            item.facts.iter().for_each(|(_, v)| add(&mut out, v));
+            out.extend([&item.price, &item.count]);
+            out.extend(item.facts.iter().map(|(_, value)| value));
         }
         match &self.what {
-            What::Set(set) | What::Costs(set) => {
-                add(&mut out, &set.limit);
-                out.extend(set.checks.iter().map(|c| c.holds.as_str()));
-            }
-            What::Compare(compare) => compare.by.iter().for_each(|m| add(&mut out, &m.value)),
+            What::Set(set) | What::Costs(set) => out.push(&set.limit),
+            What::Compare(compare) => out.extend(compare.by.iter().map(|m| &m.value)),
             What::Chart(chart) => {
-                add(&mut out, &chart.line);
-                chart.rows.iter().for_each(|r| add(&mut out, &r.value));
+                out.push(&chart.line);
+                out.extend(chart.rows.iter().map(|r| &r.value));
             }
-            What::Journey(journey) => journey.ways.iter().for_each(|w| add(&mut out, &w.price)),
+            What::Journey(journey) => out.extend(journey.ways.iter().map(|w| &w.price)),
             What::Days(days) => {
                 let stops = days.days.iter().flat_map(|d| &d.stops);
-                stops.for_each(|s| add(&mut out, &s.price));
+                out.extend(stops.map(|s| &s.price));
             }
             _ => {}
+        }
+        out
+    }
+
+    /// Every sum and condition in it.
+    fn sums(&self) -> Vec<&str> {
+        let values = self.values().into_iter().filter_map(|value| match value {
+            Value::Sum { sum, .. } => Some(sum.as_str()),
+            Value::Said { .. } => None,
+        });
+        let mut out: Vec<_> = values.collect();
+        if let What::Set(set) | What::Costs(set) = &self.what {
+            out.extend(set.checks.iter().map(|c| c.holds.as_str()));
         }
         out
     }
@@ -858,6 +900,27 @@ impl<'a> Evidence<'a> {
 
     fn page(&self, n: Citation) -> Option<&Source> {
         self.sources.get(usize::from(n).checked_sub(1)?)
+    }
+
+    /// The page that a place or a thing has of itself, if it was found.
+    fn own(&self, name: &str) -> Option<Citation> {
+        /// A shorter one is called like a town, or like anything.
+        const LEAST: usize = 6;
+        let name = worth::spelled(name);
+        let is_own = |source: &Source| {
+            let (url, _) = source.page.as_ref()?;
+            let host = url::Url::parse(url).ok()?.host_str()?.to_owned();
+            let called = host.split('.').rev().skip(1).map(worth::spelled);
+            let called = called.max_by_key(String::len)?;
+            let (short, long) = match called.len() < name.len() {
+                true => (&called, &name),
+                false => (&name, &called),
+            };
+            let is_it = short.len() >= LEAST && short.len() * 2 >= long.len();
+            (is_it && long.starts_with(short.as_str())).then_some(())
+        };
+        let at = self.sources.iter().position(|s| is_own(s).is_some())?;
+        Citation::try_from(at + 1).ok()
     }
 
     fn note(&self, note: String) {
