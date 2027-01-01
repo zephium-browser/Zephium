@@ -604,7 +604,11 @@ impl Shell {
             self.decoding
                 .retain(|id, _| frame.pages.cards.contains_key(id));
             self.follow_history(&old);
+            let pages = frame.pages.cards.iter();
+            let halted = pages.filter_map(|(id, page)| Some((*id, self.halted(*id, page)?)));
+            let halted = halted.collect();
             let mut board = self.board.borrow_mut();
+            board.halted = halted;
             board.loading.clear();
             board.devices.clear();
             board.crashed.clear();

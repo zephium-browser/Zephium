@@ -221,6 +221,7 @@ impl Plan {
 }
 
 /// Text on one line around `middle`.
+#[derive(Clone)]
 struct Words {
     words: SharedString,
     at: (Pixels, Pixels),
@@ -300,7 +301,7 @@ fn name(
     plan: &Plan,
     face: &Face,
     icon: Option<Arc<RenderImage>>,
-    (loads, stopped): (bool, bool),
+    (loads, stopped): (bool, Option<&'static str>),
     look: &Look,
     window: &mut Window,
     cx: &mut App,
@@ -332,9 +333,8 @@ fn name(
     x += side + space::s8() * plan.near.max(0.7);
     let size = plan.text(text::small());
     let mut right = plan.card.right() - ends;
-    if stopped {
-        let words = "Stopped";
-        let room = size * words.len() as f32 * 0.6;
+    if let Some(words) = stopped {
+        let room = size * words.chars().count() as f32 * 0.6;
         right -= room;
         Words {
             words: words.into(),
@@ -366,6 +366,8 @@ pub(super) struct Unseen {
     icon: Option<Arc<RenderImage>>,
     colour: Option<Hsla>,
     letter: Option<SharedString>,
+    /// Why there is none.
+    why: Option<SharedString>,
 }
 
 impl Unseen {
@@ -378,6 +380,7 @@ impl Unseen {
             letter: (face.site.as_ref().and_then(first))
                 .map(|c| c.to_uppercase().to_string().into()),
             icon,
+            why: board.halted.get(&id).cloned(),
         }
     }
 
@@ -397,7 +400,28 @@ impl Unseen {
         };
         window.paint_quad(fill(at, ground).corner_radii(corner));
         let side = (size::control_l() * near).clamp(space::s12(), size::control_l());
-        let place = Bounds::new(at.center() - point(side / 2., side / 2.), area(side, side));
+        let said = text::body();
+        let (size, line) = (said.size * near, said.line * near);
+        let why = self.why.filter(|_| size >= least_line());
+        let told = why.is_some();
+        // The sign and the words stand in the middle together.
+        let rise = why.as_ref().map_or(px(0.), |_| line);
+        let middle = at.center() - point(px(0.), rise);
+        if let Some(words) = why {
+            let mut told = Words {
+                words,
+                at: (at.left(), middle.y + side / 2. + line),
+                size,
+                weight: FontWeight(said.weight),
+                ink: gpui::transparent_black(),
+                room: at.size.width - space::s24() * near,
+            };
+            let wide = told.clone().paint_wide(window, cx);
+            told.at.0 = at.center().x - wide / 2.;
+            told.ink = look.ink.secondary;
+            told.paint(window, cx);
+        }
+        let place = Bounds::new(middle - point(side / 2., side / 2.), area(side, side));
         if self.pdf {
             return Sign::Pdf.paint(
                 place.left(),
@@ -411,11 +435,12 @@ impl Unseen {
         if let Some(icon) = self.icon {
             return site_mark(icon, place, window);
         }
-        let Some(letter) = self.letter else {
+        // A letter says whose it is, where the words do not.
+        let Some(letter) = self.letter.filter(|_| !told) else {
             let (x, middle) = (place.left(), place.center().y);
             return Sign::Page.paint(x, middle, side, look.ink.tertiary, window, cx);
         };
-        paint::letter(window, cx, letter, at.center(), side, look.ink.secondary);
+        paint::letter(window, cx, letter, middle, side, look.ink.secondary);
     }
 }
 
@@ -592,7 +617,14 @@ pub(super) fn paint_card(
     match &face.kind {
         Kind::Page => {
             let icon = board.icon(id, face.site.as_deref());
-            let state = (board.loading.contains(&id), board.crashed.contains(&id));
+            let halted = board.halted.get(&id);
+            let stopped = match (board.crashed.contains(&id), halted) {
+                (true, _) => Some("Stopped"),
+                // Without a picture it is told where the page would be.
+                (_, Some(_)) if board.media.picture(id).is_some() => Some("Didn’t load"),
+                _ => None,
+            };
+            let state = (board.loading.contains(&id), stopped);
             name(&plan, face, icon, state, &look, window, cx);
             let corner = plan.pane_corner;
             if live(window, cx) {
