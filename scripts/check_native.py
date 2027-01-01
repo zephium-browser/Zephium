@@ -63,8 +63,20 @@ def fixtures(site, world):
                     <script>
                     let count = 0;
                     async function ask() {
-                      if (!count && await Notification.requestPermission() !== 'granted') {
-                        document.title = 'Refused'; return;
+                      if (!count) {
+                        const state = [document.hasFocus(), navigator.userActivation.isActive,
+                                       !document.hidden, document.readyState === 'complete'].map(Number).join('');
+                        try {
+                          const request = Notification.requestPermission();
+                          document.title = 'Request ' + state;
+                          const answer = await request;
+                          if (answer !== 'granted') {
+                            document.title = (answer === 'denied' ? 'Denied ' : 'Default ') + state;
+                            return;
+                          }
+                        } catch {
+                          document.title = 'Exception ' + state; return;
+                        }
                       }
                       const n = ++count;
                       if (n === 1) {
