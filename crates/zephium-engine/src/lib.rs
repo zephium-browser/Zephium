@@ -3059,7 +3059,9 @@ impl Engine for WebviewEngine {
         {
             let _ = first_url_after_reply;
             NativeDispatch::from_scheduled(self.run(move || {
-                host::try_with(move |host| host.settle_worker_tab(profile, request, settlement));
+                let _ = host::with_extension_browser_request_terminal(move |host| {
+                    host.settle_worker_tab(profile, request, settlement);
+                });
             }))
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
