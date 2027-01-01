@@ -284,6 +284,27 @@ impl Listener {
     pub fn endpoint(&self) -> &Path {
         &self.path
     }
+    /// Dropping the server cancels its overlapped accept, but the I/O driver
+    /// holds the handle through completion. Only a listener we actually owned
+    /// can wait for release. Never probe by creating or connecting to a pipe.
+    pub async fn close(self) -> io::Result<()> {
+        use std::time::Duration;
+        let path = wide(self.path.as_os_str())?;
+        drop(self);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // SAFETY: path is a live NUL-terminated pipe name.
+            while unsafe { GetFileAttributesW(path.as_ptr()) } != INVALID_FILE_ATTRIBUTES {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::NotFound {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        })
+        .await?
+    }
     pub async fn accept(&mut self) -> io::Result<(BoxStream, u32)> {
         if self.waiting.is_none() {
             if self.count == 32 {
@@ -423,6 +444,15 @@ pub(super) async fn connect(d: &Discovery) -> io::Result<BoxStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn closing_a_pending_accept_releases_the_first_instance() {
+        let path = PathBuf::from(format!(r"\\.\pipe\zephium-test-{}", ulid::Ulid::new()));
+        let mut listener = Listener::bind_path(path.clone()).unwrap();
+        assert!(futures_util::poll!(Box::pin(listener.accept())).is_pending());
+        listener.close().await.unwrap();
+        let _next = Listener::bind_path(path).unwrap();
+    }
+
     #[tokio::test]
     async fn successor_has_fresh_input_after_partial_read() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
