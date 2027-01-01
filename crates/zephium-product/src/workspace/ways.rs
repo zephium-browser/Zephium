@@ -142,6 +142,67 @@ impl Ways {
     }
 }
 
+/// What the app itself says of a way that stands there as theirs while
+/// something of it is open: what that is, in the words it was looked for with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StillOpen {
+    says: String,
+    of: Vec<(Take, String)>,
+}
+
+impl StillOpen {
+    /// `missing` with whether it stands there and only its price is open.
+    pub fn new(language: &str, missing: Vec<(&Take, bool)>) -> Option<Self> {
+        const MOST: usize = 2;
+        let words = |(code, _, _): &&(&str, &str, &str)| *code == language;
+        let (_, says, price) = WORDS.iter().find(words).unwrap_or(&WORDS[0]);
+        let mut of: Vec<(Take, String)> = vec![];
+        for (take, is_unpriced) in missing {
+            let what = match take.what.trim() {
+                "" => take.id.replace('_', " "),
+                what => what.to_owned(),
+            };
+            let what = match is_unpriced {
+                true => format!("{what} ({price})"),
+                false => what,
+            };
+            if of.len() < MOST && !of.iter().any(|(_, had)| *had == what) {
+                of.push((take.clone(), what));
+            }
+        }
+        let says = (*says).to_owned();
+        (!of.is_empty()).then_some(Self { says, of })
+    }
+
+    /// Without those that stand there by now.
+    pub fn without(mut self, stands: impl Fn(&Take) -> bool) -> Option<Self> {
+        self.of.retain(|(take, _)| !stands(take));
+        (!self.of.is_empty()).then_some(self)
+    }
+
+    pub fn line(&self) -> String {
+        let all: Vec<_> = self.of.iter().map(|(_, what)| &**what).collect();
+        format!("{}: {}", self.says, all.join(", "))
+    }
+}
+
+/// "Still open" and "price" in every language that is told from its words.
+const WORDS: [(&str, &str, &str); 13] = [
+    ("en", "Still open", "price"),
+    ("pl", "Do ustalenia", "cena"),
+    ("de", "Noch offen", "Preis"),
+    ("fr", "Reste à vérifier", "prix"),
+    ("es", "Falta por aclarar", "precio"),
+    ("it", "Ancora da chiarire", "prezzo"),
+    ("pt", "Falta esclarecer", "preço"),
+    ("nl", "Nog open", "prijs"),
+    ("cs", "Zbývá zjistit", "cena"),
+    ("sv", "Återstår att ta reda på", "pris"),
+    ("tr", "Henüz belli değil", "fiyat"),
+    ("uk", "Ще треба з’ясувати", "ціна"),
+    ("ru", "Ещё нужно выяснить", "цена"),
+];
+
 pub fn schema() -> Value {
     let string = |says: &str| json!({"type":"string","description":says});
     json!({"type":"array","maxItems":WAYS,"description":"The two or three ways to what they want, different in kind and not in brand, first the one that fits all they told you. Only one where the law, a body or a thing leaves no other, none only where they could do it this minute with what every home has, or want to understand something","items":{

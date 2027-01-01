@@ -1003,6 +1003,94 @@ async fn nobody_is_told_to_go_a_way_that_something_is_missing_for() {
     }
 }
 
+/// What is open of their way is seen: every word about it stays, and the app
+/// says it itself until it stands there. Where nothing is open and nothing
+/// stops them, a sentence that only says what is not known goes as a whole.
+#[tokio::test]
+async fn what_is_open_is_seen_until_it_is_settled() {
+    let begin = json!({"parts":[{"id":"both","block":"set","title":"On the wall"}],
+        "ways":[{"name":"On the wall","takes":[
+            {"id":"kettle","is":"buy","what":"Kettle","find":"kettle price"},
+            {"id":"stand","is":"buy","what":"Stand","find":"stand for it price"}]}]});
+    let kettle = json!({"id":"kettle","name":"Kettle 3","price":"$39.50"});
+    let bare = json!({"id":"stand","name":"Stand 4"});
+    let stand = json!({"id":"stand","name":"Stand 4","price":"$49.50"});
+    let put = |other: &Value| {
+        let set = json!({"id":"both","title":"On the wall","items":[&kettle, other]});
+        (0, vec![("set", set)])
+    };
+    const UNDER: &str = "It is hardly heard, but how deep it is is not stated. It opens softly.";
+    let says = || {
+        let words = format!("# Take Kettle 3 and hang it on the wall\n\n{UNDER}");
+        (0, vec![("say", json!(words))])
+    };
+    let fine = || (0, vec![("reads", json!({"open":[]}))]);
+    let asks =
+        json!({"open":[{"asks":"What does the stand cost?","look":"stand price","stops":true}]});
+    let first = || (0, vec![("begin", begin.clone())]);
+    for (script, lines, under) in [
+        // Nothing is open, and whoever reads it can act on it.
+        (
+            vec![first(), put(&stand), says(), fine()],
+            vec![None],
+            "It opens softly.",
+        ),
+        // The same, and nobody has read it.
+        (
+            vec![
+                first(),
+                put(&stand),
+                says(),
+                (0, vec![("reads", json!("It is fine"))]),
+            ],
+            vec![None],
+            UNDER,
+        ),
+        // It passes for the third time without a price for one of them.
+        (
+            vec![first(), put(&bare), says(), says(), says(), fine()],
+            vec![Some("Still open: Stand (price)")],
+            UNDER,
+        ),
+        // What was asked then is found.
+        (
+            vec![
+                first(),
+                put(&bare),
+                says(),
+                says(),
+                says(),
+                (0, vec![("reads", asks)]),
+                put(&stand),
+                says(),
+            ],
+            vec![Some("Still open: Stand (price)"), None],
+            UNDER,
+        ),
+    ] {
+        let (_dir, service, mut run, lead, _script) = run(script).await;
+        let mut seen: Vec<Option<String>> = vec![];
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !run.status_now().closed() {
+                run.advance(&lead).await.unwrap();
+                let line = run.answer().still_open();
+                if run.stands && seen.last() != Some(&line) {
+                    seen.push(line);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen.iter().map(Option::as_deref).collect::<Vec<_>>(), lines);
+        assert!(
+            run.state.chat.page.ends_with(&format!("\n\n{under}")),
+            "{}",
+            run.state.chat.page
+        );
+        service.product.close().await.unwrap();
+    }
+}
+
 /// What hangs on no page stands there while the pages are still read, and the
 /// one who writes with them leaves it alone, whichever of the two is quicker.
 #[tokio::test]

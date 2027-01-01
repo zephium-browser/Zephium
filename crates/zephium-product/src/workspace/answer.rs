@@ -528,6 +528,9 @@ pub struct Answer {
     /// All that was announced, in that order, after what stood there before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<Planned>,
+    /// What nobody found of the way that stands there as theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) open: Option<ways::StillOpen>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -754,6 +757,11 @@ impl Answer {
     /// In which order all of it stands.
     pub fn order(&self) -> &[Planned] {
         &self.order
+    }
+
+    /// What is still open of it, as the app says it under the words.
+    pub fn still_open(&self) -> Option<String> {
+        self.open.as_ref().map(ways::StillOpen::line)
     }
 
     /// What was announced as `id` stands in `other`.

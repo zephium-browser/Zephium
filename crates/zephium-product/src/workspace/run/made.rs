@@ -101,6 +101,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.stand_card().await?;
         self.state.answer = answer;
         self.writes();
+        if self.stands {
+            self.says_what_is_open();
+        }
         self.events.push(Event::Made);
         self.find_out(wants);
         let mut told = json!({ "shown": id });
@@ -322,6 +325,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.stand_card().await?;
         self.events.push(Event::Made);
         Ok(())
+    }
+
+    /// Somebody read it as they will and nothing stops them, so what only says
+    /// that something is not known leaves the second line too. While anything
+    /// of their way is open, every word of it stays.
+    pub(super) async fn leave_what_is_unknown(&mut self) -> Result<()> {
+        let words = what_is_known(&self.state.chat.page);
+        if !self.has_made() || self.lacks_something() || words == self.state.chat.page {
+            return Ok(());
+        }
+        self.show(&words).await
     }
 
     /// How much somebody can take as it stands: how many have a price and how
@@ -983,7 +997,7 @@ pub(super) fn over(text: &str) -> String {
     let under = lines.find(|l| !l.starts_with('#')).unwrap_or(rest);
     if !under.is_empty() {
         out.push_str("\n\n");
-        out.push_str(&within(&what_is_known(under), WHY));
+        out.push_str(&within(under, WHY));
     }
     if let Some(taken) = taken {
         out.push_str("\n\n");
@@ -992,19 +1006,33 @@ pub(super) fn over(text: &str) -> String {
     out
 }
 
-/// What decides it for them, without what could not be found out.
-fn what_is_known(under: &str) -> String {
-    const JOINTS: [&str; 5] = ["; ", ", but ", ", though ", ", although ", ", while "];
-    let sentence = |said: &str| -> Option<String> {
-        if !blocks::says_nothing(said) {
-            return Some(said.to_owned());
-        }
-        let joints = JOINTS.iter().filter_map(|joint| said.find(joint));
-        let first = said.get(..joints.min()?)?;
-        (!blocks::says_nothing(first)).then(|| format!("{}. ", first.trim_end()))
+/// What is said under the sentence, without what could not be found out. A
+/// whole sentence goes or none of it, and where it is not certain that it is a
+/// whole one it stays.
+fn what_is_known(words: &str) -> String {
+    let under = |line: &str| -> String {
+        let all: Vec<&str> = line.split_inclusive(". ").collect();
+        // "approx. 30 cm" and "St. Mary" end none.
+        let ends = |n: usize| {
+            let last = all[n].trim_end().trim_end_matches('.');
+            let last = last.rsplit(|c: char| !c.is_alphanumeric()).next();
+            let next = all.get(n + 1).and_then(|next| next.chars().next());
+            last.is_some_and(|word| word.chars().count() > 3)
+                && next.is_none_or(|c| c.is_alphabetic() && !c.is_lowercase())
+        };
+        let stays = |n: &usize| {
+            let is_whole = (*n == 0 || ends(n - 1)) && ends(*n);
+            !is_whole || !blocks::says_nothing(all[*n])
+        };
+        let kept: String = (0..all.len()).filter(stays).map(|n| all[n]).collect();
+        kept.trim_end().to_owned()
     };
-    let known: String = under.split_inclusive(". ").filter_map(sentence).collect();
-    known.trim_end().to_owned()
+    let line = |line: &str| match line.starts_with('#') || line.starts_with("by:") {
+        true => line.to_owned(),
+        false => under(line),
+    };
+    let lines: Vec<_> = words.lines().map(line).collect();
+    lines.join("\n").trim_end().to_owned()
 }
 
 /// Nobody speaks of what the answer stands on: "the canvas shows both".
@@ -1112,17 +1140,30 @@ fn within(text: &str, most: usize) -> String {
 #[test]
 fn what_could_not_be_found_is_not_said() {
     for (said, known) in [
-        (
-            "It takes six minutes; the walks remain unresolved.",
-            "It takes six minutes.",
-        ),
+        ("It takes six minutes; the walks remain unresolved.", ""),
         (
             "The shop has it, but its depth is not stated. It opens softly.",
-            "The shop has it. It opens softly.",
+            "It opens softly.",
         ),
         ("Opening hours are not known.", ""),
         ("It is not loud.", "It is not loud."),
+        // Whether that is a whole sentence can't be told.
+        (
+            "It is approx. 30 cm deep, which is not confirmed.",
+            "It is approx. 30 cm deep, which is not confirmed.",
+        ),
+        (
+            "# It is not known\n\nNor is that known.",
+            "# It is not known\n\nNor is that known.",
+        ),
+        (
+            "# Take it\n\nIts noise is not stated.\n\nby: Price",
+            "# Take it\n\n\n\nby: Price",
+        ),
     ] {
         assert_eq!(what_is_known(said), known);
     }
+    // And never as it is written: what is open has to be seen.
+    let said = "# Take it\n\nThe shop has it, but its depth is not stated.";
+    assert_eq!(over(said), said);
 }

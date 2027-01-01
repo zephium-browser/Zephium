@@ -113,6 +113,7 @@ fn draw(shots: &mut Shots, name: &str, told: &Value) -> anyhow::Result<()> {
     let head = Head {
         says: text(&told["says"]).into(),
         why: text(&told["why"]).into(),
+        open: text(&told["open"]).into(),
     };
     let works = told["works"].as_bool().unwrap_or(false);
     let view = shots.bench.update(|_, _, cx| {
