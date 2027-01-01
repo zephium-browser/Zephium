@@ -12,7 +12,6 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use zephium_canvas::model::Rect;
 use zephium_core::notes::{NoteCall, NoteQuery, NoteResponse, NoteSummary};
-use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::product::Book;
 use zephium_ui::movement::Opening;
 use zephium_ui::tokens::size;
@@ -30,8 +29,6 @@ pub(super) struct Blank {
     listing: Option<gpui::Task<()>>,
     /// Its name, while it is written here.
     name: Option<(Entity<InputState>, Subscription)>,
-    /// Whether anything of another browser was brought over, once known.
-    brought: Option<bool>,
     /// Where the paper that is written on lies.
     sheet: Bounds<Pixels>,
     /// It is on its way from there to its place on the canvas.
@@ -53,7 +50,6 @@ enum Way {
     Note,
     Paste,
     File,
-    Bring,
 }
 
 /// How far the way of a paper is when the others are out of sight.
@@ -76,16 +72,6 @@ impl Shell {
         self.blank.notes = Some((here, Vec::new()));
         self.blank.rise = None;
         self.board.borrow_mut().waits = false;
-        // Until then a paper is not offered that may have to go again.
-        self.browse_then(
-            Ask::Bookmarks(BookmarkAsk::Folder(None)),
-            |this, done, cx| {
-                let view = this.everyday.view.as_ref().filter(|_| done.is_ok());
-                this.blank.brought = view.map(|v| !v.bookmarks.value.rows.is_empty());
-                cx.notify();
-            },
-            cx,
-        );
         let query = NoteQuery {
             search: String::new(),
             trashed: false,
@@ -161,7 +147,6 @@ impl Shell {
         self.field.tile = None;
         match way {
             Way::Note => self.begin_note(cx),
-            Way::Bring => self.show_bringing(cx),
             Way::Paste => self.paste_in(window, cx),
             Way::File => self.choose_file(window, cx),
         }
@@ -170,14 +155,8 @@ impl Shell {
     /// The papers that wait to be used, after what is at hand. Once they are
     /// all taken, the same stands in a line under the name.
     fn blanks(&self, taken: usize) -> Vec<Way> {
-        let bring = self.blank.brought == Some(false) && !self.store.link.private;
-        let ways = Way::ALL.into_iter().chain(bring.then_some(Way::Bring));
-        ways.take(gather::MOST.saturating_sub(taken)).collect()
-    }
-
-    #[cfg(test)]
-    pub(in crate::shell) fn brings(&self) -> bool {
-        self.blank.brought.is_some()
+        let free = gather::MOST.saturating_sub(taken);
+        Way::ALL.into_iter().take(free).collect()
     }
 
     fn ways_here(&self, taken: usize) -> Vec<Way> {
@@ -243,7 +222,7 @@ impl Shell {
         self.notice("There is nothing copied that can be put here", cx);
     }
 
-    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
