@@ -1,6 +1,6 @@
-//! Where the one that does the work meets them while the chat is closed: it
-//! stands in the lower right corner, over the canvas and over a page alike.
-//! What it hears, asks, does or has done is said there.
+//! Where the one that does the work meets them while the chat is closed. On
+//! the canvas it grows out of the tools at the foot, over a page it stands in
+//! the lower right corner. What it hears, asks, does or has done is said there.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -73,6 +73,8 @@ pub struct CapsuleState {
     /// How far what it holds has come in, and how large it is by then.
     words: Option<Opening>,
     size: Option<(Spring, Spring)>,
+    /// It has grown out of the canvas's tools.
+    grown: bool,
     /// How large what it holds was laid out.
     laid: Rc<Cell<(f32, f32)>>,
     /// The one that listens, as large as it stands there.
@@ -233,11 +235,13 @@ impl Shell {
         (Over::Line(line.word()), Some(row))
     }
 
-    /// Draws it into a place `well` large, and says what it covers.
+    /// Draws it into a place `well` large, and says what it covers. Where the
+    /// canvas's tools are, it takes them into its own piece.
     pub(super) fn render_capsule(
         &mut self,
         well: gpui::Size<Pixels>,
         seen: (Pixels, Pixels),
+        tools: &mut Option<(AnyElement, Bounds<Pixels>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(AnyElement, Bounds<Pixels>)> {
@@ -257,6 +261,11 @@ impl Shell {
         let reduce = self.reduce();
         let now = cx.background_executor().now();
         let state = &mut self.capsule;
+        // It does not go from one place to the other, but is there anew.
+        if state.grown != tools.is_some() {
+            state.grown = tools.is_some();
+            (state.size, state.over) = (None, Over::Nothing);
+        }
         if state.over != over {
             state.over = over;
             // What it held is gone at once; only what comes takes its time.
@@ -264,14 +273,28 @@ impl Shell {
             words.turn(true, reduce);
             state.words = Some(words);
         }
-        let Some(held) = held.filter(|_| over != Over::Nothing) else {
+        let bar = tools.as_ref().map(|(_, at)| *at);
+        let held = held.filter(|_| over != Over::Nothing);
+        let goes = held.is_none();
+        if goes {
             state.laid.set((0., 0.));
-            (state.open, state.size) = (false, None);
-            return None;
-        };
+            state.open = false;
+            let out = |size: &(Spring, Spring)| bar.is_some() && size.1.value() > 0.5;
+            // The tools stay, so what grew out of them goes back into them.
+            if !state.size.as_ref().is_some_and(out) {
+                state.size = None;
+                return None;
+            }
+        }
         let pad = f32::from(Capsule::pad()) * 2.;
         let (over_w, over_h) = state.laid.get();
-        let to = (over_w + pad, over_h + pad);
+        let mut to = (over_w + pad, over_h + pad);
+        if let Some(bar) = bar {
+            to.0 = to.0.max(bar.size.width.into());
+            if over_w <= 0. {
+                to.1 = 0.;
+            }
+        }
         // It is first seen at its size, and only then goes from one to the
         // next.
         let known = over_w > 0.;
@@ -281,7 +304,7 @@ impl Shell {
         });
         let mut moving = false;
         for (spring, to) in [(&mut springs.0, to.0), (&mut springs.1, to.1)] {
-            if spring.target() <= pad {
+            if bar.is_none() && spring.target() <= pad {
                 *spring = Spring::at(to, motion::open());
             } else if spring.target() != to {
                 spring.aim(to, motion::open(), reduce);
@@ -295,31 +318,39 @@ impl Shell {
         if moving {
             window.request_animation_frame();
         }
-        let now = area(px(springs.0.value()), px(springs.1.value()));
+        let now = area(px(springs.0.value().max(0.)), px(springs.1.value().max(0.)));
         let laid = state.laid.clone();
+        let fills = bar.map(|at| at.size.width - Capsule::pad() * 2.);
         let held = div()
             .relative()
             .flex_none()
             .max_w(most)
-            .child(held)
+            .when_some(fills, |el, wide| el.min_w(wide))
+            .children(held)
             .child(noted(move |size| {
                 let size = (f32::from(size.width), f32::from(size.height));
                 laid.replace(size) != size
             }))
             .into_any_element();
-        // The tools of the canvas stay free where there is no room beside
-        // them.
-        let tools = self.has_tools(cx).then(|| self.island.at.get()).flatten();
-        let wide = self.capsule.size.as_ref();
-        let wide = wide.map_or(now.width, |(wide, _)| px(wide.target()));
-        let left = seen.1 - space::s16() - wide;
-        let lift = match tools {
-            Some(at) if at.right() + space::s12() > left => at.size.height + space::s8(),
-            _ => px(0.),
-        };
+        if let Some((tools, bar)) = tools.take() {
+            let whole = area(now.width, now.height + bar.size.height);
+            let left = (bar.center().x - now.width / 2.)
+                .min(seen.1 - space::s16() - now.width)
+                .max(seen.0 + space::s16());
+            let at = Bounds::new(point(left, bar.top() - now.height), whole);
+            let words = if known { words } else { 0. };
+            let el = div()
+                .absolute()
+                .left(at.left())
+                .top(at.top())
+                .opacity(self.beside_card(cx))
+                .child(Capsule::new(whole, held, words).tools(tools))
+                .into_any_element();
+            return Some((el, at));
+        }
         let at = point(
             seen.1 - space::s16() - now.width,
-            well.height - space::s16() - lift - now.height,
+            well.height - space::s16() - now.height,
         );
         let el = div()
             .absolute()
@@ -380,6 +411,7 @@ impl Shell {
                     .text_color(look.ink.primary)
                     .child(says),
             )
+            .child(div().flex_1())
             .children(acts)
             .when(more, |el| {
                 el.child(

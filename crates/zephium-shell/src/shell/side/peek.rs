@@ -182,24 +182,6 @@ impl Shell {
 const PICTURE: f32 = 0.58;
 
 impl Peek {
-    /// The height of [`Self::tile`] this wide, on a canvas at its own size.
-    pub(in crate::shell) fn height(width: Pixels) -> Pixels {
-        ((width - frame() * 2.) * PICTURE).round() + size::control_m() + frame() * 2.
-    }
-
-    /// The workspace as a piece `width` wide: everything in it where it lies,
-    /// its name and the optional description.
-    pub(in crate::shell) fn tile(
-        &self,
-        width: Pixels,
-        about: Option<SharedString>,
-        hold: Hold,
-        near: Near,
-        look: &Look,
-    ) -> Div {
-        self.picture_tile(width, about, hold, near, look, true)
-    }
-
     fn picture_tile(
         &self,
         width: Pixels,

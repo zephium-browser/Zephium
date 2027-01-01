@@ -52,7 +52,7 @@ impl Shell {
                 .done
                 .iter()
                 .take(1)
-                .chain(&past.about)
+                .chain(past.about.iter().take(3).map(|took| &took.name))
                 .map(|s| &**s)
                 .collect();
             row.about = (!told.is_empty()).then(|| told.join(", ").into());

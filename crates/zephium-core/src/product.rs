@@ -84,6 +84,27 @@ pub struct Camera {
     pub x: i32,
     pub y: i32,
     pub zoom_milli: u16,
+    /// What was seen there. Rows stand elsewhere until all of them has been
+    /// read again, and the view is found by this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Landmark>,
+}
+
+/// A card, and where it stood when the view was kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landmark {
+    pub card: CardId,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Camera {
+    pub fn is_valid(&self) -> bool {
+        let is_there = crate::work::environment::valid_work_coordinates;
+        self.zoom_milli > 0
+            && is_there(self.x, self.y)
+            && self.at.is_none_or(|at| is_there(at.x, at.y))
+    }
 }
 
 impl Default for Camera {
@@ -92,6 +113,7 @@ impl Default for Camera {
             x: 0,
             y: 0,
             zoom_milli: 1000,
+            at: None,
         }
     }
 }
@@ -835,9 +857,32 @@ pub struct PastDay {
     pub day: Date,
     /// What took most of it: the workspaces one was in longest, then what
     /// most was opened for.
-    pub about: Vec<String>,
+    pub about: Vec<Took>,
     /// The tasks that got finished.
     pub done: Vec<String>,
+}
+
+/// Something that took a good part of a day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Took {
+    pub name: String,
+    pub of: TookPlace,
+    /// The page of it that was read last, where one was opened.
+    pub page: Option<String>,
+    /// What came of it last: the answer of a run, or else what that page is
+    /// called.
+    pub said: Option<String>,
+    /// The search or the run it began with.
+    pub began: Option<CardId>,
+    pub things: u32,
+}
+
+/// Where one goes on with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TookPlace {
+    Workspace(WorkspaceId),
+    /// A row on the canvas of that day.
+    Row(GroupId),
 }
 
 #[derive(Clone, Debug, PartialEq)]

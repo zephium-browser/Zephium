@@ -348,7 +348,7 @@ impl Page {
         (self.scope, self.app.as_ref().map(|lease| lease.1))
     }
 
-    #[cfg(all(windows, debug_assertions))]
+    #[cfg(debug_assertions)]
     pub fn presentation_status(&self) -> String {
         format!(
             "shown={} frames={} presented={:?} pending={:?}",

@@ -11,7 +11,8 @@ pub enum CanvasEdit {
     Intent(Intent),
     App(AppAction),
     SidebarScroll(u32),
-    DropText(String, Bounds),
+    /// Words or an address, and the page here they were taken out of.
+    DropText(String, Bounds, Option<CardId>),
     ReorderRows(Vec<CardId>, Option<CardId>),
     RenameRow(CardId, String),
     ReorderRow {
@@ -101,6 +102,7 @@ pub enum CanvasEdit {
         name: String,
         bytes: Vec<u8>,
         center: (i32, i32),
+        from: Option<CardId>,
     },
 }
 
@@ -1037,8 +1039,9 @@ impl Edit<'_> {
                 self.note(w, None, text, None, Origin::Card(answer))?;
                 self.remember(w, Step::Opened)
             }
-            CanvasEdit::DropText(text, bounds) => {
+            CanvasEdit::DropText(text, bounds, from) => {
                 require(bounds.valid() && !text.trim().is_empty())?;
+                let origin = self.taken_from(w, from)?.unwrap_or(Origin::Field);
                 if valid_url(text.trim()) {
                     self.open(
                         Open::Batch(vec![(
@@ -1048,10 +1051,18 @@ impl Edit<'_> {
                             },
                             Some(bounds),
                         )]),
-                        Origin::Field,
-                    )
+                        origin,
+                    )?;
+                    // Who takes a link out of a page means to go there.
+                    db.execute(
+                        "UPDATE pages SET anonymous=0 WHERE id IN
+                         (SELECT kind ->> '$.Page' FROM cards JOIN placements ON card=id
+                          WHERE workspace=?1 AND placements.changed=?2)",
+                        params![w.to_string(), self.next],
+                    )?;
+                    Ok(())
                 } else {
-                    self.note(w, None, text, Some(bounds), Origin::Field)
+                    self.note(w, None, text, Some(bounds), origin)
                 }
             }
             CanvasEdit::Document(document, (x, y), replace) => {
@@ -1104,7 +1115,9 @@ impl Edit<'_> {
                 name,
                 bytes,
                 center: (x, y),
+                from,
             } => {
+                let origin = self.taken_from(w, from)?.unwrap_or(Origin::External);
                 self.apply(Intent::ImportMedia { name, bytes })?;
                 let Some(Change::Resource(id)) = self.changes.first().copied() else {
                     return Err(DbError::InvalidQuery);
@@ -1136,11 +1149,19 @@ impl Edit<'_> {
                         },
                         Some(bounds),
                     )]),
-                    Origin::External,
+                    origin,
                 )
             }
             _ => Err(DbError::InvalidQuery),
         }
+    }
+
+    /// The page something was taken out of, where it still stands here.
+    fn taken_from(&self, w: WorkspaceId, from: Option<CardId>) -> Result<Option<Origin>> {
+        let Some(from) = from else { return Ok(None) };
+        let card = canvas::card(self.db, w, from)?;
+        let is_page = card.is_some_and(|card| matches!(card.kind, CardKind::Page(_)));
+        Ok(is_page.then_some(Origin::Card(from)))
     }
 
     fn note(
@@ -1157,6 +1178,8 @@ impl Edit<'_> {
             .find(|line| !line.trim().is_empty())
             .unwrap_or("Note")
             .trim_start_matches('#')
+            .replace("**", "")
+            .replace(['`'], "")
             .trim()
             .chars()
             .take(100)

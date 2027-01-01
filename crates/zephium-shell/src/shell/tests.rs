@@ -428,7 +428,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
     run(|b| {
         draw(b)?;
         let (scope, revision) = b.update(|s, _, cx| {
-            assert!(s.shows_day() && s.only_day(cx));
+            assert!(s.only_day(cx));
             s.store.scope()
         })?;
         // The host makes its card, as it does for every search.
@@ -466,7 +466,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
             s.enqueue(m::Ask::Remove(vec![id]));
         })?;
         b.settle(|_| true, |s| s.cards().is_empty())?;
-        b.update(|s, _, cx| assert!(s.shows_day() && s.only_day(cx)))
+        b.update(|s, _, cx| assert!(s.only_day(cx)))
     })
 }
 
@@ -1805,6 +1805,7 @@ fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
                     width: 480,
                     height: 394,
                 },
+                None,
             ));
         }
     })?;

@@ -17,6 +17,8 @@ use crate::model::{CardId, WorkspaceId};
 pub(super) enum Subject {
     /// The canvas, or what is chosen on it.
     Canvas,
+    /// The page this one is to stand beside.
+    Beside(CardId),
     /// A row of the sidebar.
     Row(RowKey),
     App(crate::model::ResourceId),
@@ -123,7 +125,7 @@ impl Shell {
         // These lie in the middle or at the right, wherever the card is.
         let apart = matches!(
             subject,
-            Subject::Canvas | Subject::Extension(_) | Subject::Step(_)
+            Subject::Canvas | Subject::Beside(_) | Subject::Extension(_) | Subject::Step(_)
         );
         let of_task = matches!(subject, Subject::Task(_));
         Ground {
@@ -169,6 +171,7 @@ impl Shell {
         let menu = self.menu.as_ref()?;
         let menu: Menu = match subject {
             Subject::Canvas => self.canvas_menu(&menu.selected, cx),
+            Subject::Beside(id) => self.beside_menu(id, cx),
             Subject::Row(key) => self.row_menu(key, cx),
             Subject::App(id) => self.app_menu(id, cx),
             Subject::Extension(id) => self.extension_menu(id, cx),

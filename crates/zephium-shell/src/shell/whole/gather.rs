@@ -8,10 +8,11 @@ use std::sync::Arc;
 use gpui::{Context, RenderImage, SharedString};
 use zephium_canvas::model::rows::Row;
 use zephium_canvas::model::{Id, Rect};
+use zephium_core::product::{PastDay, Took, TookPlace};
 use zephium_host::contract::Content;
 
 use crate::media;
-use crate::model::{Card, CardId, CardKind};
+use crate::model::{Card, CardId, CardKind, GroupId, WorkspaceId};
 use crate::shell::search::{self, unpacked};
 use crate::shell::{canvas_id, work, Shell};
 
@@ -44,7 +45,18 @@ pub(super) struct Subject {
     pub names: Vec<(Option<Arc<RenderImage>>, SharedString)>,
     /// What came of it in a sentence.
     pub line: Option<SharedString>,
+    /// There are pages in it.
+    pub pages: bool,
+    /// It stands on another canvas than this one.
+    pub goes: Option<Goes>,
     asks: Vec<Asks>,
+}
+
+/// Where something of another day stands.
+#[derive(Clone, Copy)]
+pub(super) enum Goes {
+    Workspace(WorkspaceId),
+    Row(WorkspaceId, GroupId),
 }
 
 #[derive(Clone)]
@@ -56,6 +68,7 @@ enum Asks {
     /// The first pictures a search showed.
     Found(CardId),
     Note(CardId),
+    Answer(CardId),
 }
 
 /// What had to be read for it.
@@ -154,6 +167,10 @@ impl Shell {
             _ => None,
         });
         asks.extend(notes.clone().next_back().map(|card| Asks::Note(card.id)));
+        let is_run =
+            |kind: &CardKind| matches!(kind, CardKind::AgentSession(_) | CardKind::Answer(_));
+        let answers = cards.iter().rfind(|card| is_run(&card.kind));
+        asks.extend(answers.map(|card| Asks::Answer(card.id)));
 
         // Whose it is.
         let own = pages.clone().filter_map(|card| self.store.address(card.id));
@@ -191,6 +208,7 @@ impl Shell {
         let sites = addresses.filter_map(media::site_name);
         let sites = sites.filter(|name| !name.is_empty() && told.insert(name.clone()));
         let sites: Vec<_> = sites.take(SITES).collect();
+        let has_pages = pages.clone().next().is_some();
         let parts = [
             match sites.is_empty() {
                 true => count(pages.count(), "One page", "pages"),
@@ -211,7 +229,7 @@ impl Shell {
             }
         };
         let line = run.and_then(|job| match job.at {
-            work::At::Asks => Some("Asks you".into()),
+            work::At::Asks if job.line.is_empty() => Some("Asks you".into()),
             work::At::Working => Some("At work".into()),
             work::At::Failed => Some(work::FAILED.into()),
             _ => Some(job.line).filter(|line| !line.is_empty()),
@@ -227,7 +245,47 @@ impl Shell {
             things: cards.len(),
             names: names.collect(),
             line,
+            pages: has_pages,
+            goes: None,
             asks,
+        })
+    }
+
+    /// The same for something that took a good part of another day, from what
+    /// the day itself says of it.
+    pub(super) fn took(&self, day: &PastDay, took: &Took) -> Option<Subject> {
+        let (id, goes, of) = match took.of {
+            TookPlace::Workspace(id) => {
+                let mut rows = self.store.state.places.active.iter();
+                let row = rows.find(|row| row.id == id)?;
+                (id.bytes(), Goes::Workspace(id), Some(row))
+            }
+            TookPlace::Row(row) => (row.bytes(), Goes::Row(day.workspace, row), None),
+        };
+        let page = took.page.clone();
+        let page = page.or_else(|| of.and_then(|row| row.page.clone()));
+        let mark = page.as_deref().and_then(media::site);
+        let mark = mark.and_then(|site| self.board.borrow().site_icon(&site));
+        let mut asks: Vec<_> = page.iter().cloned().map(Asks::Page).collect();
+        asks.extend(took.began.map(Asks::Found));
+        let name = SharedString::from(took.name.clone());
+        let pages = of.map(|row| row.pages.iter().take(2).map(|p| &**p).collect::<Vec<_>>());
+        let said = pages.map(|pages| pages.join(", "));
+        let said = said.or_else(|| Some(plain_words(took.said.as_deref()?.lines()).to_string()));
+        let said = said.or_else(|| page.as_deref().and_then(media::site_name));
+        let said = SharedString::from(said.unwrap_or_default());
+        Some(Subject {
+            id: Id::from_be_bytes(id),
+            pages: page.is_some(),
+            line: (page.is_none() && !said.is_empty()).then(|| said.clone()),
+            said: said.lines().next().unwrap_or_default().to_owned().into(),
+            marks: mark.clone().into_iter().collect(),
+            things: took.things as usize,
+            names: vec![(mark, name.clone())],
+            name,
+            goes: Some(goes),
+            asks,
+            ..Subject::default()
         })
     }
 
@@ -295,6 +353,17 @@ impl Shell {
                             }
                         })
                     }
+                    Asks::Answer(card) => {
+                        let read = link.content(card);
+                        Box::pin(async move {
+                            match read.await {
+                                Ok(Content::Answer(text)) => {
+                                    vec![Got::Words(plain_words(text.lines()))]
+                                }
+                                _ => Vec::new(),
+                            }
+                        })
+                    }
                 }
             })
             .collect();
@@ -329,10 +398,16 @@ fn capital(words: &str) -> String {
     }
 }
 
-/// What a note says after its name, without the signs it is written with.
+/// What a note says after its name.
 fn first_words(text: &str) -> SharedString {
-    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    let plain = lines.skip(1).filter_map(|line| {
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    plain_words(lines.skip(1))
+}
+
+/// The beginning of a text without the signs it is written with.
+fn plain_words<'a>(lines: impl Iterator<Item = &'a str>) -> SharedString {
+    let lines = lines.map(str::trim).filter(|line| !line.is_empty());
+    let plain = lines.filter_map(|line| {
         if line.starts_with("![") || line.starts_with("---") || line.starts_with("```") {
             return None;
         }

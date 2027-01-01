@@ -1,6 +1,6 @@
 //! What is seen when somebody comes to a canvas: the subject they worked on
 //! last, large enough to go on with, and a piece of what stands over and under
-//! it. Whoever was only gone for a moment finds the view they left.
+//! it. Whoever has been here finds the view they left, always.
 
 use std::time::{Duration, Instant};
 
@@ -13,10 +13,8 @@ use zephium_ui::tokens::space;
 use super::rest::Asked;
 use super::work::At;
 use super::{camera, canvas_id, Place, Shell};
-use crate::model::{self as m, CardKind, ResourceId, WorkspaceId};
+use crate::model::{self as m, CardId, CardKind, GroupId, ResourceId};
 
-/// Whoever is back sooner finds the view just as it was.
-const MOMENT: Duration = Duration::from_secs(30 * 60);
 /// What stands here is read bit by bit. The view follows it until nothing has
 /// come for so long.
 const COMES: Duration = Duration::from_secs(4);
@@ -31,19 +29,23 @@ const PIECE: f32 = 56.;
 /// How somebody came to the canvas that is open.
 #[derive(Default)]
 pub(super) struct Coming {
-    /// When each canvas was left in this window.
-    left: std::collections::HashMap<WorkspaceId, Instant>,
     stays: Option<Stays>,
     /// The view was chosen for what they come back to.
     pub chosen: bool,
     /// Whoever waits for them here, whose question is to be seen.
     leads: Option<Leads>,
+    /// They go to the day before the one that was in front, or to one after.
+    pub turns: Option<bool>,
+    /// This row is what they go there for.
+    row: Option<GroupId>,
 }
 
 /// The view stays at one thing, whatever comes to stand around it.
 struct Stays {
     since: Instant,
     at: Id,
+    /// It is seen just as in this view, which somebody left.
+    kept: Option<m::Camera>,
     /// Where it was put last. Anything else that moves it has the say.
     view: Camera,
 }
@@ -55,6 +57,12 @@ struct Leads {
     seen: bool,
 }
 
+/// A view as it was kept.
+pub(crate) fn camera_of(kept: m::Camera) -> Camera {
+    let center = Point::new(kept.x as f32, kept.y as f32);
+    Camera::new(center, kept.zoom_milli as f32 / 1000.)
+}
+
 impl Coming {
     /// Whether the view goes to this one's question from here.
     pub fn leads_to(&self, run: ResourceId) -> bool {
@@ -64,6 +72,17 @@ impl Coming {
     /// Something else is to be looked at.
     pub fn let_go(&mut self) {
         (self.stays, self.leads, self.chosen) = (None, None, false);
+        self.row = None;
+    }
+
+    /// The canvas that opens next is to be seen at this row of it.
+    pub fn wants(&mut self, row: Option<GroupId>) {
+        self.row = row;
+    }
+
+    /// What the view stays at, wherever it comes to stand.
+    pub fn stays_at(&self) -> Option<Id> {
+        self.stays.as_ref().map(|stays| stays.at)
     }
 
     /// The whole canvas moved under the view.
@@ -78,9 +97,6 @@ impl Coming {
 impl Shell {
     /// The person goes to another canvas.
     pub(super) fn leaves_canvas(&mut self, cx: &mut Context<Self>) {
-        if let Some(here) = self.workspace() {
-            self.coming.left.insert(here, Instant::now());
-        }
         self.coming.let_go();
         self.close_covers(true, cx);
     }
@@ -90,38 +106,66 @@ impl Shell {
         // Where the person has not been yet, a run may lead.
         self.lead_view(cx);
         let kept = self.store.state.canvas.workspace.camera;
-        let is_kept = kept != m::Camera::default();
-        let kept = Camera::new(
-            Point::new(kept.x as f32, kept.y as f32),
-            kept.zoom_milli as f32 / 1000.,
-        );
-        let here = self.workspace();
-        let gone = here.and_then(|id| self.coming.left.get(&id));
-        let is_back = is_kept && gone.is_some_and(|at| at.elapsed() < MOMENT);
+        let kept = Some(kept).filter(|kept| *kept != m::Camera::default());
+        let row = self.coming.row.take();
+        let row = row.and_then(|row| self.rows.laid.row(self.row_it_joins(row)));
+        let row = row.and_then(|row| self.rows.order.iter().find(|r| r.id == row.id));
+        let wanted = row.and_then(|row| Some(row.things.first()?.id));
+        let kept = kept.filter(|_| wanted.is_none());
+        // Only where nobody has been, what waits for them comes before what
+        // was done last.
         let covered =
             self.store.state.canvas.front().is_some() || self.store.restore.flatten().is_some();
-        let day = self.day_view().filter(|_| self.cards().is_empty());
-        let at = is_kept.then(|| self.thing_seen(kept)).flatten();
-        // What waits for them comes before what they did last.
-        let leads = self.asking_here().first().copied().filter(|_| !covered);
+        let leads = self.asking_here().first().copied();
+        let leads = leads.filter(|_| !covered && wanted.is_none() && kept.is_none());
         self.coming.leads = leads.map(|run| Leads { run, seen: false });
-        let at = at.filter(|_| leads.is_none());
-        let at = at.or_else(|| self.stands_for(leads?, cx));
-        let at = at.or_else(|| self.worked_last(cx));
-        let view = at.and_then(|id| self.view_at(id));
-        let to = match is_back || covered && is_kept {
-            true => kept,
-            false => day.or(view).unwrap_or_else(|| self.overview(0.4)),
+        let at = match kept {
+            Some(kept) => kept.at.map(|at| canvas_id(at.card)),
+            None => wanted
+                .or_else(|| self.stands_for(leads?, cx))
+                .or_else(|| self.worked_last(cx)),
         };
-        let stays = !is_back && !covered && day.is_none();
+        let to = match kept {
+            Some(kept) => self.view_kept(kept),
+            None => at.and_then(|id| self.view_at(id)),
+        };
+        let to = to.unwrap_or_else(|| match kept {
+            Some(kept) => camera_of(kept),
+            None => self.overview(0.4),
+        });
+        let stays = kept.is_some() || !covered;
         self.coming.stays = at.filter(|_| stays).map(|at| Stays {
             since: Instant::now(),
             at,
+            kept,
             view: to,
         });
-        self.coming.chosen = is_back || at.is_some();
+        self.coming.chosen = kept.is_some() || at.is_some();
         self.canvas.update(cx, |c, cx| c.set_camera(to, cx));
         self.unsure = true;
+    }
+
+    /// What tells this view when one comes back to it.
+    pub(crate) fn landmark(&self, view: Camera) -> Option<p::Landmark> {
+        let id = self.thing_seen(view)?;
+        let card = CardId::from(id);
+        let is_card = self.card(card).is_some() || self.run_cards().contains_key(&card);
+        let at = self.rows.laid.things.get(&id).filter(|_| is_card)?.origin;
+        Some(p::Landmark {
+            card,
+            x: at.x.round() as i32,
+            y: at.y.round() as i32,
+        })
+    }
+
+    /// The view somebody left, wherever what they saw in it stands by now.
+    fn view_kept(&self, kept: m::Camera) -> Option<Camera> {
+        let at = kept.at?;
+        let there = self.rows.laid.things.get(&canvas_id(at.card))?.origin;
+        let mut view = camera_of(kept);
+        view.center.x += there.x.round() - at.x as f32;
+        view.center.y += there.y.round() - at.y as f32;
+        Some(view)
     }
 
     /// While nobody has moved the view, it stays right for what comes to
@@ -138,13 +182,18 @@ impl Shell {
             self.coming.stays = None;
             return;
         }
-        // It may have gone into something else, as a page into an answer.
         let there = self.rows.laid.things.contains_key(&stays.at);
         let at = there.then_some(stays.at);
-        let Some(at) = at.or_else(|| self.worked_last(cx)) else {
+        // It may have gone into something else, as a page into an answer.
+        let or_last = || self.worked_last(cx).filter(|_| stays.kept.is_none());
+        let Some(at) = at.or_else(or_last) else {
             return;
         };
-        let Some(to) = self.view_at(at) else { return };
+        let to = match stays.kept {
+            Some(kept) => self.view_kept(kept),
+            None => self.view_at(at),
+        };
+        let Some(to) = to else { return };
         if is_same(to, stays.view) {
             return;
         }
@@ -212,12 +261,15 @@ impl Shell {
             true => heading,
             false => self.view_at(at).unwrap_or(heading),
         };
-        self.coming.stays = (!near).then(|| Stays {
-            since: Instant::now(),
-            at,
-            view: heading,
-        });
+        // The view may have come here with the canvas. Then it stays.
+        self.coming.stays.take_if(|stays| stays.at != at);
         if !near {
+            self.coming.stays = Some(Stays {
+                since: Instant::now(),
+                at,
+                kept: None,
+                view: heading,
+            });
             self.go_or_be(view, cx);
         }
     }
@@ -456,20 +508,15 @@ mod tests {
                 draw(b)?;
             }
             b.update(|s, _, cx| {
-                let left = s.canvas.read(cx).heading();
-                let kept = m::Camera {
-                    x: left.center.x as i32,
-                    y: left.center.y as i32,
-                    zoom_milli: (left.zoom() * 1000.) as u16,
-                };
+                // Nobody has been here before.
                 let state = std::sync::Arc::make_mut(&mut s.store.state);
-                std::sync::Arc::make_mut(&mut state.canvas).workspace.camera = kept;
-                // Only gone for a moment.
-                s.leaves_canvas(cx);
-                s.frame_cards(cx);
-                assert!(is_same(s.canvas.read(cx).camera(), left));
-                // The next morning.
-                s.coming.left.clear();
+                let canvas = std::sync::Arc::make_mut(&mut state.canvas);
+                canvas.workspace.camera = m::Camera::default();
+                let mut cards = canvas.cards.to_vec();
+                for card in cards.iter_mut().filter(|c| c.id == middle) {
+                    std::sync::Arc::make_mut(card).changed = i64::MAX;
+                }
+                canvas.cards = cards.into();
                 s.frame_cards(cx);
                 let (camera, area) = (s.canvas.read(cx).camera(), s.area());
                 let rows: Vec<Rect> = s.rows.laid.rows.iter().map(|r| r.rect).collect();
@@ -478,6 +525,65 @@ mod tests {
                 assert!(camera::sees(camera, rows[0], area));
                 assert!(camera::sees(camera, rows[2], area));
             })
+        })
+    }
+
+    #[test]
+    fn a_view_is_found_as_it_was_left_wherever_its_things_stand_now() -> anyhow::Result<()> {
+        run(|b| {
+            for words in ["inception movie", "descale a kettle", "wireless earbuds"] {
+                asks(b, words)?;
+            }
+            // Anywhere, and far away, also where nothing fills the view.
+            for (left, zoom) in [((322., 296.), 1.), ((400., 255.), 0.268)] {
+                b.update(|s, _, cx| {
+                    let left = Camera::new(Point::new(left.0, left.1), zoom);
+                    s.canvas.update(cx, |c, cx| c.set_camera(left, cx));
+                    let kept = m::Camera {
+                        x: left.center.x as i32,
+                        y: left.center.y as i32,
+                        zoom_milli: (left.zoom() * 1000.) as u16,
+                        at: s.landmark(left),
+                    };
+                    let at = kept.at.expect("something is seen");
+                    let keep = |s: &mut Shell, kept| {
+                        let state = std::sync::Arc::make_mut(&mut s.store.state);
+                        std::sync::Arc::make_mut(&mut state.canvas).workspace.camera = kept;
+                    };
+                    keep(s, kept);
+                    s.leaves_canvas(cx);
+                    s.frame_cards(cx);
+                    assert!(is_same(s.canvas.read(cx).camera(), left));
+                    // What stands over it was not as high then.
+                    let at = p::Landmark {
+                        y: at.y - 200,
+                        ..at
+                    };
+                    let kept = m::Camera {
+                        at: Some(at),
+                        ..kept
+                    };
+                    keep(s, kept);
+                    s.frame_cards(cx);
+                    let now = s.canvas.read(cx).camera();
+                    assert_eq!(now.center.y, left.center.y + 200.);
+                    // It is not there yet. Then it is seen where it was.
+                    let at = p::Landmark {
+                        card: CardId::generate(),
+                        ..at
+                    };
+                    keep(
+                        s,
+                        m::Camera {
+                            at: Some(at),
+                            ..kept
+                        },
+                    );
+                    s.frame_cards(cx);
+                    assert!(is_same(s.canvas.read(cx).camera(), left));
+                })?;
+            }
+            Ok(())
         })
     }
 

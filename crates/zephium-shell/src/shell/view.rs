@@ -101,7 +101,6 @@ impl Shell {
             b.doc_width = f32::from(settled_well.size.width).max(320.);
             b.center = well.center();
         }
-        self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
         if self.move_sides(cx.background_executor().now()) {
@@ -133,14 +132,21 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let island = self.render_island(well.size, window, cx);
-        self.island_bounds = island.as_ref().map(|(_, b)| *b + well.origin);
-        let island = island.map(|(el, b)| {
-            overlays.push(b);
-            el
-        });
-        let capsule = self.render_capsule(well.size, self.seen_in_well(), window, cx);
+        let mut tools = self.canvas_tools(well.size, cx);
+        let capsule = self.render_capsule(well.size, self.seen_in_well(), &mut tools, window, cx);
         self.capsule.bounds = capsule.as_ref().map(|(_, b)| *b + well.origin);
+        // What has grown out of the tools is one with them.
+        let has_grown = tools.is_none() && self.island.at.get().is_some();
+        let alone = self.island.at.get().map(|at| at + well.origin);
+        self.island_bounds = if has_grown {
+            self.capsule.bounds
+        } else {
+            alone
+        };
+        let island = tools.map(|(el, b)| {
+            overlays.push(b);
+            self.draw_tools((el, b), cx)
+        });
         let capsule = capsule.map(|(el, b)| {
             overlays.push(b);
             el
@@ -149,7 +155,8 @@ impl Shell {
             overlays.push(b);
             el
         });
-        let notices = self.render_notices(cw, ch, cx).map(|(el, b)| {
+        let foot = self.island_bounds.map(|b| well.bottom() - b.top());
+        let notices = self.render_notices(cw, ch, foot, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -364,7 +371,7 @@ impl Shell {
         let private = self.store.link.private;
         let beside = self.beside_card(cx);
         let offers = ((empty > 0.01 || self.paper_rises())
-            && (!today || private)
+            && (!today || private || self.is_first_day(cx))
             && self.place == Place::Canvas
             && !self.shows_searches(cx))
         .then(|| {
@@ -389,8 +396,13 @@ impl Shell {
         #[cfg(not(test))]
         let drawn_form: Option<AnyElement> = None;
         let offers = offers.filter(|_| drawn_form.is_none());
+        self.follow_pulls(window, cx);
+        let pulls = self.pulls.over;
         let content = place()
             .id("content")
+            .when(pulls, |el| {
+                el.border(tokens::space::s2()).border_color(look.ink.secondary)
+            })
             .when(self.speaks_to_session(), |el| {
                 el.capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
                     this.press_beside(e, w, cx)
@@ -455,8 +467,8 @@ impl Shell {
                             && this.board.borrow().in_use.is_none()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
-                            && if this.is_today() {
-                                this.shows_day() && this.walk_day(&e.keystroke.key, window, cx)
+                            && if this.has_days(cx) {
+                                this.walk_days(&e.keystroke.key, cx)
                             } else {
                                 this.walk_offers(&e.keystroke.key, window, cx)
                             }
@@ -482,13 +494,10 @@ impl Shell {
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
-                        if let Some(day) = self.day_sheet(window, cx) {
-                            layers = layers.child(day.cached(fill()));
-                        }
                         for stander in self.searches.iter().filter(|s| s.layer.read(cx).is_shown()) {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
-                            let reserve=if island.is_some(){zephium_ui::parts::island::Island::foot()+tokens::space::s8()}else{px(0.)};
+                            let reserve=if self.island_bounds.is_some(){zephium_ui::parts::island::Island::foot()+tokens::space::s8()}else{px(0.)};
                             layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(stander.layer.clone().cached(fill())));
                         }
                         if !self.flow_layer.read(cx).is_empty() {
@@ -683,13 +692,20 @@ impl Render for Shell {
             // Their keys are the canvas's own while no page is in front.
             .on_action(cx.listener(|this, _: &GoBack, w, cx| {
                 if this.open_page_id().is_none() {
-                    return cx.propagate();
+                    // From a day the way back is the day before.
+                    if !this.turn_day(true, w, cx) {
+                        cx.propagate();
+                    }
+                    return;
                 }
                 this.command(Command::Back, w, cx);
             }))
             .on_action(cx.listener(|this, _: &GoForward, w, cx| {
                 if this.open_page_id().is_none() {
-                    return cx.propagate();
+                    if !this.turn_day(false, w, cx) {
+                        cx.propagate();
+                    }
+                    return;
                 }
                 this.command(Command::Forward, w, cx);
             }))

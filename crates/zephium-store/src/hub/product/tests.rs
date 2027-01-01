@@ -306,7 +306,20 @@ fn today_carries_live_references_once_and_keeps_searchable_history() {
         (past[0].workspace, past[0].day),
         (s.workspace.unwrap(), day())
     );
-    assert_eq!(past[0].about, ["old search", "live search"]);
+    let took = |of: &Took| {
+        (
+            of.name.clone(),
+            matches!(of.of, TookPlace::Row(_)),
+            of.began,
+        )
+    };
+    assert_eq!(
+        past[0].about.iter().map(took).collect::<Vec<_>>(),
+        [
+            ("old search".into(), true, Some(old)),
+            ("live search".into(), true, Some(live))
+        ]
+    );
     apply(&mut store, new, tomorrow, Intent::Today);
     let next = tomorrow.add_days(1).unwrap();
     apply(&mut store, new, next, Intent::Today);
@@ -1014,6 +1027,7 @@ fn window_reopens_in_manual_order_with_the_committed_note_and_camera() {
         x: -33,
         y: 102,
         zoom_milli: 720,
+        at: None,
     };
     apply(&mut store, scope, day(), Intent::Camera(camera));
     drop(store);
