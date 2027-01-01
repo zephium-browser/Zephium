@@ -1,7 +1,8 @@
 //! Borderless editing that keeps the surrounding line's height and inset.
 use super::Typed as _;
 use gpui::{
-    div, App, Context, Entity, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement,
+    SharedString, Styled, Window,
 };
 pub use gpui_base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 pub use gpui_base::input::{Rope, RopeExt};
@@ -145,18 +146,33 @@ pub fn paragraph(
     )
 }
 
+/// Tab goes on from a field that is no document, as from one with a single
+/// line, and writes nothing in it.
+fn leaves(el: gpui::Div) -> gpui::Div {
+    el.capture_action(|_: &IndentInline, window, cx| {
+        cx.stop_propagation();
+        window.focus_next(cx);
+    })
+    .capture_action(|_: &OutdentInline, window, cx| {
+        cx.stop_propagation();
+        window.focus_prev(cx);
+    })
+}
+
 /// The words of a field that is one line until more is written.
 pub fn field(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
-    Textarea::new(state)
-        .appearance(false)
-        .bordered(false)
-        .px_0()
-        .py_0()
-        // The field it lies in keeps the room around it.
-        .with_size(gpui_component::Size::XSmall)
-        .text_size(text::body().size)
-        .line_height(text::body().line)
-        .aria_label(name)
+    leaves(div().w_full()).child(
+        Textarea::new(state)
+            .appearance(false)
+            .bordered(false)
+            .px_0()
+            .py_0()
+            // The field it lies in keeps the room around it.
+            .with_size(gpui_component::Size::XSmall)
+            .text_size(text::body().size)
+            .line_height(text::body().line)
+            .aria_label(name),
+    )
 }
 
 /// The same with no air of its own: its first letter stands where any other
@@ -168,7 +184,7 @@ pub fn lines(
 ) -> impl IntoElement {
     let size = gpui_component::Size::XSmall;
     let aside = size.input_px();
-    div().mx(-aside).child(
+    leaves(div().mx(-aside)).child(
         Textarea::new(state)
             .appearance(false)
             .bordered(false)
@@ -194,14 +210,16 @@ pub fn rests(words: SharedString, ink: gpui::Hsla) -> impl IntoElement {
 
 /// A single line until the text wraps. The state owns the row limits.
 pub fn composer(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> impl IntoElement {
-    Textarea::new(state)
-        .appearance(false)
-        .bordered(false)
-        .px_0()
-        .py_0()
-        .text_size(text::reading().size)
-        .line_height(text::reading().line)
-        .aria_label(name)
+    leaves(div().w_full()).child(
+        Textarea::new(state)
+            .appearance(false)
+            .bordered(false)
+            .px_0()
+            .py_0()
+            .text_size(text::reading().size)
+            .line_height(text::reading().line)
+            .aria_label(name),
+    )
 }
 
 /// The same in another size.
@@ -210,7 +228,7 @@ pub fn written(
     name: impl Into<SharedString>,
     step: crate::tokens::Step,
 ) -> impl IntoElement {
-    bare().child(
+    leaves(bare()).child(
         Textarea::new(state)
             .appearance(false)
             .bordered(false)

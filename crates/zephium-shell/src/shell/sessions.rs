@@ -35,7 +35,7 @@ pub use layer::SessionIntent;
 pub(super) use layer::SessionLayer;
 #[cfg(test)]
 pub(super) use model::Copy;
-pub(super) use model::{known, maker_of, Work};
+pub(super) use model::{known, maker_of, spoken, Work};
 pub(super) use point::called;
 pub(super) use section::{room, SIDE};
 pub(super) use start::Given;

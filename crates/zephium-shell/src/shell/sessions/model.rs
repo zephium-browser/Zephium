@@ -578,7 +578,7 @@ pub(super) fn model_name(can: &agent::Capabilities, id: &str) -> SharedString {
 
 /// A name for programs as a person would say it: "maker/opus-4-6-20260205"
 /// is Opus 4.6.
-fn spoken(id: &str) -> String {
+pub(in crate::shell) fn spoken(id: &str) -> String {
     let id = id.rsplit('/').next().unwrap_or(id);
     let id = id.split(['[', ':', '@']).next().unwrap_or(id);
     let mut said = String::new();

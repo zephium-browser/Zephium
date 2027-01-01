@@ -39,7 +39,7 @@ mod languages;
 mod launcher;
 mod making;
 mod permissions;
-mod services;
+pub(in crate::shell) mod services;
 mod shortcuts;
 mod sites;
 pub(in crate::shell) mod themes;

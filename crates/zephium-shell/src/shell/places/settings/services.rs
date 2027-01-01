@@ -1,8 +1,9 @@
 //! The services one has a key of one's own for: which there are, whether each
 //! still answers, and the model chosen from it.
 
+use std::borrow::Cow;
 use zephium_core::work::model::WorkModelProvider as Service;
-use zephium_host::settings::services::{key_page, named, Ask, Offer, Reply, SERVICES};
+use zephium_host::settings::services::{key_page, known, named, Ask, Offer, Reply, SERVICES};
 use zephium_ui::maker::MakerMark;
 use zephium_ui::parts::{RunMark, RunState};
 
@@ -33,6 +34,23 @@ pub(super) struct State {
     open: Option<(Service, Entity<InputState>, gpui::Subscription)>,
     /// What the connection that is written out whole said.
     own: Option<Said>,
+}
+
+/// One service with a key, and the models that can answer with it.
+pub(in crate::shell) struct Held<'a> {
+    pub of: Service,
+    pub offers: Cow<'a, [Offer]>,
+    /// Whether the service itself said them. Else they are the ones that are
+    /// known here.
+    pub asked: Asked,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::shell) enum Asked {
+    Not,
+    Now,
+    Done,
+    No(&'static str),
 }
 
 impl State {
@@ -74,8 +92,27 @@ pub(in crate::shell) type Pretended = (Service, Option<Result<Vec<Offer>, &'stat
 const WORDS: &str = "agent model service provider api key own test";
 
 impl Shell {
+    /// Every service with a key of the person's own.
+    pub(in crate::shell) fn own_keys(&self) -> impl Iterator<Item = Held<'_>> {
+        let state = &self.everyday.settings.services;
+        state.held.iter().map(|of| {
+            let known = || Cow::Owned(known(*of));
+            let (offers, asked) = match state.said(*of) {
+                Some(Said::Works(offers)) => (Cow::Borrowed(&offers[..]), Asked::Done),
+                Some(Said::Asked(_)) => (known(), Asked::Now),
+                Some(Said::No(why)) => (known(), Asked::No(why)),
+                None => (known(), Asked::Not),
+            };
+            Held {
+                of: *of,
+                offers,
+                asked,
+            }
+        })
+    }
+
     /// Which services have a key. That reads no key.
-    pub(super) fn read_services(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn read_services(&mut self, cx: &mut Context<Self>) {
         // What the pictures pretend isn't asked for.
         if !self.store.link.persistent() || self.everyday.settings.services.reading.is_some() {
             return;
@@ -98,7 +135,7 @@ impl Shell {
         }));
     }
 
-    fn test_service(&mut self, of: Service, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn test_service(&mut self, of: Service, cx: &mut Context<Self>) {
         let asked = self.store.link.services(Ask::Test(of));
         let task = cx.spawn(async move |this, cx| {
             let reply = tokio::spawn(asked).await;
