@@ -28,6 +28,12 @@ const MARKS: [(&str, &str); 5] = [
     ("uk", "їєґ"),
 ];
 
+/// One of the small words no sentence does without, in any of them.
+pub(crate) fn is_small(word: &str) -> bool {
+    let mut all = SMALL.iter().flat_map(|(_, small)| small.split(' '));
+    all.any(|small| small == word)
+}
+
 /// Not said while it could be either: a few names, or a language that isn't
 /// known here.
 pub(crate) fn is_foreign(text: &str, reads: &str) -> bool {

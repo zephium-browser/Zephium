@@ -16,9 +16,9 @@ use zephium_search::form::{At, Computer, Does, Form, Kind, Large, Seek, Sort, TI
 use zephium_search::{Clip, Page};
 use zephium_ui::parts::block::{Duel, Held, Measure, Measured, Val};
 use zephium_ui::parts::found::{
-    day_line, width, Chip, ClipCard, Course, Crest, Facts, Fold, Foot, Goods, Limb, Line, Loud,
-    Named, Part, Passage, Pick, Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot, Size,
-    Social, Span, Standing, Standings, Still, Tile, VersusRow, Way, Words,
+    day_line, width, Best, Chip, ClipCard, Course, Crest, Facts, Fold, Foot, Goods, Limb, Line,
+    Loud, Named, Part, Passage, Pick, Press, Price, Quote, Rate, Scale, Seen, SetPage, Shelf, Shot,
+    Size, Social, Span, Standing, Standings, Still, Tile, VersusRow, Way, Words,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::text;
@@ -36,7 +36,10 @@ const SHAPES: (f32, f32) = (0.62, 2.2);
 const STAGE: f32 = 168.;
 const OF_SIZE: f32 = 0.86;
 /// So many of the best, of which the first is larger.
-const PICKS: usize = 5;
+/// Under the best of them stand no more than so many others.
+const OTHERS: usize = 3;
+/// Between their cards, and the least that one of those is wide.
+const CARDS: (f32, f32) = (10., 176.);
 /// The least of the places that stand under what was asked.
 const PLACES: usize = 3;
 
@@ -66,7 +69,7 @@ pub(super) enum View {
     /// The same, with its picture large.
     Goods,
     /// One of those a page names as the best.
-    Pick,
+    Best,
     /// One of the places that were asked for, large where there is room.
     Place(bool),
     /// One of the days of a forecast.
@@ -1618,7 +1621,8 @@ impl SearchLayer {
             return self.form_places(form, frame, sheet, room - AIR, cx);
         }
         let may = self.may_answer(form, sheet);
-        let is_there = !sheet.held.is_empty() || !sheet.picks.is_empty();
+        let best = Self::told_as_best(sheet);
+        let is_there = !sheet.held.is_empty() || !sheet.picks.is_empty() && !best.is_empty();
         if frame.slim || !is_there && !may {
             return None;
         }
@@ -1646,22 +1650,35 @@ impl SearchLayer {
                 out.extend(self.form_by(form.credits(sheet), 0, frame.left, 8., cx));
             }
             Seek::Best(_) => {
-                for i in 0..PICKS {
-                    let Some(pick) = self.best(sheet, i, frame.left, false, Scale(1.)) else {
-                        break;
-                    };
-                    let high = pick.height(cx);
-                    if high > left && i > 0 {
-                        break;
-                    }
-                    left -= high;
+                let card = |i: usize, x: f32, wide: f32| {
+                    let best = self.best(sheet, i, wide, false, Scale(1.))?;
                     let spot = self.spot_of(At::Pick(i));
                     let spot = spot.unwrap_or(Spot::Side(usize::MAX, i));
-                    let place = grounded(0., frame.left, high);
-                    let mut row = Block::row(high, vec![(spot, place, View::Pick)]);
-                    row.air = if i == 0 { AIR - 10. } else { 0. };
-                    out.push(row);
+                    let high = best.height(cx);
+                    Some((spot, Rect::new(x, 0., wide, high), View::Best))
+                };
+                let (first, others) = best.split_first()?;
+                let first = card(*first, 0., frame.left)?;
+                left -= first.1.size.y;
+                out.push(Block {
+                    air: AIR,
+                    ..Block::row(first.1.size.y, vec![first])
+                });
+                let (gap, least) = CARDS;
+                let fit = ((frame.left + gap) / (least + gap)) as usize;
+                let others = &others[..others.len().min(fit)];
+                let wide = (frame.left + gap) / others.len().max(1) as f32 - gap;
+                let places = (0..).map(|n| n as f32 * (wide + gap));
+                let row = others.iter().zip(places);
+                let row: Option<Vec<_>> = row.map(|(i, x)| card(*i, x, wide)).collect();
+                let mut row = row.unwrap_or_default();
+                let high = row.iter().map(|one| one.1.size.y).fold(0., f32::max);
+                row.iter_mut().for_each(|one| one.1.size.y = high);
+                if !row.is_empty() && high + gap <= left {
+                    let row = Block::row(high, row);
+                    out.push(Block { air: gap, ..row });
                 }
+                out.extend(self.form_by(form.credits(sheet), 0, frame.left, 8., cx));
             }
             Seek::Words | Seek::Code => return None,
         }
@@ -1742,20 +1759,16 @@ impl SearchLayer {
             role: role.join("  ·  ").into(),
             name: page.title.clone().into(),
             why: why.join(if large { "\n" } else { "  ·  " }).into(),
-            by: SharedString::default(),
-            price: good.to_owned().into(),
-            costs: match by.trim_end_matches(')') {
+            good: good.to_owned().into(),
+            of: match by.trim_end_matches(')') {
                 "" => SharedString::default(),
                 by => format!("{by} ratings").into(),
             },
             picture: self.goods(page.picture.as_ref(), dark),
-            coming: false,
             size: match large {
                 true => Size::Place,
                 false => Size::Other,
             },
-            marks: Vec::new(),
-            seen: true,
             wide,
             shelf: Shelf::default(),
             scale,
@@ -1928,22 +1941,24 @@ impl SearchLayer {
         })
     }
 
+    /// Those that are seen of them, or as many places as they will take.
+    fn told_as_best(sheet: &Sheet) -> Vec<usize> {
+        match sheet.picks.is_empty() {
+            true => (0..OTHERS).collect(),
+            false => sheet.best().take(1 + OTHERS).collect(),
+        }
+    }
+
     /// One of those a page names as the best, or a place for it.
-    fn best(&self, sheet: &Sheet, i: usize, wide: f32, dark: bool, scale: Scale) -> Option<Pick> {
-        const WAITS: usize = 3;
+    fn best(&self, sheet: &Sheet, i: usize, wide: f32, dark: bool, scale: Scale) -> Option<Best> {
         let is_shown = |pick: &Page| {
             let picture = pick.picture.as_ref();
             picture.is_some_and(|picture| self.reads.may_come(&picture.url))
         };
         let coming = sheet.picks.is_empty();
-        // The first has a picture or none. Under it all of them have one, or
-        // a hole would say that something is missing.
-        let seen = match (coming, i) {
-            (true, _) => true,
-            (_, 0) => is_shown(&sheet.picks[0]),
-            _ => sheet.picks[1..].iter().all(is_shown),
-        };
-        let pick = Pick {
+        // The one they would take is seen, where somebody shows it.
+        let first = Self::told_as_best(sheet).first() == Some(&i);
+        let best = Best {
             role: SharedString::default(),
             name: SharedString::default(),
             why: SharedString::default(),
@@ -1952,18 +1967,15 @@ impl SearchLayer {
             costs: SharedString::default(),
             picture: Still::Coming,
             coming,
-            size: match i {
-                0 => Size::First,
-                _ => Size::Other,
-            },
+            first,
             marks: Vec::new(),
-            seen,
+            seen: first && sheet.picks.get(i).is_none_or(is_shown),
             wide,
             shelf: Shelf::default(),
             scale,
         };
         if coming {
-            return (i < WAITS).then_some(pick);
+            return Some(best);
         }
         let of = sheet.picks.get(i)?;
         // Whoever names it, by their signs, as far as all of them have one.
@@ -1982,7 +1994,7 @@ impl SearchLayer {
             Some((_, sum)) => (format!("about {sum}"), price),
             None => (price, String::new()),
         };
-        Some(Pick {
+        Some(Best {
             marks: marks.unwrap_or_default(),
             role: of.by.clone().unwrap_or_default().into(),
             name: of.title.clone().into(),
@@ -1994,7 +2006,7 @@ impl SearchLayer {
                 Still::None if is_shown(of) => Still::Coming,
                 picture => picture,
             },
-            ..pick
+            ..best
         })
     }
 
@@ -2670,13 +2682,13 @@ impl SearchLayer {
                 let name = place.name.clone();
                 (place.into_any_element(), name)
             }
-            View::Pick => {
+            View::Best => {
                 let Spot::Side(_, i) = spot else { return None };
-                let mut pick = self.best(sheet, i, words, dark, scale)?;
-                pick.marks = pick.marks.into_iter().map(tuned).collect();
-                pick.shelf = shelf;
-                let name = pick.name.clone();
-                (pick.into_any_element(), name)
+                let mut best = self.best(sheet, i, room.x, dark, scale)?;
+                best.marks = best.marks.into_iter().map(tuned).collect();
+                best.shelf = shelf;
+                let name = best.name.clone();
+                (best.into_any_element(), name)
             }
             View::Chip => {
                 let Spot::Cast(i) = spot else { return None };

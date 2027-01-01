@@ -709,7 +709,42 @@ impl Sheet {
         if self.held.is_empty() && !rows.is_empty() {
             (self.held, self.held_by) = (rows, by);
         }
+        if matches!(self.seek, Seek::Best(_)) {
+            return self.see_best(&things);
+        }
         self.things = things;
+    }
+
+    /// Those of the best that can say why they are there, the best one first.
+    pub fn best(&self) -> impl Iterator<Item = usize> + '_ {
+        let says = |pick: &Page| {
+            let mut said = [&pick.text, &pick.by].into_iter().flatten();
+            said.any(|words| !words.is_empty())
+        };
+        let all = self.picks.iter().enumerate();
+        all.filter(move |(_, pick)| says(pick)).map(|(i, _)| i)
+    }
+
+    /// Only a picture of that very one is taken, and whose it is stands by.
+    fn see_best(&mut self, things: &[thing::Thing]) {
+        let Some(first) = self.best().next() else {
+            return;
+        };
+        let pick = &mut self.picks[first];
+        if pick.picture.is_some() {
+            return;
+        }
+        let is_it = |thing: &&thing::Thing| crate::picks::same(&thing.name, &pick.title);
+        let Some(thing) = things.iter().find(is_it) else {
+            return;
+        };
+        let url = thing.pictures.first().and_then(|url| url.parse().ok());
+        if let Some(url) = url {
+            pick.picture = Some(crate::sheet::picture(&url));
+            let by = thing.shown_by.first();
+            let by = by.and_then(|by| Some((by.name.clone(), by.url.parse().ok()?)));
+            self.held_by.extend(by);
+        }
     }
 
     /// Takes what one of its pages has of what was asked. The first that does
@@ -1255,7 +1290,12 @@ impl Form {
     /// or shows nothing: by its name, and what it is.
     pub fn wonders(&self, sheet: &Sheet) -> Vec<(String, thing::Kind)> {
         if matches!(sheet.seek, Seek::Best(_)) {
-            return Vec::new();
+            // How the one they would take looks, where no test shows it.
+            let first = sheet.best().next();
+            let first = first.map(|i| &sheet.picks[i]);
+            let unseen = first.filter(|pick| pick.picture.is_none());
+            let unseen = unseen.map(|pick| (pick.title.clone(), thing::Kind::Ware));
+            return unseen.into_iter().collect();
         }
         if let Seek::Two(two) = &sheet.seek {
             let kind = Self::kind_of(two);

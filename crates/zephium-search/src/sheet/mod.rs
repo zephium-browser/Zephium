@@ -597,6 +597,7 @@ impl Sheet {
         if let Some(person) = person {
             sheet.tell_to(person);
         }
+        sheet.asks = words::asks_more(query, &sheet.asks);
         sheet.seek = crate::form::Seek::of(query, &sheet);
         sheet.name_best();
         // A film without its picture stands beside those that have one.

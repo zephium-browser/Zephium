@@ -4,6 +4,7 @@
 //! Each part knows how high it is at its natural size, so a map can be laid
 //! out before anything on it is drawn, and fills whatever place it is given.
 
+mod best;
 mod cable;
 mod code;
 mod course;
@@ -23,6 +24,7 @@ mod versus;
 mod wall;
 mod watch;
 
+pub use best::Best;
 pub use cable::{cables, paint_cable, Cable};
 pub use code::coded;
 pub use course::{Course, Moment};
