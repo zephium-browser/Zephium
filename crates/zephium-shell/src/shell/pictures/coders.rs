@@ -616,6 +616,7 @@ pub(super) fn bell(shots: &mut Shots) -> anyhow::Result<()> {
     shots.take("1")
 }
 
+#[cfg(feature = "life-check")]
 /// What a coding agent put up as parts, behind the piece of work they are of.
 pub(super) fn parts(shots: &mut Shots) -> anyhow::Result<()> {
     use zephium_core::product::{CardKind, TaskState};

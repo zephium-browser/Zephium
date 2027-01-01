@@ -5,8 +5,9 @@
 //! `ZEPHIUM_SCENE` keeps the scenes whose name contains it, `ZEPHIUM_LOOK` is
 //! `dark` or `light`, `ZEPHIUM_SIZE` is like `1440x900`. `ZEPHIUM_LIFE` is
 //! `day`, `week`, `month` or `year`: every scene then starts from a made-up
-//! person's profile of that size instead of an empty one. A web page is a plain
-//! stand-in here, and the system's window material doesn't show: both are
+//! person's profile of that size instead of an empty one. That, and the scenes
+//! of `life.rs` and `week.rs`, need `--features life-check`. A web page is a
+//! plain stand-in here, and the system's window material doesn't show: both are
 //! judged in the running app.
 
 use std::path::PathBuf;
@@ -30,6 +31,7 @@ mod field;
 mod first;
 pub(super) mod form;
 mod library;
+#[cfg(feature = "life-check")]
 mod life;
 pub(super) mod search;
 mod sessions;
@@ -39,22 +41,18 @@ mod talk;
 mod tools;
 pub(in crate::shell) use tools::task;
 mod voice;
+#[cfg(feature = "life-check")]
 mod week;
 mod window;
 
 type Play = fn(&mut Shots) -> anyhow::Result<()>;
 
-/// Each scene starts from an empty profile.
-const SCENES: &[(&str, Play)] = &[
-    ("start", |s| s.take("")),
+/// What one sees after some use.
+#[cfg(feature = "life-check")]
+const LIVED: &[(&str, Play)] = &[
+    ("coders-parts", coders::parts),
     ("life", life::screens),
     ("returning", life::returning),
-    ("companion", companion::scenes),
-    ("companion-field", companion::field),
-    ("companion-voice", companion::voice),
-    ("companion-keys", companion::own_keys),
-    ("coders-parts", coders::parts),
-    ("coders-bell", coders::bell),
     ("returns", life::returns),
     ("new-day", life::new_day),
     ("in-hand", life::in_hand),
@@ -64,11 +62,23 @@ const SCENES: &[(&str, Play)] = &[
     ("aged", life::aged),
     ("week", week::week),
     ("earlier", life::earlier),
-    ("together", search::together),
     ("far", life::far),
     ("home-life", life::home),
     ("empties", life::empties),
     ("home-looks", life::looks),
+];
+#[cfg(not(feature = "life-check"))]
+const LIVED: &[(&str, Play)] = &[];
+
+/// Each scene starts from an empty profile.
+const SCENES: &[(&str, Play)] = &[
+    ("start", |s| s.take("")),
+    ("companion", companion::scenes),
+    ("companion-field", companion::field),
+    ("companion-voice", companion::voice),
+    ("companion-keys", companion::own_keys),
+    ("coders-bell", coders::bell),
+    ("together", search::together),
     ("bar", bar::scenes),
     ("documents", documents::scenes),
     ("links-signs-one", |s| devices::capture(s, 1)),
@@ -287,6 +297,10 @@ fn pictures() -> anyhow::Result<()> {
     let asked = |name: &str| std::env::var(name).unwrap_or_default();
     let dir = PathBuf::from(asked("ZEPHIUM_PICTURES"));
     anyhow::ensure!(dir.is_dir(), "ZEPHIUM_PICTURES names no directory");
+    anyhow::ensure!(
+        cfg!(feature = "life-check") || asked("ZEPHIUM_LIFE").is_empty(),
+        "ZEPHIUM_LIFE needs --features life-check"
+    );
     let (scene, look, size) = (
         asked("ZEPHIUM_SCENE"),
         asked("ZEPHIUM_LOOK"),
@@ -300,7 +314,11 @@ fn pictures() -> anyhow::Result<()> {
         if !word.contains(look.as_str()) {
             continue;
         }
-        for (name, play) in SCENES.iter().filter(|(name, _)| name.contains(&scene)) {
+        for (name, play) in LIVED
+            .iter()
+            .chain(SCENES)
+            .filter(|(name, _)| name.contains(&scene))
+        {
             let stage = Stage {
                 wide,
                 high,
