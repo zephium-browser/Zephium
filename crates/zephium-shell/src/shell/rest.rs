@@ -53,8 +53,15 @@ pub(super) struct Stand {
 
 /// How near something is seen in its height, and how much of that is meant:
 /// all of it, or what is `enough` of it. Where none of that can be had from
-/// `least` on, it is as near as its width allows.
-pub(super) fn near(free: Point, size: Point, enough: [f32; 2], least: f32) -> (f32, f32) {
+/// `least` on, it is as near as its width allows. From `clean` on nothing that
+/// stands beside it is cut through, which is worth some of its height.
+pub(super) fn near(
+    free: Point,
+    size: Point,
+    enough: [f32; 2],
+    least: f32,
+    clean: f32,
+) -> (f32, f32) {
     /// Smaller than this it is read with some effort, and the last of it is
     /// not worth that.
     const EASY: f32 = 0.8;
@@ -65,7 +72,8 @@ pub(super) fn near(free: Point, size: Point, enough: [f32; 2], least: f32) -> (f
         least
     };
     let all = [(size.y, easy), (enough[0], least), (enough[1], least)];
-    let mut all = all.into_iter().filter_map(|(high, least)| {
+    let clear = all.map(|(high, least)| (high, least.max(clean)));
+    let mut all = clear.into_iter().chain(all).filter_map(|(high, least)| {
         let near = free.y / (high + NEAR);
         (high > 0. && near >= least.min(wide)).then_some((near.min(wide), high))
     });
@@ -78,7 +86,8 @@ impl Stand {
     pub fn view(&self, area: camera::Area, over: impl Fn(f32) -> f32) -> Camera {
         let (free, size) = (area.free.size, self.whole.size);
         let wide = (free.x / size.x).clamp(0.5, 1.);
-        let (zoom, high) = near(free, size, self.enough, wide * self.least);
+        let clean = area.view.size.x / (size.x + self.before + self.after);
+        let (zoom, high) = near(free, size, self.enough, wide * self.least, clean);
         let room = free.scaled(1. / zoom);
         let left = room.y - high;
         let over = match left {
@@ -291,6 +300,20 @@ mod tests {
             24.,
         );
         assert!(zoom < 1. && rect.end().y <= free.end().y + 0.01);
+    }
+
+    #[test]
+    fn it_comes_nearer_before_something_beside_it_is_cut() {
+        let free = area().free;
+        let stand = |after| Stand {
+            enough: [500., 0.],
+            before: 0.,
+            after,
+            ..stand(640., 0.5, false)
+        };
+        let all = seen(&stand(f32::MAX), 24.).1;
+        let (rect, near) = seen(&stand(0.), 24.);
+        assert!(near > all && rect.size.x <= free.size.x);
     }
 
     #[test]

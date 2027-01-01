@@ -293,7 +293,7 @@ impl Shell {
             Some(before) => {
                 let near = |of: &Rect| {
                     let size = of.size;
-                    crate::shell::rest::near(area.free.size, size, enough, reads).0
+                    crate::shell::rest::near(area.free.size, size, enough, reads, 0.).0
                 };
                 // As much of it as can be read, and what stands before it.
                 let with = |before: f32| Rect {
