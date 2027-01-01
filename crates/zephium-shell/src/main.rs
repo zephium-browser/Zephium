@@ -339,7 +339,8 @@ fn main() -> Result<()> {
         let appearance = appearance(cx.window_appearance());
         zephium_ui::theme::install(appearance, cx);
         zephium_shell::system::watch(cx);
-        zephium_shell::places::system_is(behind, cx);
+        // What a check sees is the same on every computer.
+        zephium_shell::places::system_is(behind.filter(|_| !checking), cx);
         #[cfg(not(windows))]
         {
             let (decimal, group) = zephium_system::figures();
