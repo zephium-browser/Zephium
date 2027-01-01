@@ -1115,6 +1115,38 @@ fn a_note_is_as_high_as_its_words_take() {
 }
 
 #[test]
+fn an_older_note_goes_by_its_words_and_keeps_its_signs() {
+    let (_dir, mut store, scope) = setup();
+    let (signs, words) = ("The **blue glaze** by *Sunday*", "The blue glaze by Sunday");
+    let text = format!("# {signs}\n\nAsk **Dad**");
+    let base = revision(&store.db, scope.profile).unwrap();
+    let note = CanvasEdit::Note { note: None, text };
+    store.edit(scope, base, day(), 123, note).unwrap();
+    let title = |store: &ProductStore| {
+        let canvas = snapshot(store, scope, day()).canvas.unwrap();
+        canvas.cards[0].title.clone()
+    };
+    assert_eq!(title(&store), words);
+    // As it was written down before.
+    store
+        .db
+        .execute("UPDATE cards SET title=?1", [signs])
+        .unwrap();
+    assert_eq!(title(&store), words);
+    let found = canvas::field(&store.db).unwrap();
+    assert!(found.iter().any(|entry| entry.title == words));
+    assert!(found.iter().all(|entry| !entry.title.contains('*')));
+    let kept: String = store
+        .db
+        .query_row("SELECT title FROM cards", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, signs);
+    // What is no note keeps what its page is called.
+    let page = CardKind::Page(ItemId::generate());
+    assert_eq!(canvas::named(&page, signs.into()), signs);
+}
+
+#[test]
 fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
     let (dir, mut store, scope) = setup();
     let edit = |store: &mut ProductStore, job| {

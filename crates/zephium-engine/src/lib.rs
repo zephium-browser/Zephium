@@ -59,6 +59,17 @@ pub use wry::WebView2CompositionHost;
 pub trait PageVisual: WebView2CompositionHost {
     /// Only input that began after the first successful load (system ticks).
     fn take_pdf_press(&self, loaded_at: Option<u64>) -> bool;
+    /// The last thing pressed in this page, handed out once.
+    fn take_press(&self) -> Option<PagePress>;
+}
+
+/// A finished click or tap, or Return or Space, that came from a device and
+/// was given to this page. System milliseconds. Nothing a page says makes one.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagePress {
+    pub began: u64,
+    pub ended: u64,
 }
 
 mod document;
@@ -4016,17 +4027,17 @@ impl Engine for WebviewEngine {
         &self,
         item: ItemId,
         request: u32,
-        allow: bool,
+        answer: zephium_core::permissions::DownloadAnswer,
     ) -> NativeDispatch {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.run_for_active_item(item, move |host| {
-                host.answer_download_permission(item, request, allow)
+                host.answer_download_permission(item, request, answer)
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let _ = (item, request, allow);
+            let _ = (item, request, answer);
             NativeDispatch::Unsupported
         }
     }

@@ -67,6 +67,7 @@ const SCENES: &[(&str, Play)] = &[
     ("links-signs-two", |s| devices::capture(s, 2)),
     ("links-signs-five", |s| devices::capture(s, 5)),
     ("links-profiles", devices::profiles),
+    ("ask-file", devices::files),
     ("outside", |shots| {
         shots.bench.update(|s, _, cx| {
             s.stop_before(

@@ -1925,20 +1925,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// Takes a picture of a live page once it has settled.
+    /// Takes a picture of a live page once it has settled, and another when
+    /// it stood for a while: many fade in what they show first.
     fn picture_soon(&mut self, id: CardId, after: Duration, cx: &mut Context<Self>) {
+        const STOOD: Duration = Duration::from_secs(2);
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(after).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.canvas.read(cx).manipulating() {
-                    this.picture_soon(id, motion::open(), cx);
-                    return;
+            for mut after in [after, STOOD] {
+                loop {
+                    cx.background_executor().timer(after).await;
+                    let taken = this.update(cx, |this, cx| {
+                        let moves = this.canvas.read(cx).manipulating();
+                        if !moves && this.pages.borrow().presented(id) {
+                            this.pages.borrow().capture(id);
+                        }
+                        !moves
+                    });
+                    match taken {
+                        Ok(true) => break,
+                        Ok(false) => after = motion::open(),
+                        Err(_) => return,
+                    }
                 }
-                this.captures.remove(&id);
-                if this.pages.borrow().presented(id) {
-                    this.pages.borrow_mut().capture(id);
-                }
-            });
+            }
+            let _ = this.update(cx, |this, _| this.captures.remove(&id));
         });
         self.captures.insert(id, task);
     }
@@ -2421,11 +2430,8 @@ fn note_title(text: &str) -> String {
     {
         return "Picture".into();
     }
-    text.trim_start_matches("# ")
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
+    let line = text.lines().find(|l| !l.trim().is_empty());
+    zephium_core::notes::name(line.unwrap_or_default())
         .chars()
         .take(120)
         .collect()

@@ -106,6 +106,30 @@ pub(super) fn capture(shots: &mut Shots, count: usize) -> anyhow::Result<()> {
     shots.take("menu")
 }
 
+/// A file nobody is known to have asked for, for each reason.
+pub(super) fn files(shots: &mut Shots) -> anyhow::Result<()> {
+    field::pages(shots)?;
+    let card = shots.bench.update(|s, _, _| s.cards()[0].id)?;
+    shots.bench.update(|s, w, cx| s.open_card(card, w, cx))?;
+    for (name, why) in [
+        ("itself", ask::Why::ByItself),
+        ("another", ask::Why::Another),
+        ("unsure", ask::Why::Unsure),
+    ] {
+        shots.bench.update(|s, w, cx| {
+            let question = ask::Question::Download {
+                name: "journal.txt".into(),
+                size: Option::None,
+                why,
+            };
+            s.ask(card, 1, "studio.example".into(), question, w, cx)
+        })?;
+        shots.take(name)?;
+        shots.bench.update(|s, _, cx| s.withdraw(card, 1, cx))?;
+    }
+    Ok(())
+}
+
 pub(super) fn profiles(shots: &mut Shots) -> anyhow::Result<()> {
     let app = LinkSource::App {
         bundle: "example.mail".into(),

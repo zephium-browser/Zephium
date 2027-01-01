@@ -4187,6 +4187,40 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_page_is_pictured_again_once_it_stood_for_a_while() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let later = |b: &mut Bench| {
+            for _ in 0..8 {
+                b.cx.advance_clock(Duration::from_secs(1));
+                b.cx.run_until_parked();
+            }
+        };
+        b.update(|s, w, cx| s.open_card(first, w, cx))?;
+        later(b);
+        let of = |b: &mut Bench, id| {
+            b.read(|s| {
+                let taken = s.pages.borrow();
+                let taken = taken.pictured.borrow();
+                taken.iter().filter(|now| **now == id).count()
+            })
+        };
+        let before = of(b, first);
+        let elsewhere = of(b, second);
+        b.update(|s, _, cx| {
+            s.picture_soon(first, Duration::ZERO, cx);
+            // One that is not on screen has nothing to show.
+            s.picture_soon(second, Duration::ZERO, cx);
+        })?;
+        later(b);
+        assert_eq!(of(b, first), before + 2);
+        assert_eq!(of(b, second), elsewhere);
+        assert!(b.read(|s| s.captures.is_empty()));
+        Ok(())
+    })
+}
+
+#[test]
 fn a_page_that_comes_back_shows_what_was_seen_of_it() -> anyhow::Result<()> {
     run(|b| {
         let (first, second) = pages(b)?;

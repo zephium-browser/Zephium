@@ -201,12 +201,21 @@ impl Shell {
             ask::Answer::Deny if matches!(question, ask::Question::Keep { .. }) => To::Never,
             ask::Answer::Always | ask::Answer::Never => {
                 let allow = matches!(answer, ask::Answer::Always);
-                let Some(asked) =
+                let asked =
                     self.pages
                         .borrow_mut()
-                        .remember_permission(&self.store.link, ticket, allow)
-                else {
-                    return Some(false);
+                        .remember_permission(&self.store.link, ticket, allow);
+                let Some(asked) = asked else {
+                    // A private window keeps nothing, but holds to it while
+                    // it is open.
+                    let file = matches!(question, ask::Question::Download { .. });
+                    return Some(
+                        file && !allow
+                            && self
+                                .pages
+                                .borrow_mut()
+                                .answer(&self.store.link, ticket, To::Never),
+                    );
                 };
                 self.track(
                     asked,
@@ -886,6 +895,13 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
             ask::Question::Download {
                 name: r.filename,
                 size: None,
+                why: if r.another {
+                    ask::Why::Another
+                } else if r.unclicked {
+                    ask::Why::ByItself
+                } else {
+                    ask::Why::Unsure
+                },
             },
         ),
         From::Certificate {

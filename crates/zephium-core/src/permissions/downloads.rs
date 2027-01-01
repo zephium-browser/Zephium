@@ -1,7 +1,7 @@
-//! Whether a site may save files to this computer, as Safari asks: the first
-//! download from a site waits for the person, and the answer is kept per
-//! profile and site. A download nobody clicked is confirmed even on a site
-//! that is allowed.
+//! Whether a site may save files to this computer. What the person pressed is
+//! saved at once; a download nobody pressed, or one right after another, waits
+//! for them, even on a site that is allowed. A yes is for one file. A no can
+//! be kept for the site, per profile.
 
 use super::PageOrigin;
 
@@ -40,6 +40,16 @@ pub const fn download_answer_allows(allow: bool, remembered: Option<bool>, expir
     allow && !expired && !matches!(remembered, Some(false))
 }
 
+/// What the person says to a download that was asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadAnswer {
+    /// This one file, and no other.
+    Save,
+    Refuse,
+    /// Not this one, and none from its site until the site is let again.
+    Never,
+}
+
 /// A download the person is asked about, under the address field of the tab
 /// it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,8 +62,11 @@ pub struct DownloadPermissionPrompt {
     pub filename: String,
     /// The site is already allowed; only this download is asked about.
     pub allowed: bool,
-    /// The engine reports that nobody clicked anything that downloads.
+    /// Nobody pressed anything: the page began it by itself. False as well
+    /// where the engine cannot tell.
     pub unclicked: bool,
+    /// The site began another one only a moment before.
+    pub another: bool,
 }
 
 #[cfg(test)]

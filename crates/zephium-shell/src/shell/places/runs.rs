@@ -44,6 +44,7 @@ pub(super) fn leaves(task: &TaskRow) -> bool {
 fn sheet(came: &Came, said: SharedString, look: &Look) -> AnyElement {
     let page = div()
         .size_full()
+        .rounded(radius::card())
         .bg(look.tone.raised)
         .p(space::s12())
         .flex()

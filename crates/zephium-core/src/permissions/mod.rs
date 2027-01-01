@@ -9,7 +9,7 @@ mod page;
 mod site;
 
 pub use downloads::{
-    download_answer_allows, download_gate, DownloadGate, DownloadPermissionPrompt,
+    download_answer_allows, download_gate, DownloadAnswer, DownloadGate, DownloadPermissionPrompt,
     DOWNLOAD_PERMISSION_TIMEOUT, MAX_DOWNLOAD_SITES,
 };
 pub use page::{

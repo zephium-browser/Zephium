@@ -1176,11 +1176,9 @@ impl Edit<'_> {
         let title = body
             .lines()
             .find(|line| !line.trim().is_empty())
-            .unwrap_or("Note")
+            .unwrap_or("Note");
+        let title = zephium_core::notes::name(title)
             .trim_start_matches('#')
-            .replace("**", "")
-            .replace(['`'], "")
-            .trim()
             .chars()
             .take(100)
             .collect::<String>();

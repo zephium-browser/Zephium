@@ -40,8 +40,12 @@ pub enum Question {
     Keep { name: String, change: bool },
     /// The connection is not private.
     Certificate { problem: String, can_continue: bool },
-    /// The page sends a file.
-    Download { name: String, size: Option<u64> },
+    /// The page sends a file nobody is known to have asked for.
+    Download {
+        name: String,
+        size: Option<u64>,
+        why: Why,
+    },
     /// The page asks you to choose files.
     Files { multiple: bool, kinds: Vec<String> },
     /// alert, confirm, or a leave-page check.
@@ -61,6 +65,17 @@ pub enum Question {
     Prompt { text: String, default: String },
     /// The page stopped responding.
     Stuck,
+}
+
+/// Why a file is asked about instead of saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Nobody pressed anything.
+    ByItself,
+    /// It follows another one of the same site at once.
+    Another,
+    /// Someone may have pressed.
+    Unsure,
 }
 
 /// A password typed into a sheet. It never prints.
@@ -554,10 +569,15 @@ impl Shell {
         for (input, label) in a.inputs.iter().zip(labels) {
             sheet = sheet.inside(TextField::new(input, *label, inner));
         }
-        if matches!(a.question, Question::Keep { .. }) {
-            let never = Button::new("ask-never", "Never for this site")
+        let never = match a.question {
+            Question::Keep { .. } => Some(("Never for this site", Answer::Deny)),
+            Question::Download { .. } => Some(("Never from this site", Answer::Never)),
+            _ => None,
+        };
+        if let Some((label, answer)) = never {
+            let never = Button::new("ask-never", label)
                 .kind(ButtonKind::Bare)
-                .on_press(act(Answer::Deny));
+                .on_press(act(answer));
             #[cfg(all(debug_assertions, feature = "check-app"))]
             let never = super::check::locate(never, a.buttons[2].clone());
             sheet = sheet.aside(never);
@@ -750,12 +770,23 @@ pub(super) fn words(a: &Asking) -> (Sign, Tone, SharedString, SharedString) {
             )
             .into(),
         ),
-        Question::Download { name, size } => plain(
+        Question::Download { name, size, why } => plain(
             Sign::Download,
-            format!("{who} wants to save “{name}”"),
-            &match size {
-                Some(s) => format!("{}, to Downloads.", super::human_size(*s)),
-                None => "It goes to Downloads.".into(),
+            match why {
+                Why::ByItself => format!("{who} began a download by itself"),
+                Why::Another => format!("{who} wants to save another file"),
+                Why::Unsure => format!("{who} wants to save “{name}”"),
+            },
+            &match (why, size) {
+                (Why::Unsure, Some(s)) => format!("{}, to Downloads.", super::human_size(*s)),
+                (Why::Unsure, None) => "It goes to Downloads.".into(),
+                (_, Some(s)) => {
+                    format!(
+                        "“{name}”, {}, would go to Downloads.",
+                        super::human_size(*s)
+                    )
+                }
+                (_, None) => format!("“{name}” would go to Downloads."),
             },
         ),
         Question::Files { multiple, kinds } => plain(

@@ -56,6 +56,95 @@ pub struct NoteGlance {
     pub found: Option<String>,
 }
 
+/// What a note is called: the words of a line of it, without the signs that
+/// say how they are written. Signs that stand alone are words.
+pub fn name(line: &str) -> String {
+    let mut line = line.trim();
+    loop {
+        let bare = line.trim_start_matches('#');
+        let next = if bare.len() < line.len() && bare.starts_with(' ') {
+            Some(bare)
+        } else {
+            ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ ", "> "]
+                .iter()
+                .find_map(|sign| line.strip_prefix(sign))
+        };
+        match next.map(str::trim_start).filter(|next| !next.is_empty()) {
+            Some(next) => line = next,
+            None => break,
+        }
+    }
+    let mut out = String::with_capacity(line.len());
+    unsigned(line, &mut out);
+    out.trim().to_owned()
+}
+
+fn unsigned(text: &str, out: &mut String) {
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let solid = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace());
+    let mut at = 0;
+    'next: while let Some(c) = text[at..].chars().next() {
+        let rest = &text[at..];
+        let before = text[..at].chars().next_back();
+        // A picture or a link goes by its words.
+        let link = rest.strip_prefix('!').unwrap_or(rest);
+        if let Some(inner) = link.strip_prefix("[[")
+            && let Some(end) = inner.find("]]")
+        {
+            let shown = inner[..end].rsplit('|').next().unwrap_or_default();
+            unsigned(shown, out);
+            at = text.len() - inner.len() + end + 2;
+            continue;
+        }
+        if let Some(inner) = link.strip_prefix('[')
+            && let Some(end) = inner.find("](")
+        {
+            unsigned(&inner[..end], out);
+            // Cut off, all that is left of it is its address.
+            let to = &inner[end..];
+            let close = to.find(')').map_or(to.len(), |close| close + 1);
+            at = text.len() - inner.len() + end + close;
+            continue;
+        }
+        for (sign, within) in [
+            ("**", true),
+            ("~~", true),
+            ("`", true),
+            ("__", false),
+            ("*", false),
+            ("_", false),
+        ] {
+            let Some(inner) = rest.strip_prefix(sign) else {
+                continue;
+            };
+            // Within a word a single sign is one, as in a_name or 2*3*4.
+            if !solid(inner.chars().next()) || !within && word(before) {
+                continue;
+            }
+            let end = inner.match_indices(sign).map(|(end, _)| end).find(|end| {
+                let after = inner[end + sign.len()..].chars().next();
+                *end > 0 && solid(inner[..*end].chars().next_back()) && (within || !word(after))
+            });
+            if let Some(end) = end {
+                if sign == "`" {
+                    out.push_str(&inner[..end]);
+                } else {
+                    unsigned(&inner[..end], out);
+                }
+                at += end + sign.len() * 2;
+                continue 'next;
+            }
+            // The name was cut before its sign closed.
+            if within && !word(before) && word(inner.chars().next()) {
+                at += sign.len();
+                continue 'next;
+            }
+        }
+        out.push(c);
+        at += c.len_utf8();
+    }
+}
+
 impl NoteGlance {
     /// The face of a note whose first picture lies in its words.
     pub const OWN_PICTURE: &str = "own:picture";
@@ -280,6 +369,58 @@ impl NoteCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_the_words_without_their_signs() {
+        for (line, words) in [
+            (
+                "Ask Dad about the **blue glaze** before Sunday",
+                "Ask Dad about the blue glaze before Sunday",
+            ),
+            ("# *Kiln* and ~~clay~~ `cone 6`", "Kiln and clay cone 6"),
+            ("## **_Both_ at once**", "Both at once"),
+            (
+                "- [ ] __Call__ the [studio](https://a.example/x)",
+                "Call the studio",
+            ),
+            (
+                "See [[Glazes|the glazes]] and [[Clay]]",
+                "See the glazes and Clay",
+            ),
+            ("![A bowl](data:image/png;base64,AA)", "A bowl"),
+            ("![A bowl](data:image/png;base64,AAAA", "A bowl"),
+            (
+                "Cut off in the **middle of it",
+                "Cut off in the middle of it",
+            ),
+            ("Größe **größer** 釉", "Größe größer 釉"),
+        ] {
+            assert_eq!(name(line), words, "{line}");
+        }
+    }
+
+    #[test]
+    fn signs_that_are_words_stay() {
+        for line in [
+            "2*3*4 and 5 * 6 * 7",
+            "a_long_name.txt",
+            "C# and F#",
+            "#pottery",
+            "5 ** 2",
+            "[draft] Kiln (2)",
+            "-5 degrees",
+            "1. Quarter",
+            "*",
+            "#",
+            "**",
+            "",
+        ] {
+            assert_eq!(name(line), line);
+        }
+        // Said once, it says the same a second time.
+        let once = name("# The **blue** *one*");
+        assert_eq!(name(&once), once);
+    }
 
     const ID: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3C";
 

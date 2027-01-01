@@ -33,7 +33,7 @@ mod watches;
 pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
-use ask::{Access, Answer, Question};
+use ask::{Access, Answer, Question, Why};
 use gpui::{
     AsyncWindowContext, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
     WeakEntity,
@@ -715,6 +715,7 @@ impl<H: Capture> Check<'_, H> {
                 Question::Download {
                     name: "Journal.pdf".into(),
                     size: Some(24000),
+                    why: Why::ByItself,
                 },
                 Answer::Cancel,
                 Some(Answer::Save),
