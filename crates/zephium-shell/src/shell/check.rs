@@ -9,6 +9,8 @@ mod everyday_places;
 #[cfg(feature = "measure")]
 mod feel;
 mod front;
+#[cfg(target_os = "macos")]
+mod hand;
 mod home;
 mod live;
 mod look;
@@ -108,6 +110,9 @@ pub trait Capture {
     /// The same at a point of the window, on a page however it lies.
     fn press_at(&self, id: CardId, x: f64, y: f64) -> Result<Option<Press>>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
+    /// The page itself, for a hand over it.
+    #[cfg(target_os = "macos")]
+    fn page(&self, id: CardId) -> Result<&zephium_page_surface::Surface>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
     /// Ends the page as choosing to end an unresponsive one does.
@@ -1416,7 +1421,7 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening" | "start" | "sessions" | "feel"),
+        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
@@ -1431,6 +1436,8 @@ pub async fn run<H: Capture>(
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
             "sessions" => check.sessions().await,
+            #[cfg(target_os = "macos")]
+            "hand" => check.hand().await,
             #[cfg(feature = "measure")]
             "feel" => check.feel().await,
             #[cfg(not(feature = "measure"))]
@@ -1458,6 +1465,11 @@ pub async fn run<H: Capture>(
     }
     if scene!(front, check.front()).is_err() {
         record("front interrupted", false);
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(why) = scene!(hand, check.hand()) {
+        println!("SEEN hand interrupted ({why:#})");
+        record("hand interrupted", false);
     }
     if zephium_host::passwords::FORMS && scene!(password_journey, check.password_journey()).is_err()
     {

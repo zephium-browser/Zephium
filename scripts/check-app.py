@@ -7,11 +7,13 @@ import os
 from pathlib import Path
 import re
 import secrets
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -54,6 +56,16 @@ def paper():
         data += b"%d 0 obj%s endobj\n" % (n, part)
     table = b"".join(b"%010d 00000 n \n" % n for n in at)
     return data + b"xref\n0 6\n0000000000 65535 f \n%strailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (table, len(data))
+
+
+def picture(wide, high):
+    """A PNG with a shade across it."""
+    def part(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + bytes(v for x in range(wide) for v in (40 + x // 4, 90 + y // 3, 160))
+                    for y in range(high))
+    return (b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", wide, high, 8, 2, 0, 0, 0))
+            + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b""))
 
 
 # Only fake values. The browser reports fixed outcomes, never form contents.
@@ -109,12 +121,14 @@ class Site(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def html(self, data):
+    def html(self, data, kind="text/html; charset=utf-8"):
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", kind)
         policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'self'"
         if self.path == "/a7-iii":
             policy += "; connect-src 'self'"
+        if self.path in ("/garden", "/pond"):
+            policy += "; img-src 'self'"
         if self.path == "/services":
             policy += "; media-src data:"
         if self.path == "/workflow" and getattr(self.server, "slow_journal", False):
@@ -314,6 +328,23 @@ class Site(http.server.BaseHTTPRequestHandler):
                                for n in range(16))
                     + b"<script>onclick = e => { const at = e.target.dataset.at;"
                       b" if (at) document.title = `Square ${at}`; }</script>")
+        elif self.path == "/garden.png":
+            return self.html(picture(320, 240), "image/png")
+        elif self.path == "/garden" or self.path == "/pond":
+            # A picture that leads somewhere, a link and some words.
+            name = self.path[1:].title().encode()
+            data = (b"<!doctype html><title>%s</title><style>body{margin:0;height:300vh;"
+                    b"background:#174c42;color:white;font:28px system-ui}a,p{position:absolute;"
+                    b"left:10vw;margin:0;color:white;line-height:8vh}img{width:40vw;height:40vh;"
+                    b"display:block}</style>"
+                    b"<a href='/link' style='top:10vh'><img src='/garden.png' alt='Kiln'></a>"
+                    b"<a href='/window' style='top:60vh' title='Walking map'>The walk along the"
+                    b" coast</a><p style='top:75vh'>Two marked words and more of them</p><script>"
+                    b"let heard={},name=document.title;for(const kind of ['mousedown','mousemove',"
+                    b"'mouseup','click','dragstart','dragend','wheel'])addEventListener(kind,e=>{"
+                    b"heard[kind]=(heard[kind]||0)+1;if(kind=='mousedown')heard.on=e.target.tagName;"
+                    b"if(kind!='mousemove'||heard[kind]==1)"
+                    b"document.title=name+' '+JSON.stringify(heard)},{passive:true})</script>" % name)
         elif self.path == "/dialog":
             data = b"""<!doctype html><title>Dialog</title><dialog>Keep this walk?</dialog>
             <script>document.querySelector('dialog').showModal()</script>"""
@@ -457,6 +488,16 @@ PARTS = {
         "press in the second page", "a press moves the field", "the field comes back",
         "reader closed alone", "pages put away",
     ),
+    "hand": (
+        "both pages live on the canvas", "the wheel over a page moves the canvas",
+        "a press takes the page", "the wheel in a pressed page scrolls it",
+        "the other one still moves the canvas", "a press beside it leaves the page",
+        "the wheel moves the canvas again", "the page stays where it stood",
+        "the picture gives way downwards", "the picture is seen",
+        *(f"{what} {says}" for what in ("a picture", "a link", "another picture", "another link", "marked words")
+          for says in ("lies there", "is what it was", "keeps the way back", "has its line")),
+        "a link leads on where it lies", "the page before it is there again",
+    ),
     "workflow": (
         "workflow page", "download permission", "picker ready", "piece captured", *WORKFLOW,
     ),
@@ -566,6 +607,7 @@ def required_steps(only):
         return done + live
     return (*done, *(() if windows else ("saved passwords", "private sign in")), "Today", *AGENT,
             *(live if asked else ("not set up",)), *PARTS["talk"], *WORKFLOW,
+            *(() if windows else PARTS["hand"]),
             "tasks", "knowledge corrected", "knowledge forgotten", "search map",
             "page place kept", "page stopped", "page reloaded", "page place restored")
 
@@ -895,8 +937,15 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         heard = [started]
         command = [binary, "--temporary", "--check-app"]
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        if sys.platform == "darwin" and only_extensions:
-            # An extension that encrypts makes WebKit ask for a login key.
+        by_hand = os.getenv("ZEPHIUM_CHECK_ONLY") == "hand"
+        if by_hand:
+            # Somebody may be at the computer: it takes neither the front nor
+            # the keyboard, and can't be seen.
+            command.append("--check-unseen")
+        guarded = only_extensions or by_hand
+        if sys.platform == "darwin" and guarded:
+            # An extension that encrypts makes WebKit ask for a login key, and
+            # nothing a hand does in a page has any use for one.
             command = ["/usr/bin/sandbox-exec", "-p", KEYCHAIN_REFUSED, *command]
         with subprocess.Popen(command, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:

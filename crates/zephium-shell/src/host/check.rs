@@ -79,8 +79,8 @@ pub(super) fn allow_answer(
     allowed
 }
 
-#[cfg(windows)]
 impl Surfaces {
+    #[cfg(windows)]
     pub(crate) fn voice_item(&self, id: CardId) -> Option<zephium_core::ids::ItemId> {
         self.main.as_ref()?.borrow().resident(id).map(|p| p.item)
     }
@@ -94,13 +94,16 @@ impl Surfaces {
             .resident(id)
             .map(|p| p.presentation_status())
             .unwrap_or_default();
+        let surface = self.surfaces.get(&id);
+        #[cfg(windows)]
+        let showing = surface.is_some_and(|(_, surface)| surface.showing());
+        #[cfg(not(windows))]
+        let showing = surface.is_some_and(|(_, surface)| surface.ready_for_input());
         format!(
             "{state} covered={} surface={} showing={} fault={:?}",
             main.covered,
             self.surfaces.contains_key(&id),
-            self.surfaces
-                .get(&id)
-                .is_some_and(|(_, surface)| surface.showing()),
+            showing,
             self.faults.get(&id),
         )
     }
@@ -209,6 +212,12 @@ impl crate::check::Capture for Surfaces {
         {
             Ok(Some(Box::new(move || press.send())))
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn page(&self, id: CardId) -> Result<&zephium_page_surface::Surface> {
+        let (_, surface) = self.surfaces.get(&id).context("missing surface")?;
+        Ok(surface)
     }
 
     fn product(&self) -> Result<zephium_host::product::Fixture> {
