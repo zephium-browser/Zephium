@@ -11,7 +11,12 @@ const LINK: (f64, f64) = (0.14, 0.64);
 const WORDS: (f64, f64) = (0.11, 0.79);
 
 impl<H: Capture> Check<'_, H> {
-    async fn hand_does(&mut self, page: CardId, hand: Hand, at: Point<Pixels>) -> Result<()> {
+    pub(super) async fn hand_does(
+        &mut self,
+        page: CardId,
+        hand: Hand,
+        at: Point<Pixels>,
+    ) -> Result<()> {
         let sent = self.host()?.borrow().page(page)?.hand(hand, at)?;
         sent.send();
         self.pause(30).await;
@@ -62,7 +67,7 @@ impl<H: Capture> Check<'_, H> {
     }
 
     /// Where that is once the canvas has stopped.
-    async fn rests_at(&mut self, page: CardId, at: (f64, f64)) -> Result<Point<Pixels>> {
+    pub(super) async fn rests_at(&mut self, page: CardId, at: (f64, f64)) -> Result<Point<Pixels>> {
         let mut was = None;
         for _ in 0..50 {
             self.pause(120).await;

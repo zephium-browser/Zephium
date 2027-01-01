@@ -298,7 +298,7 @@ impl crate::check::Capture for Surfaces {
         let mut captures = vec![];
         let main = self.main.as_ref().context("missing host")?.borrow();
         for (id, p) in main.shown_pages() {
-            if except == Some(id) {
+            if except == Some(id) || !p.has_come() {
                 continue;
             }
             ensure!(!main.covered, "nothing of the window is seen");
@@ -327,18 +327,27 @@ impl crate::check::Capture for Surfaces {
         Ok(captures)
     }
 
+    fn still_comes(&self, except: Option<CardId>) -> Option<String> {
+        let main = self.main.as_ref()?.borrow();
+        let mut pages = main.shown_pages();
+        let (_, p) = pages.find(|(id, p)| except != Some(*id) && !p.has_come())?;
+        Some(p.presentation_status())
+    }
+
     fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)> {
         let Some(main) = self.main.as_ref() else {
             return vec![];
         };
         let main = main.borrow();
-        let pages = main.shown_pages().filter(|(id, _)| except != Some(*id));
+        let pages = main.shown_pages();
+        let pages = pages.filter(|(id, p)| except != Some(*id) && p.has_come());
         pages.map(|(id, p)| (id, p.presented)).collect()
     }
 
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()> {
         let main = self.main.as_ref().context("missing host")?.borrow();
-        ensure!(main.shown_pages().count() == frames.len());
+        let there = main.shown_pages().filter(|(_, p)| p.has_come());
+        ensure!(there.count() == frames.len());
         for frame in &frames {
             ensure!(
                 self.presented(frame.id)
@@ -360,6 +369,15 @@ impl crate::check::Capture for Surfaces {
 }
 
 impl Surfaces {
+    /// How many pages there are besides this one.
+    pub(crate) fn exists_but(&self, id: CardId) -> usize {
+        let main = self.main.as_ref().map(|main| main.borrow());
+        main.map_or(0, |main| {
+            let pages = main.shown_pages();
+            pages.filter(|(page, _)| *page != id).count()
+        })
+    }
+
     pub(crate) fn retains_page(&self, id: CardId) -> bool {
         self.main.as_ref().is_some_and(|m| m.borrow().has_page(id))
     }

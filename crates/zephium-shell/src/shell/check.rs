@@ -100,6 +100,8 @@ pub trait Capture {
     /// Only whether the agent reader and workflow recorder got access.
     fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]>;
     fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)>;
+    /// How it is with a page that has its place in the window and no document.
+    fn still_comes(&self, except: Option<CardId>) -> Option<String>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
@@ -385,8 +387,16 @@ impl<H: Capture> Check<'_, H> {
         // A page on its way to the screen has no picture until it is there.
         let since = std::time::Instant::now();
         let previews = loop {
-            let previews = self.host()?.borrow().previews(except);
-            if previews.is_ok() || since.elapsed() > Duration::from_secs(2) {
+            let host = self.host()?;
+            let (previews, comes) = (
+                host.borrow().previews(except),
+                host.borrow().still_comes(except),
+            );
+            let late = since.elapsed() > Duration::from_secs(2);
+            if late && let Some(how) = &comes {
+                println!("SEEN a page has nothing to show yet ({how})");
+            }
+            if late || previews.is_ok() && comes.is_none() {
                 break previews?;
             }
             self.pause(35).await;

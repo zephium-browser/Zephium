@@ -878,6 +878,10 @@ impl Desktop {
                 clips.windowless(None);
             }
         })?;
+        #[cfg(any(feature = "measure", all(debug_assertions, feature = "check-app")))]
+        if unseen() {
+            zephium_shell::launcher::Panel::lay_unseen(handle.into(), cx);
+        }
         #[cfg(windows)]
         if let Some(ready) = self
             .0

@@ -121,6 +121,15 @@ class Site(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def leaves(self):
+        """Waits until the one who asked goes away."""
+        self.connection.settimeout(60)
+        try:
+            self.connection.recv(1)
+        except OSError:
+            pass
+        self.close_connection = True
+
     def html(self, data, kind="text/html; charset=utf-8"):
         self.send_response(200)
         self.send_header("Content-Type", kind)
@@ -180,19 +189,17 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        if self.path == "/quit/loading/0":
+        if self.path in ("/quit/loading/0", "/never"):
+            if self.path == "/never":
+                # It is asked, and says nothing.
+                return self.leaves()
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", "65536")
             self.end_headers()
             self.wfile.write(b"<title>Still loading</title><p>Walking map</p>" + b" " * 4096)
             self.wfile.flush()
-            self.connection.settimeout(60)
-            try:
-                self.connection.recv(1)
-            except OSError:
-                pass
-            return
+            return self.leaves()
         if re.fullmatch(r"/quit/(one|twelve)/[0-9]{1,2}", self.path):
             return self.html(b"<title>Walking map</title><main>Coastal path</main>")
         title = {"/link": "Coastal journal", "/window": "Walking map"}.get(self.path)
@@ -497,6 +504,10 @@ PARTS = {
         *(f"{what} {says}" for what in ("a picture", "a link", "another picture", "another link", "marked words")
           for says in ("lies there", "is what it was", "keeps the way back", "has its line")),
         "a link leads on where it lies", "the page before it is there again",
+    ),
+    "across": (
+        "second window", "same workspace in both", "a page goes on", "back in its history",
+        "it is seen on the canvas", "a page that did not come", "a page on its way",
     ),
     "workflow": (
         "workflow page", "download permission", "picker ready", "piece captured", *WORKFLOW,
@@ -900,6 +911,8 @@ def environment(out, *, camera=True, quit_kind=None, site_type=Site):
             env.setdefault("ZEPHIUM_CHECK_EXTENSIONS", str(ROOT / "target" / "webext-suite"))
         if env.get("ZEPHIUM_CHECK_ONLY") in ("walk", "everyday"):
             env["ZEPHIUM_CHECK_PART"] = "walk"
+        if env.get("ZEPHIUM_CHECK_ONLY") == "across":
+            env["ZEPHIUM_CHECK_PART"] = "across"
         # A live run searches through the local service; otherwise a recording answers.
         if not ("ZEPHIUM_MODEL_ORIGIN" in env and env.get("ZEPHIUM_SEARCH_ORIGIN") in local):
             env["ZEPHIUM_SEARCH_ORIGIN"] = f"http://127.0.0.1:{site.server_port}"
@@ -937,7 +950,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         heard = [started]
         command = [binary, "--temporary", "--check-app"]
         only_extensions = os.getenv("ZEPHIUM_CHECK_ONLY") == "extensions"
-        by_hand = os.getenv("ZEPHIUM_CHECK_ONLY") == "hand"
+        by_hand = os.getenv("ZEPHIUM_CHECK_ONLY") in ("hand", "across")
         if by_hand:
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
