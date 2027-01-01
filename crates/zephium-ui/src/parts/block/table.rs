@@ -39,6 +39,7 @@ const ROW: f32 = 36.;
 const HEAD: f32 = 30.;
 const GAP: f32 = 20.;
 const SIGN: f32 = 12.;
+const OVER: f32 = 10.;
 /// A name is read with at least this much of it.
 const NAME: f32 = 168.;
 
@@ -147,10 +148,23 @@ impl RenderOnce for Table {
                     .when(is_figure(n + 1), |el| el.justify_end())
                     .children(said)
             });
+            // Under the pointer it is lit a little beyond its words.
+            let group = SharedString::from(format!("row-{}", entry.at));
+            let lit = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(s.at(-OVER))
+                .right(s.at(-OVER))
+                .rounded(s.of(radius::groove()))
+                .group_hover(group.clone(), |el| el.bg(look.fill.quiet));
             let el = row()
                 .h(s.at(ROW))
                 .border_t(line::edge())
                 .border_color(look.guide)
+                .group(group)
+                .relative()
+                .when(entry.opens && self.does.is_some(), |el| el.child(lit))
                 .child(div().w(s.at(widths[0])).flex_none().child(name))
                 .children(cells);
             let cells = entry
@@ -161,7 +175,6 @@ impl RenderOnce for Table {
             let said = std::iter::once(entry.name.clone()).chain(cells);
             let said: Vec<_> = said.map(|said| said.to_string()).collect();
             let does = self.does.clone().filter(|_| entry.opens);
-            let el = el.when(does.is_some(), |el| el.hover(|el| el.bg(look.fill.quiet)));
             pressed(
                 ("row", entry.at),
                 said.join(", "),

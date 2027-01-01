@@ -67,16 +67,17 @@ impl Curve {
         let last = |line: &Course| line.points.last().map_or(0., |(high, _)| Self::top(*high));
         let mut all: Vec<_> = self.lines.iter().map(last).enumerate().collect();
         all.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut from = f32::MIN;
+        let mut from = 0.;
         for (_, top) in &mut all {
             *top = (*top - apart / 2.).max(from);
             from = *top + apart;
         }
-        // Those that would stand under the lowest line go up together.
-        let over = (from - (OVER + HIGH)).max(0.);
+        // Those that would stand under the lowest line make room upwards.
+        let mut until = OVER + HIGH + UNDER;
         let mut out = vec![0.; all.len()];
-        for (n, top) in all {
-            out[n] = (top - over).max(0.);
+        for (n, top) in all.into_iter().rev() {
+            out[n] = top.min(until - apart);
+            until = out[n];
         }
         out
     }
