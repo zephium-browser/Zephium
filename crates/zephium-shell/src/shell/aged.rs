@@ -123,6 +123,7 @@ impl AgedLayer {
             let names = own.chain(found).take(NAMES).map(|name| name.as_ref());
             names.collect::<Vec<_>>().join("\n").into()
         };
+        let mut sign = None;
         let (pictures, words) = match inside {
             Inside::Pictures(all) => (all, came.unwrap_or_else(holds)),
             Inside::Words(words) if words != subject.name => (Vec::new(), words),
@@ -130,7 +131,16 @@ impl AgedLayer {
                 let columns = table.columns.iter().map(|column| column.name.as_str());
                 (Vec::new(), columns.collect::<Vec<_>>().join(", ").into())
             }
+            Inside::Mark(mark) => {
+                sign = mark;
+                (Vec::new(), holds())
+            }
             _ => (Vec::new(), holds()),
+        };
+        // It is not told twice.
+        let marks = match sign {
+            Some(_) => Vec::new(),
+            None => subject.marks.clone(),
         };
         // Its name is above that already.
         let words = Some(words).filter(|words| *words != subject.name);
@@ -144,7 +154,8 @@ impl AgedLayer {
         .pictures(pictures)
         .words(words.unwrap_or_default())
         .said(said, subject.when.clone())
-        .marks(subject.marks.clone())
+        .marks(marks)
+        .sign(sign)
     }
 }
 

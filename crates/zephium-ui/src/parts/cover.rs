@@ -386,6 +386,7 @@ pub struct Resting {
     said: SharedString,
     when: SharedString,
     marks: Vec<Arc<RenderImage>>,
+    sign: Option<Arc<RenderImage>>,
     press: Option<Handler>,
 }
 
@@ -410,6 +411,7 @@ impl Resting {
             said: SharedString::default(),
             when: SharedString::default(),
             marks: Vec::new(),
+            sign: None,
             press: None,
         }
     }
@@ -436,6 +438,12 @@ impl Resting {
         self
     }
 
+    /// The sign of its site stands where nothing else is to be seen of it.
+    pub fn sign(mut self, sign: Option<Arc<RenderImage>>) -> Self {
+        self.sign = sign;
+        self
+    }
+
     pub fn on_press(mut self, press: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.press = Some(std::rc::Rc::new(press));
         self
@@ -452,13 +460,19 @@ impl RenderOnce for Resting {
         let level = look.edge(Relief::Level, Reach::Panel);
         let lit = level.gain(look.edge.hover_gain);
         let high = self.size.height;
-        let has_pictures = !self.pictures.is_empty();
+        let sign = self.sign.filter(|_| self.pictures.is_empty());
+        let has_pictures = !self.pictures.is_empty() || sign.is_some();
         let seen = has_pictures.then(|| {
             let around = scale.of(space::s8());
             let high = high - around * 2.;
             let size = gpui::size(high * SEEN, high);
             let inner = (scale.of(space::s2()), round - around);
-            let all = pictures(self.pictures, size, 0., inner);
+            let all = match sign {
+                Some(sign) => {
+                    super::tile::stand_in(Some(sign), &self.name, (inner.1, px(0.)), &look)
+                }
+                None => pictures(self.pictures, size, 0., inner).into_any_element(),
+            };
             let own = div().flex_none().w(size.width).h(high);
             own.m(around).mr_0().child(all)
         });
