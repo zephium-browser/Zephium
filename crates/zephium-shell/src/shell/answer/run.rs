@@ -248,7 +248,7 @@ impl Shell {
                     ends: false,
                     after: f32::MAX,
                     before: f32::MAX,
-                    enough: [0.; 2],
+                    enough: [0.; 3],
                 };
                 stand.view(area, |left| (left * ABOVE).min(OPEN))
             }

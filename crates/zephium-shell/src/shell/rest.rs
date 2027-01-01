@@ -47,8 +47,9 @@ pub(super) struct Stand {
     /// The same to the left of it.
     pub before: f32,
     /// Where all of its height has no room, so much of it is enough, the most
-    /// of it first. None of it is 0.
-    pub enough: [f32; 2],
+    /// of it first: all but its foot, what it is about with what stands right
+    /// under that, and what it is about alone. None of it is 0.
+    pub enough: [f32; 3],
 }
 
 /// How near something is seen in its height, and how much of that is meant:
@@ -58,7 +59,7 @@ pub(super) struct Stand {
 pub(super) fn near(
     free: Point,
     size: Point,
-    enough: [f32; 2],
+    enough: [f32; 3],
     least: f32,
     clean: f32,
 ) -> (f32, f32) {
@@ -71,7 +72,13 @@ pub(super) fn near(
     } else {
         least
     };
-    let all = [(size.y, easy), (enough[0], least), (enough[1], least)];
+    // A film or a picture is seen whole or only begins.
+    let all = [
+        (size.y, easy),
+        (enough[0], least),
+        (enough[1], least.min(EASY).min(wide)),
+        (enough[2], least),
+    ];
     let clear = all.map(|(high, least)| (high, least.max(clean)));
     let mut all = clear.into_iter().chain(all).filter_map(|(high, least)| {
         let near = free.y / (high + NEAR);
@@ -132,7 +139,7 @@ impl Shell {
                     ends: false,
                     after: f32::MAX,
                     before: f32::MAX,
-                    enough: [0.; 2],
+                    enough: [0.; 3],
                 };
                 Some(stand.view(self.area(), |_| air))
             }
@@ -262,7 +269,7 @@ mod tests {
             ends,
             after: f32::MAX,
             before: f32::MAX,
-            enough: [0.; 2],
+            enough: [0.; 3],
         }
     }
 
@@ -282,10 +289,27 @@ mod tests {
     }
 
     #[test]
+    fn what_stands_right_under_the_main_part_is_whole_where_it_can_be() {
+        let free = area().free;
+        let seen = |next: f32| {
+            let stand = Stand {
+                enough: [1200., next, 420.],
+                ..stand(1300., LEAST, false)
+            };
+            let camera = stand.view(area(), |_| 24.);
+            (camera.project(stand.whole, area().view), camera.zoom())
+        };
+        let (rect, zoom) = seen(660.);
+        assert!(zoom < 1. && rect.origin.y + 660. * zoom <= free.end().y + 0.01);
+        // For one that is far too long nothing is made smaller.
+        assert_eq!(seen(1000.).1, 1.);
+    }
+
+    #[test]
     fn its_foot_waits_where_the_rest_is_whole_for_that() {
         let free = area().free;
         let long = Stand {
-            enough: [540., 300.],
+            enough: [540., 0., 300.],
             ..stand(640., LEAST, false)
         };
         let (rect, zoom) = seen(&long, 24.);
@@ -294,7 +318,7 @@ mod tests {
         // With all of it in sight nothing waits.
         let (rect, zoom) = seen(
             &Stand {
-                enough: [540., 300.],
+                enough: [540., 0., 300.],
                 ..stand(600., LEAST, false)
             },
             24.,
@@ -306,7 +330,7 @@ mod tests {
     fn it_comes_nearer_before_something_beside_it_is_cut() {
         let free = area().free;
         let stand = |after| Stand {
-            enough: [500., 0.],
+            enough: [500., 0., 0.],
             before: 0.,
             after,
             ..stand(640., 0.5, false)

@@ -2,6 +2,7 @@
 //! and once more the other way round.
 
 use super::*;
+use crate::material::{Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::line;
 use gpui::{IntoElement, RenderOnce};
@@ -123,7 +124,8 @@ impl RenderOnce for Table {
         });
         let heads: Vec<_> = heads.collect();
         let row = || div().flex().items_center().gap(s.at(GAP));
-        let rows = self.rows.iter().map(|entry| {
+        let lit = self.rows.iter().position(|entry| entry.lit);
+        let rows = self.rows.iter().enumerate().map(|(n, entry)| {
             let (step, ink) = match entry.lit {
                 true => (text::label(), look.ink.primary),
                 false => (text::body(), look.ink.secondary),
@@ -142,29 +144,42 @@ impl RenderOnce for Table {
                     other => other.clone(),
                 };
                 let said = val(&cell, text::body(), ink, wide * 0.6, &look, s);
-                div()
-                    .w(s.at(wide))
-                    .flex()
-                    .when(is_figure(n + 1), |el| el.justify_end())
-                    .children(said)
+                div().w(s.at(wide)).flex().map(|el| match is_figure(n + 1) {
+                    true => el.justify_end().children(said),
+                    false => el.children(said),
+                })
             });
             // Under the pointer it is lit a little beyond its words.
             let group = SharedString::from(format!("row-{}", entry.at));
-            let lit = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(s.at(-OVER))
-                .right(s.at(-OVER))
-                .rounded(s.of(radius::groove()))
-                .group_hover(group.clone(), |el| el.bg(look.fill.quiet));
+            let ground = || {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(s.at(-OVER))
+                    .right(s.at(-OVER))
+                    .rounded(s.of(radius::groove()))
+            };
+            let warm = ground().group_hover(group.clone(), |el| el.bg(look.fill.quiet));
+            // The one that is told of over it stands on a ground of its own,
+            // and no line goes through that.
+            let chosen = entry.lit.then(|| {
+                let edge = look.edge(Relief::Raised, Reach::Control);
+                let seen = div().size_full().bg(look.fill.card);
+                ground().child(seen.lit(s.of(radius::groove()), edge))
+            });
+            let is_free = entry.lit || n > 0 && lit == Some(n - 1);
             let el = row()
                 .h(s.at(ROW))
                 .border_t(line::edge())
-                .border_color(look.guide)
+                .border_color(match is_free {
+                    true => look.guide.opacity(0.),
+                    false => look.guide,
+                })
                 .group(group)
                 .relative()
-                .when(entry.opens && self.does.is_some(), |el| el.child(lit))
+                .children(chosen)
+                .when(entry.opens && self.does.is_some(), |el| el.child(warm))
                 .child(div().w(s.at(widths[0])).flex_none().child(name))
                 .children(cells);
             let cells = entry

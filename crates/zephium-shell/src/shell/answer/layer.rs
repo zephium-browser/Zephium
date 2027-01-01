@@ -790,11 +790,19 @@ impl AnswerLayer {
 
     /// What of its `high` is enough to see where all of it has no room: what
     /// was found without the line to ask on in, or the first part of that.
-    pub(in crate::shell) fn enough(&self, high: f32) -> [f32; 2] {
+    pub(in crate::shell) fn enough(&self, high: f32) -> [f32; 3] {
         let parts = self.of_blocks.iter().flat_map(|kept| kept.main());
+        let main: f32 = parts.map(|(end, _)| end.y).sum();
+        let all = self.of_blocks.iter().flat_map(|kept| &kept.parts);
+        let below = all.map(|(end, _)| end.y).filter(|end| *end > main + 1.);
+        let next = below.fold(f32::MAX, f32::min);
         match self.has_reply() {
-            true => [0.; 2],
-            false => [high - self.asks_on(), parts.map(|(end, _)| end.y).sum()],
+            true => [0.; 3],
+            false => [
+                high - self.asks_on(),
+                if next < f32::MAX { next } else { 0. },
+                main,
+            ],
         }
     }
 
