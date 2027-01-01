@@ -64,8 +64,11 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                 && cards.iter().all(has)
         }
         Ask::SidebarScroll(_) => true,
-        Ask::DropText(text, bounds) => {
-            !text.trim().is_empty() && text.len() <= 65536 && bounds.valid()
+        Ask::DropText(text, bounds, from) => {
+            !text.trim().is_empty()
+                && text.len() <= 65536
+                && bounds.valid()
+                && from.as_ref().is_none_or(has)
         }
         Ask::Visible(ids) => ids.len() <= 128 && ids.iter().all(has),
         Ask::ReorderRows(ids, after) => {
@@ -245,7 +248,8 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Document(_, _, replace) => {
             replace.is_none_or(|id| frame.canvas.documents.contains_key(&id))
         }
-        Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) | Ask::Media(..) => true,
+        Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) => true,
+        Ask::Media(.., from) => from.as_ref().is_none_or(has),
     };
     window_scope(id, frame.window, in_scope)
 }

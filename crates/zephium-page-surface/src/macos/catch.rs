@@ -12,10 +12,12 @@ use objc2::{
     sel, DefinedClass as _, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSDragOperation, NSDraggingInfo, NSPasteboard, NSView, NSWindow,
-    NSWindowOrderingMode,
+    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSDragOperation,
+    NSDraggingInfo, NSPasteboard, NSView, NSWindow, NSWindowOrderingMode,
 };
-use objc2_foundation::{NSArray, NSObjectProtocol as _, NSPoint, NSRect, NSString};
+use objc2_foundation::{
+    NSArray, NSData, NSDictionary, NSObjectProtocol as _, NSPoint, NSRect, NSString,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, rc::Rc};
 use zephium_core::geometry::Rect;
@@ -23,13 +25,15 @@ use zephium_core::geometry::Rect;
 type Info = ProtocolObject<dyn NSDraggingInfo>;
 
 /// The kinds a picture comes as, the smallest first.
-const PICTURES: [&str; 5] = [
+const PICTURES: [&str; 4] = [
     "public.png",
     "public.jpeg",
     "com.compuserve.gif",
     "org.webmproject.webp",
-    "public.tiff",
 ];
+/// As the system itself draws it. Nobody else keeps one like that.
+const DRAWN: &str = "public.tiff";
+const MAX_SIDE: isize = 8192;
 const URL: &str = "public.url";
 const HTML: &str = "public.html";
 const TEXT: &str = "public.utf8-plain-text";
@@ -206,6 +210,20 @@ fn carries_files(board: &NSPasteboard) -> bool {
             .is_some()
 }
 
+/// What the system draws, as the picture everybody can read.
+fn as_png(data: &NSData) -> Option<Vec<u8>> {
+    let drawn = NSBitmapImageRep::imageRepWithData(data)?;
+    let (wide, high) = (drawn.pixelsWide(), drawn.pixelsHigh());
+    if !(1..=MAX_SIDE).contains(&wide) || !(1..=MAX_SIDE).contains(&high) {
+        return None;
+    }
+    // SAFETY: no property is given, so none has a value of a wrong type.
+    let png = unsafe {
+        drawn.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }?;
+    (png.length() <= MAX_PICTURE).then(|| png.to_vec())
+}
+
 /// Reads the drag's own pasteboard, and never the clipboard.
 fn carried(board: &NSPasteboard) -> Carried {
     let string = |kind: &str, limit: usize| {
@@ -216,11 +234,18 @@ fn carried(board: &NSPasteboard) -> Carried {
             .filter(|string| string.len() <= limit)
     };
     let mut pictured = false;
-    let bytes = PICTURES.iter().find_map(|kind| {
+    let mut bytes = PICTURES.iter().find_map(|kind| {
         let data = board.dataForType(&NSString::from_str(kind))?;
         pictured = true;
         (data.length() <= MAX_PICTURE).then(|| data.to_vec())
     });
+    let drawn = board.dataForType(&NSString::from_str(DRAWN));
+    if let (None, Some(data)) = (&bytes, drawn) {
+        pictured = true;
+        bytes = (data.length() <= MAX_PICTURE)
+            .then(|| as_png(&data))
+            .flatten();
+    }
     Carried {
         url: string(URL, MAX_URL),
         title: string("public.url-name", MAX_URL),
@@ -277,6 +302,7 @@ pub fn catch_drags(
     let kinds: Vec<Retained<NSString>> = [URL, HTML, TEXT, "public.image"]
         .iter()
         .chain(&PICTURES)
+        .chain(&[DRAWN])
         .map(|kind| NSString::from_str(kind))
         .collect();
     view.registerForDraggedTypes(&NSArray::from_retained_slice(&kinds));

@@ -1805,6 +1805,7 @@ fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
                     width: 480,
                     height: 394,
                 },
+                None,
             ));
         }
     })?;

@@ -47,6 +47,7 @@ mod paint;
 mod pictures;
 pub mod places;
 mod private;
+mod pulled;
 mod rest;
 mod rows;
 pub mod search;
@@ -481,6 +482,7 @@ pub struct Shell {
     /// The view is where it was left, and whether anything lies there is not
     /// known yet.
     unsure: bool,
+    pulls: pulled::Pulls,
     coming: coming::Coming,
     /// Where the view went to make room for the agent, and from where.
     gave_way: Option<(Camera, Camera)>,
@@ -767,6 +769,7 @@ impl Shell {
             followed: None,
             unsure: false,
             coming: Default::default(),
+            pulls: Default::default(),
             gave_way: None,
             rests: None,
             looks_again: None,
@@ -2264,7 +2267,7 @@ impl Shell {
                         match file {
                             Ok(path) => this.open_document(path, center),
                             Err((name, bytes)) => {
-                                this.enqueue(m::Ask::Media(name, bytes, center));
+                                this.enqueue(m::Ask::Media(name, bytes, center, None));
                             }
                         }
                     }
@@ -2341,7 +2344,7 @@ impl Shell {
             return;
         }
         let bounds = self.drop_bounds(at, zephium_core::product::valid_url(text.trim()), cx);
-        self.enqueue(m::Ask::DropText(text.to_owned(), bounds));
+        self.enqueue(m::Ask::DropText(text.to_owned(), bounds, None));
         self.field.close(w, cx);
         self.focus_canvas(w, cx);
         cx.notify();

@@ -396,8 +396,13 @@ impl Shell {
         #[cfg(not(test))]
         let drawn_form: Option<AnyElement> = None;
         let offers = offers.filter(|_| drawn_form.is_none());
+        self.follow_pulls(window, cx);
+        let pulls = self.pulls.over;
         let content = place()
             .id("content")
+            .when(pulls, |el| {
+                el.border(tokens::space::s2()).border_color(look.ink.secondary)
+            })
             .when(self.speaks_to_session(), |el| {
                 el.capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
                     this.press_beside(e, w, cx)

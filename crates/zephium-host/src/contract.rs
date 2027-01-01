@@ -291,7 +291,8 @@ pub enum Ask {
     Compare([CardId; 2], bool),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
-    DropText(String, Bounds),
+    /// Words or an address let go there, and the page they were taken out of.
+    DropText(String, Bounds, Option<CardId>),
     Note {
         note: Option<ResourceId>,
         text: ropey::Rope,
@@ -335,7 +336,7 @@ pub enum Ask {
     RemoveSpace(SpaceId),
     RestoreSpace(SpaceId, Revision),
     NewSpace(String),
-    Media(String, Vec<u8>, (i32, i32)),
+    Media(String, Vec<u8>, (i32, i32), Option<CardId>),
     Document(std::path::PathBuf, (i32, i32), Option<CardId>),
     External(crate::launch::Target),
     Peek(WorkspaceId),

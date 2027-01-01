@@ -338,7 +338,7 @@ impl Worker {
                         .await
                         .map_err(|_| Error::Unavailable)?
                         .map_err(|_| Error::Invalid)?;
-                    Ask::Media(name, bytes, (0, 0))
+                    Ask::Media(name, bytes, (0, 0), None)
                 }
             };
             self.switch(state, self.sidebar, Intent::Today, committed)
@@ -692,7 +692,7 @@ impl Worker {
                     }
                     Ask::Planner(_, edit) => CanvasEdit::Planner(edit),
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
-                    Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
+                    Ask::DropText(text, bounds, from) => CanvasEdit::DropText(text, bounds, from),
                     Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
                     Ask::Compare(cards, on) => CanvasEdit::Compare(cards, on),
                     Ask::Note {
@@ -735,10 +735,11 @@ impl Worker {
                                 .ok_or(Error::Invalid)?;
                         CanvasEdit::Document(document, center, replace)
                     }
-                    Ask::Media(name, bytes, center) => CanvasEdit::Media {
+                    Ask::Media(name, bytes, center, from) => CanvasEdit::Media {
                         name,
                         bytes,
                         center,
+                        from,
                     },
                     Ask::Reorder { workspace, to } => CanvasEdit::Reorder { workspace, to },
                     Ask::RemoveWorkspace(w) | Ask::RestoreWorkspace(w) => {
@@ -831,8 +832,8 @@ impl Worker {
         let retryable = cmd.ask.retryable();
         // One-shot payloads can be large. Move them, never duplicate them.
         let ask = match &mut cmd.ask {
-            Ask::Media(name, bytes, center) => {
-                Ask::Media(std::mem::take(name), std::mem::take(bytes), *center)
+            Ask::Media(name, bytes, center, from) => {
+                Ask::Media(std::mem::take(name), std::mem::take(bytes), *center, *from)
             }
             other => other.clone(),
         };
