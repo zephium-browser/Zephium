@@ -1001,7 +1001,7 @@ impl Shell {
     }
 
     /// Whether the agent is first: the switch stands on Agent.
-    fn agent_first(&self) -> bool {
+    pub(super) fn agent_first(&self) -> bool {
         self.field.agent == Some(true)
             || matches!(
                 self.field.rows.first(),
