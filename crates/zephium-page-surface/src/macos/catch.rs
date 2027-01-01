@@ -179,17 +179,21 @@ impl View {
     fn dropped(&self, info: &Info) -> bool {
         let at = self.at(info);
         let listener = &self.ivars().listener;
+        let source = info.draggingSource();
+        let source = source.as_ref().and_then(|s| s.downcast_ref::<NSView>());
         let what = listener
             .takes(at)
-            .then(|| carried(&info.draggingPasteboard()))
+            .then(|| Carried {
+                on_picture: source.and_then(super::pressed::on_picture),
+                ..carried(&info.draggingPasteboard())
+            })
             .and_then(choose);
         let Some(what) = what else {
             self.left();
             return false;
         };
         self.ivars().over.set(false);
-        let source = info.draggingSource();
-        let from = source.and_then(|source| super::page_of(source.downcast_ref::<NSView>()?));
+        let from = source.and_then(super::page_of);
         listener.tell(Drag::Dropped(Dragged { what, from, at }));
         true
     }
@@ -255,6 +259,7 @@ fn carried(board: &NSPasteboard) -> Carried {
         html: string(HTML, MAX_HTML),
         bytes,
         pictured,
+        on_picture: None,
     }
 }
 
