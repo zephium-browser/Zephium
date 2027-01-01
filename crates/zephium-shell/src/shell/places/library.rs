@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{App, Context, RenderImage, SharedString, Window};
-use zephium_host::contract::Ask;
+use zephium_host::contract::{Ask, PAGE_WIDE};
 use zephium_host::downloads::files::Face;
 
 use crate::media::Cache;
@@ -185,7 +185,9 @@ impl Shell {
     ) -> Option<Arc<RenderImage>> {
         let address = url.to_owned();
         let read = move |s: &Self| {
-            let read = s.store.link.page_picture(address);
+            // No larger than it is drawn: a wall shows many at once.
+            let wide = if small { SMALL } else { LARGE };
+            let read = s.store.link.page_picture(address, wide);
             async move {
                 let Some(mut image) = read.await else {
                     return Seen::None;
@@ -194,8 +196,6 @@ impl Shell {
                 let (wide, high) = image.dimensions();
                 let high = high.min(wide * 5 / 8).max(1);
                 image = image::imageops::crop_imm(&image, 0, 0, wide, high).to_image();
-                // No larger than it is drawn: a wall shows many at once.
-                let image = no_wider(image, if small { SMALL } else { LARGE });
                 Seen::Picture(Arc::new(crate::media::render(image)))
             }
         };
@@ -329,11 +329,11 @@ impl Shell {
             return;
         };
         let key = SharedString::from(url.clone());
-        let before = self.store.link.page_picture(url.clone());
+        let before = self.store.link.page_picture(url.clone(), SMALL);
         let kept = self
             .store
             .link
-            .keep_page_picture(url, move || crate::media::pixels(bytes.as_ref(), 960));
+            .keep_page_picture(url, move || crate::media::pixels(bytes.as_ref(), PAGE_WIDE));
         // Not one of a site's own question, nor one that may be. The next is
         // taken when they leave the page, which is after they have answered it.
         let clear = self.pages.borrow().clear_at(id);

@@ -30,6 +30,10 @@ const BETTER: f32 = 14.;
 const FROM: f32 = 14.;
 /// Over and under what one of them answers.
 const AIR: f32 = 11.;
+/// Those who answer one under the other are no wider than is read across, and
+/// so far apart.
+const EACH: f32 = 236.;
+const APART: f32 = 6.;
 
 impl Duel {
     /// As wide as it is where there is room for all of it.
@@ -127,6 +131,10 @@ impl Duel {
     fn row(&self, by: &Measure, cx: &App) -> f32 {
         let step = Self::step(by);
         let value = |cell: &Measured| {
+            let each = cell.each.len() as f32;
+            if each > 0. {
+                return each * high(text::body(), 1) + (each - 1.) * APART;
+            }
             let value = cell.value.known();
             high(
                 step,
@@ -231,7 +239,39 @@ impl Duel {
         pressed(("side", at), called, el, Deed::Take(at), &self.does, look)
     }
 
+    /// Several who answer, with what they say under each other.
+    fn each(&self, all: &[Each], look: &Look) -> Div {
+        let s = self.scale;
+        let rows = all.iter().map(|one| {
+            let name = say(one.name.clone(), text::body(), 1, look.ink.secondary, s);
+            let says = say(one.says.clone(), text::body(), 1, look.ink.primary, s);
+            div()
+                .flex()
+                .items_center()
+                .gap(s.at(8.))
+                .child(site_mark(one.from.clone(), FROM, look, s))
+                .child(div().flex_1().min_w_0().child(name))
+                .child(says.flex_none().figures())
+        });
+        div()
+            .w(s.at(self.side_wide()))
+            .flex_none()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(s.at(self.room().min(EACH)))
+                    .flex()
+                    .flex_col()
+                    .gap(s.at(APART))
+                    .children(rows.collect::<Vec<_>>()),
+            )
+    }
+
     fn cell(&self, by: &Measure, cell: &Measured, look: &Look, cx: &App) -> Div {
+        if !cell.each.is_empty() {
+            return self.each(&cell.each, look);
+        }
         let (s, step) = (self.scale, Self::step(by));
         let ink = match cell.best || by.loud {
             true => look.ink.primary,

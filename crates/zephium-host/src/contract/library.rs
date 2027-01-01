@@ -7,11 +7,15 @@ use zephium_core::bookmarks::{BookmarkReply, BookmarkRequest};
 use zephium_core::ports::store::Store;
 use zephium_core::product::Forgotten;
 
-/// A picture of a page is at most this large.
+/// A page that was seen lately is kept as large as it stands on the canvas.
+/// This is what one sees of it after every start, until it is there itself.
+pub const PAGE_WIDE: u32 = 1024;
+/// An older one, and a picture a page names as its own, is at most this large.
 const WIDE: u32 = 480;
 const HIGH: u32 = 360;
-/// The store takes no more for one of them.
+/// The store takes no more for one of them, and for an older one this much.
 const ROOM: usize = 128 * 1024;
+const LIGHT: usize = 64 * 1024;
 /// A page changes, and the first picture of a visit is often of a page still
 /// being drawn: a later one takes its place, though not at every step.
 const HOLDS: i64 = 1;
@@ -23,20 +27,33 @@ fn now() -> i64 {
 }
 
 /// The top of the page in the shape of a tile.
-fn tile(image: &image::RgbaImage) -> Option<Vec<u8>> {
+fn tile(image: &image::RgbaImage, wide: u32, room: usize) -> Option<Vec<u8>> {
     let (w, h) = image.dimensions();
     if w < 64 || h < 40 {
         return None;
     }
     let high = (w * HIGH / WIDE).min(h);
     let top = image::imageops::crop_imm(image, 0, 0, w, high).to_image();
-    let small = if w > WIDE {
-        image::imageops::thumbnail(&top, WIDE, (high * WIDE / w).max(1))
+    let small = if w > wide {
+        image::imageops::thumbnail(&top, wide, (high * wide / w).max(1))
     } else {
         top
     };
     let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
-    jpeg(&small)
+    jpeg(&small, room)
+}
+
+/// Pages that were not seen for a while take less room.
+async fn lighten(aside: &Aside, service: &Product) {
+    for (url, seen, body) in service.heavy_pictures().await.unwrap_or_default() {
+        let made = aside.does(move || {
+            let image = image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg);
+            tile(&image.ok()?.into_rgba8(), WIDE, LIGHT)
+        });
+        if let Some(Some(body)) = made.await {
+            let _ = service.lighter_picture(url, seen, body).await;
+        }
+    }
 }
 
 /// One that a search showed. It may be seen large again.
@@ -55,16 +72,16 @@ fn found(image: &image::RgbaImage) -> Option<Vec<u8>> {
 fn on_white(image: &image::RgbaImage) -> Option<Vec<u8>> {
     let mut ground = image::RgbaImage::from_pixel(image.width(), image.height(), [255; 4].into());
     image::imageops::overlay(&mut ground, image, 0, 0);
-    jpeg(&image::DynamicImage::ImageRgba8(ground).into_rgb8())
+    jpeg(&image::DynamicImage::ImageRgba8(ground).into_rgb8(), ROOM)
 }
 
-fn jpeg(small: &image::RgbImage) -> Option<Vec<u8>> {
+fn jpeg(small: &image::RgbImage, room: usize) -> Option<Vec<u8>> {
     [84, 68, 50].into_iter().find_map(|quality| {
         let mut body = Cursor::new(Vec::new());
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut body, quality)
             .encode_image(small)
             .ok()?;
-        Some(body.into_inner()).filter(|body| body.len() <= ROOM)
+        Some(body.into_inner()).filter(|body| body.len() <= room)
     })
 }
 
@@ -188,7 +205,8 @@ impl Window {
             let kept = store.clone();
             let made = aside.does(move || {
                 let kept = held || bookmarked(&*kept.upgrade()?, profile, &asked);
-                kept.then(picture).flatten().as_ref().and_then(tile)
+                let image = kept.then(picture).flatten()?;
+                tile(&image, PAGE_WIDE, ROOM)
             });
             let Some(Some(body)) = made.await else {
                 return false;
@@ -196,6 +214,7 @@ impl Window {
             let Ok(left) = service.keep_picture(url, now, body).await else {
                 return false;
             };
+            lighten(&aside, &service).await;
             forget_unkept(aside, service, store, profile, left).await;
             true
         }
@@ -379,10 +398,12 @@ impl Window {
         }
     }
 
-    /// The page's own picture where it is kept, else what was seen of it.
+    /// The page's own picture where it is kept, else what was seen of it, at
+    /// most `wide`.
     pub fn page_picture(
         &self,
         url: String,
+        wide: u32,
     ) -> impl Future<Output = Option<image::RgbaImage>> + Send + 'static + use<> {
         let service = self.library().then(|| self.service.clone());
         let store = self.export_store.clone();
@@ -404,7 +425,15 @@ impl Window {
                     let image =
                         image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg)
                             .ok()?;
-                    (image.width() <= WIDE && image.height() <= HIGH).then(|| image.into_rgba8())
+                    let (w, h) = (image.width(), image.height());
+                    if w > PAGE_WIDE || h > PAGE_WIDE {
+                        return None;
+                    }
+                    let image = image.into_rgba8();
+                    Some(match w > wide {
+                        true => image::imageops::thumbnail(&image, wide, (h * wide / w).max(1)),
+                        false => image,
+                    })
                 })
                 .await?
         }

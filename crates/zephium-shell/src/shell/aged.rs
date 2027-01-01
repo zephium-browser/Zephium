@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    div, img, px, size, App, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, StyledImage as _, WeakEntity, Window,
+    div, px, size, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, Styled as _, WeakEntity, Window,
 };
 use zephium_canvas::model::rows::{Row, Wants};
 use zephium_canvas::model::{Camera, Id, Point, Rect};
@@ -219,10 +219,7 @@ impl Render for AgedLayer {
                     ..from
                 };
                 let at = super::whole::between(first, place(to), 1. - part);
-                let picture = img(picture)
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover)
-                    .rounded(radius::card());
+                let picture = picture.fill(gpui::Corners::all(radius::card()));
                 on(at)
                     .w(px(at.size.x))
                     .h(px(at.size.y))

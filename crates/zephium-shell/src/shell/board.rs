@@ -166,6 +166,8 @@ pub struct Board {
     pub opening: Option<(CardId, Bounds<Pixels>)>,
     /// Live pages fading in over their picture.
     pub reveals: HashMap<CardId, Fade>,
+    /// Pages that drew themselves, or had long enough for it.
+    pub stood: HashSet<CardId>,
     pub loading: HashSet<CardId>,
     pub devices: HashMap<CardId, zephium_ui::parts::Indicators>,
     pub(super) interruptions: HashMap<CardId, super::capture::Interruption>,
@@ -272,6 +274,7 @@ impl Board {
             open: None,
             opening: None,
             reveals: HashMap::new(),
+            stood: HashSet::new(),
             loading: HashSet::new(),
             devices: Default::default(),
             interruptions: Default::default(),
@@ -312,6 +315,13 @@ impl Board {
             .or_else(|| self.media.icon(id, site))
             .or_else(|| site.and_then(|s| self.icons.bundled(s)))?;
         Some(self.icons.tune(icon, self.look.is_dark()))
+    }
+
+    /// A page that has loaded is often still an empty sheet, or one with a
+    /// hole where its picture comes. What was known of it stays until it shows
+    /// as much itself, or had its time. Who pressed it wants the page itself.
+    fn may_be_bare(&self, id: CardId) -> bool {
+        !self.stood.contains(&id) && self.in_use != Some(id)
     }
 
     /// A site's icon, tuned to show on this appearance.
@@ -719,8 +729,9 @@ impl Cards for Painter {
             shown.insert(id);
             // Nothing is seen of a page on the canvas before it has loaded,
             // or it would flash white. What was seen once stays.
+            let waits = board.loading.contains(&id) || board.unread.contains(&id);
             let blank = entered.is_none()
-                && (board.loading.contains(&id) || board.unread.contains(&id))
+                && (waits || board.may_be_bare(id))
                 && !board.reveals.contains_key(&id);
             let presented = pages.presented(id) && !blank;
             // A page that comes beside another moves by itself, and a picture

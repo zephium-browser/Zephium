@@ -2,6 +2,7 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod arrives;
 mod card;
 mod documents;
 mod evening;
@@ -1354,6 +1355,11 @@ pub async fn run<H: Capture>(
             })?;
             result
         }};
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("arrives") {
+        check.what_one_arrives_at().await?;
+        println!("PASS journey complete");
+        return Ok(());
     }
     scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.

@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, px, AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderImage, RenderOnce, Role, SharedString, Size, StatefulInteractiveElement as _,
-    Styled, StyledImage as _, Window,
+    div, img, px, AnyElement, App, Bounds, Corners, Div, ElementId, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString, Size,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 
 use super::found::{lines, say, Scale};
@@ -16,6 +16,46 @@ use crate::material::{edge_layer, focus_ring, Reach, Relief};
 use crate::sign::{Glyph, Sign};
 use crate::tokens::{line as hair, radius, size, space, text, ActiveLook as _, Look, Step};
 
+/// A picture on a cover. One is known by its middle, a page by where it
+/// begins: cut in the middle, its words would begin in the middle too.
+#[derive(Clone)]
+pub struct Seen {
+    image: Arc<RenderImage>,
+    page: bool,
+}
+
+impl Seen {
+    pub fn picture(image: Arc<RenderImage>) -> Self {
+        Self { image, page: false }
+    }
+
+    pub fn page(image: Arc<RenderImage>) -> Self {
+        Self { image, page: true }
+    }
+
+    /// It fills its place.
+    pub fn fill(self, corners: Corners<Pixels>) -> AnyElement {
+        let Self { image, page } = self;
+        let paint = move |at: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+            let real = image.size(0);
+            let (wide, high) = (real.width.0 as f32, real.height.0 as f32);
+            if wide < 1. || high < 1. {
+                return;
+            }
+            let by = (at.size.width / wide).max(at.size.height / high);
+            let size = gpui::size(by * wide, by * high);
+            let whole = match page {
+                true => Bounds::new(at.origin, size),
+                false => Bounds::centered_at(at.center(), size),
+            };
+            let _ = window.paint_image(at, whole, corners, image, 0, false);
+        };
+        gpui::canvas(|_, _, _| (), paint)
+            .size_full()
+            .into_any_element()
+    }
+}
+
 /// What one sees of it.
 #[derive(Clone, Default)]
 pub enum Inside {
@@ -23,7 +63,7 @@ pub enum Inside {
     #[default]
     Waits,
     /// The one that says most stands first, and large.
-    Pictures(Vec<Arc<RenderImage>>),
+    Pictures(Vec<Seen>),
     /// What somebody wrote, or the sentence that came of it.
     Words(SharedString),
     /// Its first lines and columns, as many as there is room for.
@@ -141,12 +181,7 @@ enum Side {
     RightBottom,
 }
 
-fn piece(
-    picture: Arc<RenderImage>,
-    (wide, high): (Pixels, Pixels),
-    side: Side,
-    round: Pixels,
-) -> Div {
+fn piece(picture: Seen, (wide, high): (Pixels, Pixels), side: Side, round: Pixels) -> Div {
     let on = |is: bool| if is { round } else { px(0.) };
     let (left, top, bottom) = match side {
         Side::All => (true, true, true),
@@ -155,24 +190,17 @@ fn piece(
         Side::RightTop => (false, true, false),
         Side::RightBottom => (false, false, true),
     };
-    let seen = img(picture)
-        .w(wide)
-        .h(high)
-        .aspect_ratio(wide / high.max(px(1.)))
-        .object_fit(gpui::ObjectFit::Cover)
-        .rounded_tl(on(left))
-        .rounded_bl(on(left))
-        .rounded_tr(on(top))
-        .rounded_br(on(bottom));
-    div().flex_none().w(wide).h(high).child(seen)
+    let corners = Corners {
+        top_left: on(left),
+        top_right: on(top),
+        bottom_right: on(bottom),
+        bottom_left: on(left),
+    };
+    let own = div().flex_none().w(wide).h(high);
+    own.child(picture.fill(corners))
 }
 
-fn pictures(
-    all: Vec<Arc<RenderImage>>,
-    size: Size<Pixels>,
-    alone: f32,
-    (gap, round): (Pixels, Pixels),
-) -> Div {
+fn pictures(all: Vec<Seen>, size: Size<Pixels>, alone: f32, (gap, round): (Pixels, Pixels)) -> Div {
     let piece = |one, size, side| piece(one, size, side, round);
     let (wide, high) = (size.width, size.height);
     let first = (wide - gap) * (FIRST + (1. - FIRST) * alone);
@@ -395,7 +423,7 @@ pub struct Resting {
     id: ElementId,
     size: Size<Pixels>,
     scale: Scale,
-    pictures: Vec<Arc<RenderImage>>,
+    pictures: Vec<Seen>,
     name: SharedString,
     words: SharedString,
     said: SharedString,
@@ -431,7 +459,7 @@ impl Resting {
         }
     }
 
-    pub fn pictures(mut self, pictures: Vec<Arc<RenderImage>>) -> Self {
+    pub fn pictures(mut self, pictures: Vec<Seen>) -> Self {
         self.pictures = pictures;
         self
     }

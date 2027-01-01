@@ -8,6 +8,10 @@ use zephium_core::time::site_covers;
 /// take no more room than this.
 const MOST_PICTURES: u32 = 2000;
 const PICTURES_BYTES: i64 = 40 << 20;
+/// Those seen last are kept as large as a page stands on the canvas.
+pub(super) const LARGE_PICTURES: u32 = 120;
+/// An older one that takes more than this is made smaller, a few at a time.
+const LIGHT: u32 = 64 << 10;
 /// And those of the searches that were looked at last.
 const FOUND_BYTES: i64 = 60 << 20;
 
@@ -460,6 +464,37 @@ impl ProductEdit<'_> {
                 "SELECT url FROM kept_pictures WHERE url NOT IN ({HELD})"
             ))
             .and_then(|mut read| read.query_map([], |r| r.get(0))?.collect())
+            .map_err(error)
+    }
+
+    /// Older pictures that are still large, with when they were taken.
+    pub fn heavy_pictures(&self) -> std::result::Result<Vec<(String, i64, Vec<u8>)>, Error> {
+        self.tx
+            .prepare_cached(
+                "SELECT url,seen,body FROM kept_pictures WHERE length(body)>?1 AND id NOT IN
+                 (SELECT id FROM kept_pictures ORDER BY seen DESC,id DESC LIMIT ?2) LIMIT 3",
+            )
+            .and_then(|mut read| {
+                let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+                read.query_map(params![LIGHT, LARGE_PICTURES], row)?
+                    .collect()
+            })
+            .map_err(error)
+    }
+
+    /// The same picture, smaller. One that was taken since then stays.
+    pub fn lighter_picture(
+        &self,
+        url: &str,
+        seen: i64,
+        body: &[u8],
+    ) -> std::result::Result<(), Error> {
+        self.tx
+            .execute(
+                "UPDATE kept_pictures SET body=?3 WHERE url=?1 AND seen=?2",
+                params![url, seen, body],
+            )
+            .map(|_| ())
             .map_err(error)
     }
 

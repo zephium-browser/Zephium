@@ -13,10 +13,12 @@ use url::Url;
 use zephium_search::Picture as Found;
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{cables, heading, Cable, Scale, Shelf, Shot, Still};
-use zephium_ui::tokens::{motion, opacity, ActiveLook, Look};
+use zephium_ui::tokens::{motion, ActiveLook, Look};
 
 /// How far around a search the line goes that says it takes another.
 const AROUND: f32 = 20.;
+/// Carried, it is gone before its cover is under the hand.
+const GONE: f32 = 1.6;
 
 /// How the canvas lies under the window in this frame.
 pub(super) struct Sight {
@@ -568,12 +570,10 @@ impl SearchLayer {
         let Some(at) = self.bounds().filter(|_| self.takes) else {
             return out;
         };
-        // It steps back, so that the one in the hand can be read over it.
-        let back = div().absolute().top_0().left_0();
-        let back = back.opacity(opacity::beneath()).children(out);
         let at = sight.at(at.expand(Point::new(AROUND, AROUND)));
         let taking = placed(div(), at).child(taking(px(at.origin.y), &look));
-        vec![back.into_any_element(), taking.into_any_element()]
+        out.push(taking.into_any_element());
+        out
     }
 
     /// Holds on to what is drawn, so its pictures stay.
@@ -682,10 +682,16 @@ impl Render for SearchLayer {
         }
         self.reads.frame();
         self.hold();
-        if self.moving(&look) {
+        let goes = self.away.step(cx.background_executor().now());
+        if self.moving(&look) || goes {
             window.request_animation_frame();
         }
-        let things = self.things(&sight, cx);
+        // What is carried is seen as its cover.
+        let there = (1. - self.away.part() * GONE).max(0.);
+        let things = match there > 0. {
+            true => self.things(&sight, cx),
+            false => Vec::new(),
+        };
         self.reads.trim(cx);
         // Measure the frames themselves. Capturing the check's pictures and
         // pausing between them can take longer than the entire search.
@@ -696,6 +702,7 @@ impl Render for SearchLayer {
                 self.finished_map.get_or_insert_with(Instant::now);
             }
         }
-        root.child(keys.children(things))
+        let all = div().absolute().top_0().left_0().children(things);
+        root.child(keys.child(all.opacity(there)))
     }
 }

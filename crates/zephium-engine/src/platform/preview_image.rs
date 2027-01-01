@@ -5,8 +5,10 @@ pub(crate) const RAW_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const INPUT_SIDE: u32 = 4096;
 pub(crate) const DECODE_BYTES: u64 = 48 * 1024 * 1024;
 const INPUT_PIXELS: u64 = 3840 * 2400;
-const OUTPUT_SIDE: u32 = 480;
-const OUTPUT_BYTES: usize = 80 * 1024;
+/// A page stands this wide on a canvas that is seen at its own size, and the
+/// store takes no more than so much for a picture of it.
+const OUTPUT_SIDE: u32 = 1024;
+const OUTPUT_BYTES: usize = 128 * 1024;
 
 pub(crate) fn input_dimensions(width: u32, height: u32) -> bool {
     width > 0
@@ -62,7 +64,7 @@ mod tests {
             .unwrap();
         let preview = thumbnail(jpeg, || false).unwrap();
         let decoded = image::load_from_memory(&preview).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (480, 320));
+        assert_eq!((decoded.width(), decoded.height()), (1024, 683));
         assert_eq!(image::guess_format(&preview).unwrap(), ImageFormat::Jpeg);
         assert!(thumbnail(vec![0; 10], || false).is_none());
         assert!(thumbnail(vec![0; RAW_BYTES + 1], || false).is_none());

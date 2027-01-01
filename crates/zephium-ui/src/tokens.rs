@@ -842,6 +842,7 @@ numbers! {
         grid: Pixels,
         drag: Pixels,
         kept: Pixels,
+        in_hand: Pixels,
         creature: Pixels,
     }
     line: Lines {
@@ -921,7 +922,6 @@ numbers! {
     }
     opacity: Opacities {
         disabled: f32,
-        beneath: f32,
         busy_words: f32,
         on_picture: f32,
     }

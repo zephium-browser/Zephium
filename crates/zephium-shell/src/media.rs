@@ -9,6 +9,8 @@ use std::sync::Arc;
 use gpui::{App, RenderImage};
 use image::{Frame, RgbaImage};
 
+use zephium_host::contract::PAGE_WIDE;
+
 use crate::model::CardId;
 
 /// Retained payload budget. Replacement goes to the back, reads don't change order.
@@ -161,6 +163,8 @@ pub(crate) fn bytes(image: &RenderImage) -> usize {
 pub struct Snapshot {
     detail: Option<Arc<RenderImage>>,
     small: Arc<RenderImage>,
+    /// How much of a page had something drawn on it.
+    drawn: f32,
 }
 
 impl Snapshot {
@@ -174,6 +178,7 @@ impl Snapshot {
         Self {
             detail: None,
             small: Arc::new(render(image)),
+            drawn: 0.,
         }
     }
 }
@@ -249,14 +254,34 @@ fn a_line_stands_in_the_middle_of_what_is_shown_of_its_page() {
 
 /// The same of a capture just taken, unless the page had drawn nothing yet.
 pub fn page_snapshot(bytes: &[u8]) -> Option<Snapshot> {
-    let image = pixels(bytes, 960)?;
-    (!blank(&image)).then(|| sized(image, 336))
+    let image = pixels(bytes, PAGE_WIDE)?;
+    page_sizes(image)
 }
+
+/// As it is drawn close by, and as it is from further away. Nothing for one on
+/// which nothing is to be seen.
+pub fn page_sizes(image: RgbaImage) -> Option<Snapshot> {
+    let drawn = drawn(&image);
+    (drawn >= BLANK).then(|| Snapshot {
+        drawn,
+        ..sized(image, 336)
+    })
+}
+
+/// A page shows less than this of anything before it has drawn.
+const BLANK: f32 = 1. / 200.;
+/// One that shows so much less than it did is still drawing.
+const LESS: f32 = 0.6;
 
 /// Whether a picture of a page shows its ground and next to nothing else, as
 /// one taken before the page had drawn does. It is neither shown nor kept: the
 /// site's mark says more.
 pub fn blank(image: &RgbaImage) -> bool {
+    drawn(image) < BLANK
+}
+
+/// The part of it that is not its ground.
+fn drawn(image: &RgbaImage) -> f32 {
     // The ground is the colour most points have, give or take how a picture
     // is stored.
     let mut counts = vec![0u32; 1 << 12];
@@ -268,14 +293,14 @@ pub fn blank(image: &RgbaImage) -> bool {
     }
     let most = counts.iter().enumerate().max_by_key(|(_, n)| **n);
     let Some((ground, _)) = most else {
-        return true;
+        return 0.;
     };
     let ground = [ground >> 8, ground >> 4 & 15, ground & 15].map(|c| (c * 16 + 8) as u8);
     let drawn = image
         .pixels()
         .filter(|p| (0..3).any(|c| p[c].abs_diff(ground[c]) > 20))
         .count();
-    drawn * 200 < image.len() / 4
+    drawn as f32 / (image.len() as f32 / 4.).max(1.)
 }
 
 pub fn card_image(bytes: &[u8], side: u32) -> Option<Snapshot> {
@@ -296,6 +321,7 @@ pub(crate) fn sized(image: RgbaImage, least: u32) -> Snapshot {
     Snapshot {
         detail: Some(Arc::new(render(image))),
         small: Arc::new(render(small)),
+        drawn: 0.,
     }
 }
 
@@ -312,6 +338,8 @@ pub struct Media {
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
     /// Pages at the line a run took from them, by their address.
     lines: Cache<String, Arc<RenderImage>, LINE_BYTES>,
+    /// How much was drawn of the pages these are of.
+    drawn: std::collections::HashMap<CardId, f32>,
     /// Pages whose last picture shows them and not a question of their site.
     clear: std::collections::HashSet<CardId>,
 }
@@ -366,7 +394,14 @@ impl Media {
         )
     }
 
+    /// Something that could be seen of it before is missing now.
+    pub fn shows_less(&self, id: CardId, now: &Snapshot) -> bool {
+        let was = self.drawn.get(&id);
+        was.is_some_and(|was| now.drawn < was * LESS)
+    }
+
     pub fn set_snapshot(&mut self, id: CardId, image: Snapshot, visible: &[CardId], cx: &mut App) {
+        self.drawn.insert(id, image.drawn);
         let size = bytes(&image.small);
         self.small.insert_beside(
             id,
@@ -498,6 +533,7 @@ impl Media {
         #[cfg(windows)]
         self.cover_failures.remove(&id);
         self.clear.remove(&id);
+        self.drawn.remove(&id);
         if let Some((old, _)) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
         }
@@ -889,4 +925,19 @@ impl Media {
             .insert_beside(id, image.clone(), bytes(&image), |_| true, drop);
         self.clear.insert(id);
     }
+}
+
+#[test]
+fn a_page_with_a_hole_where_its_picture_was_is_still_drawing() {
+    let page = |high: u32| {
+        let ink = |_, y| image::Rgba([if y < high { 60 } else { 255 }; 4]);
+        page_sizes(RgbaImage::from_fn(600, 400, ink)).expect("something is drawn")
+    };
+    let id = CardId::generate();
+    let mut media = Media::default();
+    assert!(!media.shows_less(id, &page(40)));
+    media.drawn.insert(id, page(180).drawn);
+    assert!(media.shows_less(id, &page(40)));
+    // A little less is another day on the same page.
+    assert!(!media.shows_less(id, &page(140)));
 }

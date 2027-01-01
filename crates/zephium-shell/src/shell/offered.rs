@@ -335,6 +335,14 @@ impl Shell {
         };
         let (rows, name) = (found.rows, found.name);
         let last = rows.last().map(|(_, row)| *row);
+        let past = self.offered.past.as_ref().map(|(_, past)| &past[..]);
+        let past = past.unwrap_or_default();
+        let today = self.day_here().unwrap_or_else(|| self.today());
+        let days = rows.iter().map(|(_, row)| {
+            let of = past.iter().find(|of| of.row == *row);
+            (*row, of.map_or(today, |of| of.day))
+        });
+        let days: super::whole::Days = days.collect();
         self.offered = Offered::default();
         self.then(
             Ask::Edit(Intent::Gather { rows, name }),
@@ -342,6 +350,7 @@ impl Shell {
                 Some(made) => {
                     s.enter_workspace(made, window, cx);
                     s.coming.wants(last);
+                    s.coming.together = Some(days);
                 }
                 None => s.notice("It could not be made just now", cx),
             },

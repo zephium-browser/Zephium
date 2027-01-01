@@ -42,7 +42,7 @@ mod works;
 
 pub use bars::{Amount, Amounts};
 pub use choice::{Choice, Pick};
-pub use compare::{Compare, Held, Measure, Measured};
+pub use compare::{Compare, Each, Held, Measure, Measured};
 pub use crown::Crown;
 pub use curve::{Course, Curve};
 pub use days::{Day, Days, Stop};

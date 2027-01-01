@@ -589,6 +589,9 @@ site = 340
 reading = 660
 # How much of the cards stays in sight however far the canvas is moved.
 kept = 120
+# A search while it is carried: what it is can be told, and so can what it is
+# carried over.
+in_hand = 216
 # A character where it is chosen: half its picture's own size, so that
 # nothing of it is lost.
 creature = 196
@@ -728,8 +731,6 @@ lean = 0.35
 [opacity]
 # A control that can't be used.
 disabled = 0.38
-# What would take the thing in the hand, and lies under it.
-beneath = 0.16
 # A button's words while it works.
 busy_words = 0.6
 # The ground of a few white words on a picture.

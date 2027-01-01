@@ -55,6 +55,8 @@ const COMES: f32 = 0.6;
 const GOES: f32 = 1.6;
 /// So many results of an older search are looked for among the pages seen.
 const PAGES: usize = 12;
+/// They stand small beside their names.
+const SEEN_WIDE: u32 = 480;
 /// By then the pictures of a new search are there.
 const SETTLES: Duration = Duration::from_secs(5);
 /// How often one without any is looked at.
@@ -572,7 +574,7 @@ impl Shell {
         let pages = subject.hits().iter().map(|hit| hit.first.item.url.clone());
         let link = &self.store.link;
         let reads = pages.take(PAGES).map(|page| {
-            let read = link.page_picture(page.to_string());
+            let read = link.page_picture(page.to_string(), SEEN_WIDE);
             async move { Some((page, read.await?)) }
         });
         let reads = futures_util::future::join_all(reads);
@@ -861,9 +863,32 @@ impl Shell {
             .collect()
     }
 
-    /// The search that one carried here would be held against: the one its
-    /// middle lies on, where both are about a thing.
-    pub(super) fn compares_with(&self, card: CardId, at: Rect, cx: &gpui::App) -> Option<CardId> {
+    pub(super) fn layer_of(&self, card: CardId, cx: &gpui::App) -> Option<Entity<SearchLayer>> {
+        let all = self.searches.iter().map(|stander| &stander.layer);
+        let mut all = all.filter(|layer| layer.read(cx).card() == Some(card));
+        all.next().cloned()
+    }
+
+    /// Where the picture of a search lies that says most.
+    pub(super) fn picture_of_search(&self, card: CardId, cx: &gpui::App) -> Option<Rect> {
+        self.layer_of(card, cx)?.read(cx).first_picture()
+    }
+
+    /// The search that is there to take the one just let go.
+    pub(super) fn takes_held(&self, card: CardId, cx: &gpui::App) -> Option<CardId> {
+        let all = self.searches.iter().map(|stander| stander.layer.read(cx));
+        let mut takes = all.filter(|layer| layer.takes());
+        takes.next()?.card().filter(|other| *other != card)
+    }
+
+    /// The search that one carried here would be held against: the one the
+    /// hand is over, where both are about a thing.
+    pub(super) fn compares_with(
+        &self,
+        card: CardId,
+        hand: Point,
+        cx: &gpui::App,
+    ) -> Option<CardId> {
         let of = |card| {
             let all = self.searches.iter().map(|stander| stander.layer.read(cx));
             all.clone().find(|layer| layer.card() == Some(card))
@@ -871,8 +896,7 @@ impl Shell {
         of(card).filter(|layer| layer.can_compare())?;
         let all = self.searches.iter().map(|stander| stander.layer.read(cx));
         let under = all.filter(|layer| layer.card() != Some(card) && layer.can_compare());
-        let middle = at.center();
-        let on = |at: Rect| at.overlaps(Rect::new(middle.x, middle.y, 1., 1.));
+        let on = |at: Rect| at.overlaps(Rect::new(hand.x, hand.y, 1., 1.));
         let mut under = under.filter(|layer| layer.bounds().is_some_and(on));
         under.next()?.card()
     }

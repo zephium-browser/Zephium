@@ -22,6 +22,9 @@ use zephium_core::ids::ItemId;
 
 use super::{ContentPolicyTimeout, ContentStage};
 
+/// Longer than this no side of a cover is.
+const MAX_SIDE: usize = 480;
+
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 // Animation frames fire on a blank canvas; the cover holds until the page
 // has painted content (or the bound passes) so no empty white frame shows.
@@ -88,7 +91,7 @@ impl PageSnapshot {
         let mut capture_scale = None;
         if bounded {
             let scale = page.window().map_or(1.0, |w| w.backingScaleFactor());
-            let Some(width) = super::tab_preview::snapshot_width(size, scale) else {
+            let Some(width) = super::tab_preview::snapshot_width(size, scale, MAX_SIDE) else {
                 return false;
             };
             unsafe { configuration.setSnapshotWidth(Some(&NSNumber::new_f64(width))) };
@@ -138,7 +141,7 @@ fn encode(image: &NSImage, size: NSSize, capture_scale: Option<f64>) -> Option<P
     let cg =
         unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
     if capture_scale.is_some()
-        && CGImage::width(Some(&cg)).max(CGImage::height(Some(&cg))) > super::tab_preview::MAX_SIDE
+        && CGImage::width(Some(&cg)).max(CGImage::height(Some(&cg))) > MAX_SIDE
     {
         return None;
     }
@@ -359,7 +362,8 @@ mod tests {
             (NSSize::new(1080., 1920.), 2.),
             (NSSize::new(320., 240.), 1.),
         ] {
-            let width = super::super::tab_preview::snapshot_width(size, scale).unwrap() * scale;
+            let width =
+                super::super::tab_preview::snapshot_width(size, scale, MAX_SIDE).unwrap() * scale;
             let height = (width * size.height / size.width).ceil();
             assert!(width.max(height) <= 480.);
             println!(
@@ -369,9 +373,12 @@ mod tests {
                 width * height * 4.
             );
         }
-        assert!(
-            super::super::tab_preview::snapshot_width(NSSize::new(f64::NAN, 480.), 2.).is_none()
-        );
+        assert!(super::super::tab_preview::snapshot_width(
+            NSSize::new(f64::NAN, 480.),
+            2.,
+            MAX_SIDE
+        )
+        .is_none());
     }
 
     #[test]

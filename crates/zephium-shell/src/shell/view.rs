@@ -523,6 +523,9 @@ impl Shell {
                         if self.place == Place::Canvas {
                             layers = layers.child(self.edge.clone().cached(fill()));
                         }
+                        if self.hand.read(cx).is_seen() {
+                            layers = layers.child(self.hand.clone().cached(fill()));
+                        }
                         if self.whole.read(cx).is_seen() {
                             layers = layers.child(self.whole.clone().cached(fill()));
                         }

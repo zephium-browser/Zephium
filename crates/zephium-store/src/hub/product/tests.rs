@@ -2013,6 +2013,34 @@ fn existing_field_text_moves_to_the_first_window_only() {
     assert_eq!((slot, body), (0, "waiting".into()));
 }
 
+#[test]
+fn pictures_of_pages_seen_long_ago_become_light() {
+    let (_dir, mut store, ..) = setup();
+    let all = i64::from(super::library::LARGE_PICTURES) + 5;
+    let url = |n: i64| format!("https://example.org/{n}");
+    let heavy = |store: &mut ProductStore| {
+        let heavy = store.with_records(true, |tx| tx.heavy_pictures()).unwrap();
+        heavy.into_iter().map(|(url, ..)| url).collect::<Vec<_>>()
+    };
+    for n in 0..all {
+        // The second of them takes little room as it is.
+        let body = vec![1; if n == 1 { 900 } else { 70 << 10 }];
+        let kept = store.with_records(true, |tx| tx.keep_picture(&url(n), 100 + n, &body));
+        kept.unwrap();
+    }
+    assert_eq!(heavy(&mut store), [url(0), url(2), url(3)]);
+    store
+        .with_records(true, |tx| tx.lighter_picture(&url(0), 100, &[2; 400]))
+        .unwrap();
+    // It was seen again in the meantime, and is as large as that now.
+    store
+        .with_records(true, |tx| tx.lighter_picture(&url(2), 90, &[2; 400]))
+        .unwrap();
+    assert_eq!(heavy(&mut store), [url(2), url(3), url(4)]);
+    let kept = store.with_records(true, |tx| tx.kept_picture(&url(0)));
+    assert_eq!(kept.unwrap().unwrap().len(), 400);
+}
+
 pub(super) fn edit(store: &mut ProductStore, s: Scope, change: CanvasEdit) -> Operation {
     let base = revision(&store.db, s.profile).unwrap();
     store.edit(s, base, day(), base + 100, change).unwrap()
