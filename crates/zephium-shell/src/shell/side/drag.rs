@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell::board::PAGE;
 use gpui::{DispatchPhase, MouseMoveEvent, MouseUpEvent, Point};
 use std::time::Instant;
 use zephium_ui::{
@@ -195,7 +196,8 @@ impl Shell {
                 && let Some(workspace) = drag.workspace
             {
                 self.go_in(cx);
-                let bounds = self.drop_bounds(at, true, cx);
+                let size = (PAGE.wide, PAGE.high);
+                let bounds = self.drop_bounds(at, size, cx);
                 self.enqueue(m::Ask::App(zephium_core::product::AppAction::Keep(
                     id.into(),
                     workspace,
@@ -222,7 +224,7 @@ impl Shell {
                 let dx = dx.saturating_sub(card.bounds.x);
                 let dy = (world.y - f32::from(card.bounds.height) / 2.).round() as i32;
                 let dy = dy.saturating_sub(card.bounds.y);
-                let edits = drag
+                let moves = drag
                     .cards
                     .into_iter()
                     .filter_map(|id| {
@@ -232,7 +234,7 @@ impl Shell {
                         Some((id, b))
                     })
                     .collect();
-                self.enqueue(m::Ask::Place(edits));
+                self.enqueue(m::Ask::Place(self.clear_of_others(moves)));
                 self.focus_canvas(w, cx);
             }
             return;

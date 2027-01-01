@@ -24,12 +24,16 @@ pub use press::last_press;
 #[cfg(feature = "reveal")]
 mod reveal;
 pub use platform::configure_frame;
+#[cfg(target_os = "macos")]
+pub use platform::pass_wheel;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
 pub use platform::trace_press;
 #[cfg(all(windows, feature = "measure-overlay"))]
 pub use platform::OverlayState;
 pub use platform::Tap;
 pub use platform::{catch_drags, Catch};
+#[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
+pub use platform::{pulled, Fingers, Hand, Pulled};
 #[cfg(windows)]
 pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
 #[cfg(target_os = "macos")]
@@ -593,13 +597,14 @@ impl PageSurface for Surface {
 }
 
 impl Surface {
-    /// Whether a pinch over the page zooms the page. On the canvas it is the
-    /// canvas's. Elsewhere a page is never handed one.
-    pub fn pinch_zooms(&self, zooms: bool) {
+    /// Whether the page has the pinch and the wheel for itself. On the canvas
+    /// that hears of them first. Elsewhere a page is never handed a pinch, and
+    /// what it is sent of the wheel goes by the window anyway.
+    pub fn alone(&self, alone: bool) {
         #[cfg(target_os = "macos")]
-        self.native.pinch_zooms(zooms);
+        self.native.alone(alone);
         #[cfg(windows)]
-        let _ = zooms;
+        let _ = alone;
     }
 
     /// A press where the person pressed a picture of this page, at shares of
@@ -673,6 +678,46 @@ impl Surface {
         #[cfg(windows)]
         let (x, y) = (x - p.bounds.x, y - p.bounds.y);
         self.native.press(x, y)
+    }
+
+    /// The point of the window at shares of the page's width and height.
+    #[cfg(target_os = "macos")]
+    pub fn point_of(&self, x: f64, y: f64) -> Result<gpui::Point<gpui::Pixels>> {
+        let p = self
+            .placement
+            .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+        ensure!(self.shown, "the page is not shown");
+        let (x, y) = (
+            p.bounds.x + x * p.bounds.width,
+            p.bounds.y + y * p.bounds.height,
+        );
+        Ok(gpui::point(gpui::px(x as f32), gpui::px(y as f32)))
+    }
+
+    /// The page goes on although nobody can see its window.
+    #[cfg(target_os = "macos")]
+    pub fn awake(&self) -> Result<()> {
+        self.native.awake()
+    }
+
+    /// What a hand does in the page or on its way out of it. Send it outside
+    /// any borrow of the pages.
+    #[cfg(target_os = "macos")]
+    pub fn hand(
+        &self,
+        hand: platform::Hand,
+        at: gpui::Point<gpui::Pixels>,
+    ) -> Result<platform::Sent> {
+        self.native.hand(hand, at)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn wheel(
+        &self,
+        fingers: platform::Fingers,
+        at: gpui::Point<gpui::Pixels>,
+    ) -> Result<platform::Turned> {
+        self.native.wheel(fingers, at)
     }
 
     pub fn native_keyboard(&self) -> bool {

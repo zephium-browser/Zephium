@@ -22,7 +22,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{cell::Cell, rc::Rc};
 use zephium_core::geometry::Rect;
 
-type Info = ProtocolObject<dyn NSDraggingInfo>;
+pub(super) type Info = ProtocolObject<dyn NSDraggingInfo>;
 
 /// The kinds a picture comes as, the smallest first.
 const PICTURES: [&str; 4] = [
@@ -188,7 +188,9 @@ impl View {
             return false;
         };
         self.ivars().over.set(false);
-        listener.tell(Drag::Dropped(Dragged { what, at }));
+        let source = info.draggingSource();
+        let from = source.and_then(|source| super::page_of(source.downcast_ref::<NSView>()?));
+        listener.tell(Drag::Dropped(Dragged { what, from, at }));
         true
     }
 
@@ -264,6 +266,18 @@ impl Catch {
     /// this is called. A live page keeps what is dragged over it either way.
     pub fn canvas(&self, rects: &[Rect]) {
         self.0.ivars().listener.set_canvas(rects);
+    }
+}
+
+#[cfg(all(debug_assertions, feature = "check-app"))]
+impl Catch {
+    pub(super) fn takes(&self, info: &Info) -> bool {
+        self.0.over(info) != NSDragOperation::None && self.0.dropped(info)
+    }
+
+    pub(super) fn in_window(&self, at: Point<Pixels>) -> NSPoint {
+        let at = NSPoint::new(f32::from(at.x).into(), f32::from(at.y).into());
+        self.0.convertPoint_toView(at, None)
     }
 }
 

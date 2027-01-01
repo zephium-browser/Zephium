@@ -465,6 +465,11 @@ impl Cards for Painter {
         self.board.borrow().in_use == Some(card.into())
     }
 
+    #[cfg(target_os = "macos")]
+    fn passes_wheel(&self) {
+        zephium_page_surface::pass_wheel();
+    }
+
     fn interactive(&self, card: Id) -> bool {
         let id = CardId::from(card);
         self.live.borrow().contains_key(&id) && self.board.borrow().reveals.contains_key(&id)

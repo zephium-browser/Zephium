@@ -7,8 +7,10 @@ use std::sync::Arc;
 use gpui::{Context, Window};
 use zephium_page_surface::{catch_drags, Catch, Drag, Dragged, What};
 
-use super::{m, CardId, CardKind, Place, Shell};
+use super::{dropped_size, m, CardId, CardKind, Place, Shell};
+use zephium_canvas::model::Point;
 use zephium_core::geometry::Rect;
+use zephium_core::product::{picture_size, FILE};
 
 /// As much as a note holds.
 const WORDS: usize = 64 * 1024;
@@ -57,6 +59,17 @@ impl Shell {
         }
     }
 
+    /// What the check pulled out of a page is let go as the system would.
+    #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
+    pub(super) fn let_go_here(
+        &self,
+        pulled: zephium_page_surface::Pulled,
+        at: gpui::Point<gpui::Pixels>,
+    ) -> anyhow::Result<bool> {
+        let catch = self.pulls.catch.as_ref();
+        pulled.let_go(catch.ok_or_else(|| anyhow::anyhow!("nothing catches"))?, at)
+    }
+
     fn takes_pulls(&self, cx: &gpui::App) -> bool {
         self.place == Place::Canvas && self.places.open.is_none() && !self.whole.read(cx).is_open()
     }
@@ -74,25 +87,28 @@ impl Shell {
     }
 
     fn lay_pulled(&mut self, dragged: Dragged, window: &mut Window, cx: &mut Context<Self>) {
-        // The press that took hold of it was in this one.
-        let from = self.board.borrow().in_use;
-        let from = from.filter(|id| {
+        let pages = self.pages.borrow();
+        let source = dragged.from.and_then(|item| {
+            let mut cards = self.cards().iter().map(|card| card.id);
+            cards.find(|id| pages.owns_item(*id, item))
+        });
+        drop(pages);
+        let from = source.filter(|id| {
             self.card(*id)
                 .is_some_and(|card| matches!(card.kind, CardKind::Page(_)))
         });
         match dragged.what {
             What::Text(words) => {
                 let words = self.with_way_back(words, from);
-                let bounds = self.drop_bounds(dragged.at, false, cx);
+                let bounds = self.drop_bounds(dragged.at, dropped_size(&words), cx);
                 self.enqueue(m::Ask::DropText(words, bounds, from));
             }
             What::Link { url, .. } => {
-                let bounds = self.drop_bounds(dragged.at, true, cx);
+                let bounds = self.drop_bounds(dragged.at, dropped_size(&url), cx);
                 self.enqueue(m::Ask::DropText(url, bounds, from));
             }
             What::Picture { url, bytes, .. } => {
                 let at = self.drop_world(dragged.at, cx);
-                let at = (at.x.round() as i32, at.y.round() as i32);
                 self.lay_picture(url, bytes, at, from, window, cx);
             }
         }
@@ -116,13 +132,27 @@ impl Shell {
         }
     }
 
+    /// The middle of where what is in this file comes to lie.
+    pub(super) fn place_for_file(
+        &mut self,
+        at: Point,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) -> (i32, i32) {
+        let size = size_of(bytes).map(|(wide, high)| picture_size(wide, high));
+        let (wide, high) = size.unwrap_or(FILE);
+        let lies = self.clear_place(at, (wide.into(), high.into()), &[], cx);
+        let middle = lies.center();
+        (middle.x.round() as i32, middle.y.round() as i32)
+    }
+
     /// The picture itself where the page gave it. Otherwise it is asked for as
     /// anybody would, without an account.
     fn lay_picture(
         &mut self,
         url: Option<String>,
         bytes: Option<Arc<[u8]>>,
-        at: (i32, i32),
+        at: Point,
         from: Option<CardId>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -155,6 +185,7 @@ impl Shell {
                 }
                 match bytes.flatten() {
                     Some(bytes) => {
+                        let at = this.place_for_file(at, &bytes, cx);
                         this.enqueue(m::Ask::Media(name, bytes, at, from));
                     }
                     None => this.notice(LOST, cx),
@@ -174,6 +205,12 @@ fn kept_as(bytes: &[u8]) -> Option<Vec<u8>> {
     let picture = crate::media::pixels(bytes, 4096)?;
     picture.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
+}
+
+/// How large a picture is, without reading the rest of it.
+fn size_of(bytes: &[u8]) -> Option<(u32, u32)> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    reader.with_guessed_format().ok()?.into_dimensions().ok()
 }
 
 /// What the picture is called where it lay.
@@ -227,15 +264,13 @@ mod tests {
             })?;
             b.settle(|_| true, |s| s.cards().len() == 1)?;
             let page = b.read(|s| s.cards()[0].id);
-            let drop = |what| {
-                Drag::Dropped(Dragged {
-                    what,
-                    at: point(px(700.), px(500.)),
-                })
-            };
+            b.settle(|_| true, |s| s.pages.borrow().item(page).is_some())?;
+            let at = b.read(|s| s.area().free.center());
+            let at = point(px(at.x), px(at.y));
+            let from = b.read(|s| s.pages.borrow().item(page));
+            let drop = |what| Drag::Dropped(Dragged { what, from, at });
             b.update(|s, w, cx| {
-                s.board.borrow_mut().in_use = Some(page);
-                s.pulled(Drag::Over(point(px(1.), px(1.))), w, cx);
+                s.pulled(Drag::Over(at), w, cx);
                 assert!(s.pulls.over);
                 s.pulled(drop(What::Text("Two marked words ".into())), w, cx);
                 assert!(!s.pulls.over);
@@ -247,7 +282,6 @@ mod tests {
                 assert!(matches!(note.kind, CardKind::Note(_)));
                 assert_eq!(note.origin, m::Origin::Card(page));
                 assert_eq!(note.title, "Two marked words");
-                s.board.borrow_mut().in_use = Some(page);
                 let link = What::Link {
                     url: "https://b.example/next".into(),
                     title: None,
@@ -263,6 +297,14 @@ mod tests {
                     .find(|card| s.store.address(card.id) == Some("https://b.example/next"));
                 let next = next.unwrap_or_else(|| panic!("no page"));
                 assert_eq!(next.origin, m::Origin::Card(page));
+                // It was let go where the page lies, and lies beside it now.
+                let all: Vec<_> = canvas.cards.iter().map(|c| c.bounds.rect()).collect();
+                for (n, at) in all.iter().enumerate() {
+                    assert!(
+                        !all[n + 1..].iter().any(|other| other.overlaps(*at)),
+                        "{all:?}"
+                    );
+                }
                 let asks = canvas.bindings.anonymous.contains(&next.id);
                 assert!(!asks, "they mean to go there");
             });
