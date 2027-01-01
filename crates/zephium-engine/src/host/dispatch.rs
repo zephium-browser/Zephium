@@ -727,6 +727,10 @@ impl crate::WebviewEngine {
             }
             let last = view.last_suspend.get();
             Some(crate::MeasuredSleep {
+                #[cfg(feature = "check-app")]
+                trace: view.preview.trace.snapshot(),
+                #[cfg(feature = "check-app")]
+                capture: view.preview.trace.outstanding(),
                 state: host.measured_sleep(id),
                 suspended: actual,
                 retry_seconds: host.measured_retry(id),

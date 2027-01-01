@@ -1509,7 +1509,8 @@ impl EngineHost {
                 && self.stages.values().all(|stage| stage.allows_suspend(id))
                 && self.suspend_attempt_matches(id, &attempt)
                 && self.views.get(&id).is_some_and(|view| {
-                    !view.results_capture.as_ref().is_some_and(|c| c.is_open())
+                    !view.preview.busy()
+                        && !view.results_capture.as_ref().is_some_and(|c| c.is_open())
                         && discard_probe_identity_matches(
                             &view.event_permit,
                             &view.navigation,
@@ -1538,7 +1539,13 @@ impl EngineHost {
         #[cfg(all(debug_assertions, feature = "measure"))]
         attempt.was_visible.store(_shown, Ordering::Release);
         let weak = std::sync::Arc::downgrade(&attempt);
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        let preview = std::rc::Rc::downgrade(&self.views[&id].preview);
         let started = crate::platform::imp::try_suspend(core, move |suspended| {
+            #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+            if let Some(view) = preview.upgrade() {
+                view.trace.suspend(suspended);
+            }
             if let Some(attempt) = weak.upgrade() {
                 let _ = with_suspend_result(id, move |host| {
                     host.on_guarded_suspend_result(id, attempt, suspended)
@@ -1708,6 +1715,14 @@ impl EngineHost {
                         && !self.suspending.contains(id)
                         && !self.suspend_failed.contains(id)
                         && !self.suspend_uncertain.contains(id)
+                        && !self.views.get(id).is_some_and(|view| {
+                            let id = **id;
+                            let concealed = self.hidden.contains(&id)
+                                && self.stages.values().all(|stage| stage.allows_suspend(id));
+                            view.preview.wait_to_suspend(concealed, move || {
+                                let _ = with_suspend_result(id, |host| host.pump_suspends());
+                            })
+                        })
                 })
                 .copied()
                 .min();

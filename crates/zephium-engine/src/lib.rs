@@ -54,6 +54,10 @@ pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
 
 #[cfg(all(windows, debug_assertions, feature = "measure"))]
 pub struct MeasuredSleep {
+    #[cfg(feature = "check-app")]
+    pub trace: Vec<(u64, u64, &'static str, &'static str)>,
+    #[cfg(feature = "check-app")]
+    pub capture: Option<(&'static str, u64)>,
     pub state: &'static str,
     pub suspended: Option<bool>,
     pub retry_seconds: Option<u64>,

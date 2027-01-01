@@ -294,6 +294,7 @@ pub(crate) struct AgentOwnedView {
     work_human_active: Rc<Cell<bool>>,
     work_idle_completion: WorkIdleCompletion,
     work_suspend_pending: Rc<Cell<bool>>,
+    preview: Rc<super::preview::Preview>,
     work_activity_notify: Rc<dyn Fn()>,
     work_activity_panic: Rc<dyn Fn()>,
     work_network: Option<super::work_network::WorkNetworkPolicy>,
@@ -650,6 +651,9 @@ impl AgentOwnedView {
     pub(crate) fn work_native_activity_drained(&self) -> bool {
         !self.work_suspend_pending.get() && self.history.drained()
     }
+    pub(crate) fn work_lease_drained(&self) -> bool {
+        !self.preview.busy() && self.work_native_activity_drained()
+    }
     pub(crate) fn set_work_leased(&self, leased: bool) -> bool {
         self.work_leased.set(leased);
         self.set_work_native_active(leased || self.work_human_active.get())
@@ -687,9 +691,17 @@ impl AgentOwnedView {
             drop(timeout);
             completion(clean);
         }));
-        let admitted = self.set_work_native_active(false);
-        if !admitted || !self.work_suspend_pending.get() {
-            complete_work_idle(&pending, admitted);
+        self.progress_work_idle();
+    }
+    pub(crate) fn progress_work_idle(&self) {
+        if self.work_idle_completion.borrow().is_none() || self.work_suspend_pending.get() {
+            return;
+        }
+        let admitted = !self.work_leased.get()
+            && !self.work_human_active.get()
+            && self.set_work_native_active(false);
+        if !admitted || (!self.work_suspend_pending.get() && !self.preview.busy()) {
+            complete_work_idle(&self.work_idle_completion, admitted);
         }
     }
     fn set_work_native_active(&self, active: bool) -> bool {
@@ -697,6 +709,7 @@ impl AgentOwnedView {
             let _ = self
                 .view
                 .set_memory_usage_level(wry::MemoryUsageLevel::Normal);
+            self.preview.show();
             // SAFETY: retained controller and its core belong to the current STA; Resume cancels a late suspension.
             unsafe {
                 self.view
@@ -707,6 +720,16 @@ impl AgentOwnedView {
             }
         } else {
             let _ = self.view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+            if self.preview.busy() {
+                let notify = self.work_activity_notify.clone();
+                let panic = self.work_activity_panic.clone();
+                return self.preview.wait_to_suspend(true, move || {
+                    invoke_unit_callback(notify.as_ref(), panic.as_ref());
+                });
+            }
+            if super::preview::defer_hide(&self.view.controller()) {
+                return false;
+            }
             // SAFETY: the exact idle controller is hidden before invoking native suspension.
             if unsafe { self.view.controller().SetIsVisible(false) }.is_err() {
                 return false;
@@ -731,6 +754,7 @@ impl AgentOwnedView {
                     pending.set(false);
                     let active = leased.get() || human.get();
                     if active {
+                        super::preview::show(&controller);
                         // SAFETY: these exact retained interfaces stay on their owning STA until this callback drains.
                         let resumed = unsafe {
                             core.cast::<ICoreWebView2_3>()
@@ -965,6 +989,7 @@ impl AgentOwnedView {
             return Err(SemanticScreenshotNativeFailure::NotReady);
         };
         let native = self.view.webview();
+        let controller = self.view.controller();
         let capture_cancelled = cancelled.clone();
         let public = request.requires_public_page();
         crate::platform::semantic_pixel_privacy::guarded_model_capture(
@@ -979,6 +1004,7 @@ impl AgentOwnedView {
             move |completion| {
                 super::semantic_screenshot::capture_viewport(
                     &native,
+                    &controller,
                     request,
                     admitted_at,
                     capture_cancelled,
@@ -1055,6 +1081,9 @@ impl AgentOwnedView {
             }
             Ok(())
         }));
+        if self.preview.busy() {
+            return Err(AgentOwnedViewConstructionError::Native);
+        }
         // SAFETY: `core` and `handler` are live reference-counted COM
         // interfaces on the owning STA. WebView2 retains the one-shot handler
         // until completion; the host separately bounds and reconciles it.
@@ -1161,6 +1190,7 @@ impl AgentOwnedView {
         if self.semantic_is_live() {
             let _ = self.retire_semantic_runtime();
         }
+        self.preview.close();
         let result = self.view.close();
         if result.is_ok() && self.work_store_page_active {
             self.work_store_page_active = false;
@@ -1899,7 +1929,9 @@ where
         .with_default_context_menus(false)
         .with_environment(environment.clone());
     if work_navigation.is_none() {
-        builder = builder.with_navigation_presentation_guard(|| {});
+        builder = builder
+            .with_deferred_controller_hide(super::preview::after_conceal)
+            .with_navigation_presentation_guard(|| {});
     }
     // Work owns rendering through its presenter and exact preview callback.
     // Its navigation gate revokes semantic document/action authority before
@@ -1983,6 +2015,7 @@ where
     .map_err(|_| AgentOwnedViewConstructionError::Native)?;
     attest_hidden_owner(&view, expected_parent, viewport)?;
 
+    let preview = super::preview::Preview::attach(&view);
     let crash_observer = super::install_crash_handler(&view, move |failure| match failure {
         super::ProcessFailure::Renderer => match renderer_events.claim_renderer_loss() {
             Ok(true) => {
@@ -2063,6 +2096,7 @@ where
             work_human_active: Rc::new(Cell::new(false)),
             work_idle_completion: Rc::new(RefCell::new(None)),
             work_suspend_pending: Rc::new(Cell::new(false)),
+            preview,
             work_activity_notify,
             work_activity_panic,
             work_network,

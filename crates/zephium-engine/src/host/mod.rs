@@ -269,6 +269,8 @@ struct ObservedView {
     suspend_deadline: Option<crate::platform::imp::ContentPolicyTimeout>,
     #[cfg(target_os = "windows")]
     suspend_attempt: Option<Arc<discard::SuspendAttempt>>,
+    #[cfg(windows)]
+    preview: Rc<crate::platform::imp::preview::Preview>,
     #[cfg(all(windows, debug_assertions, feature = "measure"))]
     last_show: Rc<Cell<Option<&'static str>>>,
     #[cfg(all(windows, debug_assertions, feature = "measure"))]
@@ -448,6 +450,8 @@ impl Drop for ObservedView {
                 &crate::platform::imp::native_webview(&self.view),
             );
         }
+        #[cfg(windows)]
+        self.preview.close();
         self.event_permit.revoke();
         self.navigation.revoke();
         #[cfg(windows)]
@@ -495,6 +499,7 @@ impl ObservedView {
     #[cfg(target_os = "windows")]
     fn close_explicit(mut self) -> (Option<OwnedWindowsCleanupDebt>, bool) {
         use wry::WebViewExtWindows;
+        self.preview.close();
         self.event_permit.revoke();
         self.navigation.revoke();
         self.tracks.pending.clear();

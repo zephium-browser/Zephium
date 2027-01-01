@@ -30,6 +30,8 @@ mod certificates;
 mod composition_queue;
 pub use composition_queue::CompositionQueue;
 mod content_filter;
+#[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+mod day_trace;
 mod escape;
 pub(crate) mod sign_in;
 pub(crate) use escape::script as escape_script;
@@ -90,6 +92,7 @@ pub(crate) mod person;
 pub(crate) use apps::{external_app_name, open_external_app};
 mod page_memory;
 mod paint;
+pub(crate) mod preview;
 mod refused_frames;
 #[cfg(all(debug_assertions, feature = "measure"))]
 pub(crate) use page_memory::sample_renderer_data;
@@ -901,6 +904,13 @@ fn install_process_failure_handler(
     on_responsive: Option<Rc<dyn Fn(bool)>>,
 ) -> windows_core::Result<CrashObserver> {
     let core = webview.webview();
+    let preview = preview::find(&webview.controller()).map(|view| Rc::downgrade(&view));
+    let on_failure = move |failure| {
+        if let Some(view) = preview.as_ref().and_then(std::rc::Weak::upgrade) {
+            view.close();
+        }
+        on_failure(failure);
+    };
     let probing = Rc::new(Cell::new(false));
     let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
@@ -1107,9 +1117,8 @@ fn current_url_core(core: &ICoreWebView2) -> Option<String> {
 }
 
 pub fn enforce_navigation_pending(view: &wry::WebView) -> bool {
-    // Wry's ContentLoading guard has already hidden both the child HWND and
-    // controller. Re-drive the operation here so COM failure becomes an
-    // exact host lifecycle failure rather than best-effort presentation.
+    // The commit guard already concealed the page. Repeat the hide so a
+    // native refusal reaches the host. A picture keeps its original deadline.
     view.set_visible(false).is_ok()
 }
 
@@ -2882,7 +2891,7 @@ pub(crate) fn prepare_suspend(
     let shown = confirm_hidden(
         wanted_hidden,
         || controller_visible(&controller),
-        || unsafe { controller.SetIsVisible(false) }.is_ok(),
+        || !preview::defer_hide(&controller) && unsafe { controller.SetIsVisible(false) }.is_ok(),
     )?;
     Some((core, shown))
 }
@@ -2907,14 +2916,20 @@ pub(crate) fn resume(view: &wry::WebView, shown: impl FnOnce()) -> Option<bool> 
         return None;
     }
     let controller = view.controller();
-    if controller_visible(&controller) != Some(false)
-        || unsafe { controller.SetIsVisible(true) }.is_err()
-    {
+    let owner = preview::find(&controller)?;
+    if controller_visible(&controller) != Some(false) || !owner.hidden() {
+        return Some(false);
+    }
+    #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+    owner.trace.visible(true);
+    if unsafe { controller.SetIsVisible(true) }.is_err() {
         return Some(false);
     }
     shown();
     Some(
-        unsafe { controller.SetIsVisible(false) }.is_ok()
+        owner.hidden()
+            && !preview::defer_hide(&controller)
+            && unsafe { controller.SetIsVisible(false) }.is_ok()
             && controller_visible(&controller) == Some(false),
     )
 }

@@ -10,6 +10,11 @@ use zephium_core::ports::engine::{
 const PAGE_FRAME_SCRIPT: &str = include_str!("page_frame.js");
 const PAGE_PICTURE_SCRIPT: &str = include_str!("page_picture.js");
 
+#[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+thread_local! {
+    static OMIT_PREVIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What a page says of one of its own pictures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PagePicture {
@@ -91,6 +96,11 @@ pub enum ResultsFrame {
 }
 
 impl crate::WebviewEngine {
+    #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+    pub fn measure_without_previews(&self, omit: bool) {
+        OMIT_PREVIEWS.set(omit);
+    }
+
     /// Only the throwaway results view may hide decorations for capture.
     pub fn read_hidden_results(
         &self,
@@ -391,7 +401,7 @@ impl EngineHost {
             if self
                 .stages
                 .get(&target.window)
-                .is_some_and(|stage| stage.has_view(target.id))
+                .is_some_and(|stage| stage.prepare_tab_preview(target.id, false))
             {
                 crate::platform::imp::tab_preview::capture_background(
                     &view.view,
@@ -413,6 +423,11 @@ impl EngineHost {
                 .navigation
                 .matches_committed_snapshot(epoch, &checked_url)
         {
+            done(None);
+            return;
+        }
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        if !screen && OMIT_PREVIEWS.get() {
             done(None);
             return;
         }
