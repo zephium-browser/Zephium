@@ -22,9 +22,11 @@ pub(super) enum From {
     Picture(String),
     /// The one a page names as its own.
     Page(String),
+    /// The streets around a place nobody has a picture of.
+    Around { at: [String; 2], dark: bool },
 }
 
-struct Ready {
+pub(super) struct Ready {
     image: Arc<RenderImage>,
     ground: Option<gpui::Hsla>,
     /// All of a thing is there, and nothing else.
@@ -99,11 +101,27 @@ impl Looks {
     }
 }
 
+/// What was drawn here is shown as it is.
+pub(super) fn drawn(image: Arc<RenderImage>) -> Ready {
+    Ready {
+        image,
+        ground: None,
+        whole: false,
+        at: Instant::now(),
+    }
+}
+
 impl MadeView {
     /// Whether one of these shows something, or may still.
     pub(super) fn may_show(&self, of: &[From]) -> bool {
         let Looks { ready, failed, .. } = &self.looks;
-        let may_come = |from: &From| self.looks.reader.is_some() && !failed.contains(from);
+        let may_come = |from: &From| {
+            let can = match from {
+                From::Around { .. } => self.has_maps(),
+                _ => self.looks.reader.is_some(),
+            };
+            can && !failed.contains(from)
+        };
         of.iter()
             .any(|from| ready.contains_key(from) || may_come(from))
     }
@@ -150,6 +168,10 @@ impl MadeView {
     }
 
     fn fetch(&mut self, from: &From, cx: &mut Context<Self>) -> bool {
+        if let From::Around { at, .. } = from {
+            let drawn = self.around(at, cx);
+            return drawn.is_some_and(|drawn| self.take_in(from, drawn, cx));
+        }
         let Some(reader) = self.looks.reader.clone() else {
             return false;
         };
@@ -157,33 +179,47 @@ impl MadeView {
             // It is asked again when one of the others is there.
             return true;
         }
-        let (From::Picture(url) | From::Page(url)) = from;
-        let Ok(url) = Url::parse(url) else {
+        let url = match from {
+            From::Picture(url) | From::Page(url) => Url::parse(url).ok(),
+            From::Around { .. } => None,
+        };
+        let Some(url) = url else {
             self.looks.failed.insert(from.clone());
             return false;
         };
-        let (key, page) = (from.clone(), matches!(from, From::Page(_)));
+        let page = matches!(from, From::Page(_));
         let dark = cx.look().is_dark();
+        let found = beside(TIME, async move {
+            let picture = match page {
+                true => reader.of_page(&url).await.ok()?,
+                false => Picture {
+                    url,
+                    width: None,
+                    height: None,
+                    shape: None,
+                },
+            };
+            let bytes = reader.fetch(&picture).await.ok()?.image().bytes;
+            let read = tokio::task::spawn_blocking(move || {
+                let pixels = crate::media::pixels(&bytes, SIDE)?;
+                let small = pixels.width().min(pixels.height()) < SMALLEST;
+                (!small).then(|| stood(pixels, dark))
+            });
+            read.await.ok()?
+        });
+        self.take_in(from, found, cx)
+    }
+
+    /// Shows a picture as soon as it is there.
+    fn take_in(
+        &mut self,
+        from: &From,
+        found: impl Future<Output = Option<Ready>> + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = from.clone();
         let task = cx.spawn(async move |this, cx| {
-            let found = beside(TIME, async move {
-                let picture = match page {
-                    true => reader.of_page(&url).await.ok()?,
-                    false => Picture {
-                        url,
-                        width: None,
-                        height: None,
-                        shape: None,
-                    },
-                };
-                let bytes = reader.fetch(&picture).await.ok()?.image().bytes;
-                let read = tokio::task::spawn_blocking(move || {
-                    let pixels = crate::media::pixels(&bytes, SIDE)?;
-                    let small = pixels.width().min(pixels.height()) < SMALLEST;
-                    (!small).then(|| stood(pixels, dark))
-                });
-                read.await.ok()?
-            })
-            .await;
+            let found = found.await;
             let _ = this.update(cx, |this, cx| {
                 this.looks.coming.remove(&key);
                 match found {

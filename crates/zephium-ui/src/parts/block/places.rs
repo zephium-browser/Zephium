@@ -18,6 +18,8 @@ pub struct Pin {
     /// It is one of the stops of the days and has a number.
     pub numbered: bool,
     pub strong: bool,
+    /// It is where they have to get to from the others.
+    pub reach: bool,
     pub part: usize,
 }
 
@@ -45,6 +47,8 @@ pub struct Places {
 
 const PIN: f32 = 24.;
 const IN: f32 = 8.;
+/// The dot before the name of a place they have to get to.
+const DOT: f32 = 8.;
 /// A picture on the map, its rim, and the number at its foot.
 const ROUND: f32 = 40.;
 const RIM: f32 = 2.;
@@ -62,7 +66,8 @@ impl Places {
         }
         let says = crate::parts::found::width(&pin.says, text::label(), cx);
         let least = if pin.says.is_empty() { MARK } else { PIN };
-        ((says + 2. * IN).max(least), least)
+        let dot = if pin.reach { DOT + 6. } else { 0. };
+        ((says + 2. * IN + dot).max(least), least)
     }
 
     /// Where each stands, so that none hides another: those that would are
@@ -140,6 +145,10 @@ impl Places {
             el.flex()
                 .items_center()
                 .justify_center()
+                .when(pin.reach, |el| {
+                    let dot = div().size(s.at(DOT)).rounded_full().bg(look.ink.primary);
+                    el.gap(s.at(6.)).child(dot.flex_none())
+                })
                 .child(says(text::label()))
         };
         div()

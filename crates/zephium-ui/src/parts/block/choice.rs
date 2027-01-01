@@ -17,6 +17,8 @@ pub struct Pick {
     pub role: SharedString,
     pub why: SharedString,
     pub price: Val,
+    /// The price as its page has it, where that is in another money.
+    pub own: SharedString,
     pub rating: Val,
     pub facts: Vec<(SharedString, Val)>,
     pub picture: Still,
@@ -300,11 +302,25 @@ impl Choice {
         pressed(("pick", at), name, card, Deed::Open(at), &self.does, look)
     }
 
+    /// What stands small behind a price: what it is for, and how its page has
+    /// it where that is in another money.
+    fn per(&self, pick: &Pick) -> Option<SharedString> {
+        let both = (!self.per.is_empty(), !pick.own.is_empty());
+        let says = match both {
+            _ if pick.price == Val::None => return None,
+            (false, false) => return None,
+            (true, false) => self.per.clone(),
+            (false, true) => pick.own.clone(),
+            (true, true) => format!("{}  \u{b7}  {}", self.per, pick.own).into(),
+        };
+        Some(says)
+    }
+
     fn foot(&self, pick: &Pick, room: f32, look: &Look, cx: &App) -> Div {
         let s = self.scale;
         let price = val(&pick.price, text::large(), look.ink.primary, 96., look, s);
-        let per = (pick.price != Val::None && !self.per.is_empty())
-            .then(|| say(self.per.clone(), text::body(), 1, look.ink.tertiary, s));
+        let per = self.per(pick);
+        let per = per.map(|per| say(per, text::body(), 1, look.ink.tertiary, s));
         div()
             .mt_auto()
             .h(s.at(Self::under(pick)))
@@ -338,8 +354,8 @@ impl Choice {
         let aside = if is_seen { OTHER } else { 0. };
         let room = wide - aside - 2. * 14.;
         let price = val(&pick.price, text::label(), look.ink.primary, 48., look, s);
-        let per = (pick.price != Val::None && !self.per.is_empty())
-            .then(|| say(self.per.clone(), text::small(), 1, look.ink.tertiary, s));
+        let per = self.per(pick);
+        let per = per.map(|per| say(per, text::small(), 1, look.ink.tertiary, s));
         let rating = rated(&pick.rating, look, s);
         let name = fit(&pick.name, text::label(), room, 1, cx);
         let why = fit(pick.told_small(), text::small(), room, 2, cx);

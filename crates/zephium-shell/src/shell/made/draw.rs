@@ -79,6 +79,14 @@ fn told(text: &str) -> SharedString {
     regional(text).into()
 }
 
+/// Whose word a price is, with the price as they have it.
+fn with_own(mut of: Whose, own: SharedString) -> Whose {
+    if !own.is_empty() {
+        of.name = format!("{own}  \u{b7}  {}", of.name).into();
+    }
+    of
+}
+
 fn page(cell: &Cell) -> Option<u16> {
     match cell {
         Cell::Is { page, .. } => page.filter(|n| *n > 0),
@@ -229,10 +237,10 @@ impl MadeView {
         let map = matches!(made.what, What::Map(_));
         let known = matches!(&made.what, What::Compare(compare) if compare.known);
         let items = made.items().iter().filter(move |_| !map && !known);
-        let items = items.map(|item| self.pictures_of(item.is()));
+        let items = items.map(|item| self.pictures_of(item.is(), true));
         // What is on a map looks there as it does where it stands.
         let placed = map.then(|| self.board().places(made)).into_iter().flatten();
-        let placed = placed.map(|place| self.pictures_of(&place.item));
+        let placed = placed.map(|place| self.pictures_of(&place.item, false));
         let stops = match &made.what {
             What::Days(days) => days.days.as_slice(),
             _ => &[],
@@ -245,7 +253,7 @@ impl MadeView {
             .iter()
             .flat_map(|d| &d.stops)
             .map(move |stop| match stop.seen {
-                true => self.pictures_of(&stop.item(place)),
+                true => self.pictures_of(&stop.item(place), false),
                 false => (vec![], false),
             });
         items.chain(stops).chain(placed)
@@ -254,7 +262,7 @@ impl MadeView {
     /// Only what shows this very thing: a page about it alone, whichever of
     /// those that were read, and what is generally known of it. A page about
     /// many shows any of them, and one would see the wrong hotel.
-    fn pictures_of(&self, item: &Item) -> (Vec<From>, bool) {
+    fn pictures_of(&self, item: &Item, streets: bool) -> (Vec<From>, bool) {
         let board = self.board();
         let own = item.page.and_then(|n| usize::from(n).checked_sub(1));
         let own = own.and_then(|n| self.sources.get(n));
@@ -270,6 +278,12 @@ impl MadeView {
         let known = board.thing(item).into_iter().flat_map(|t| &t.pictures);
         let known = known.chain(board.seen(item));
         let known = known.cloned().map(From::Picture);
+        // Where nobody has a picture of a place, one sees where it is.
+        let at = board.thing(item).and_then(|t| t.at);
+        let around = at.filter(|_| streets).map(|(lat, lon)| From::Around {
+            at: [lat, lon].map(|part| format!("{part:.5}")),
+            dark: self.dark,
+        });
         // A page that tells of a city shows whatever it is about: a plane, a
         // chart. A page that sells a thing shows the thing.
         match item.kind {
@@ -278,6 +292,7 @@ impl MadeView {
             }
             _ => out.extend(known),
         }
+        out.extend(around);
         (out, board.seen_comes(item))
     }
 
@@ -297,6 +312,17 @@ impl MadeView {
         cx: &App,
     ) -> Drawn {
         let board = self.board();
+        // What is paid in another money stands in theirs, and as the page has
+        // it small beside it.
+        let val = |cell: &Cell| match board.theirs(cell) {
+            Some(theirs) => Val::Is(regional(&theirs).into()),
+            None => val(cell),
+        };
+        let own = |cell: &Cell| -> SharedString {
+            let is_other = board.theirs(cell).is_some();
+            let own = cell.text().filter(|_| is_other).map(regional);
+            own.unwrap_or_default().into()
+        };
         let name: SharedString = made.title.clone().into();
         let still = |n: usize| stills.get(n).cloned().unwrap_or(Still::None);
         let amount = |a: &Amount, page: Option<u16>| zephium_ui::parts::block::Amount {
@@ -342,7 +368,7 @@ impl MadeView {
                             true => val(&board.amount_of(made, item)),
                             false => times(val(&price)),
                         },
-                        of: self.whose(from),
+                        of: with_own(self.whose(from), own(&price)),
                         picture: still(i),
                         among: (item.now, item.others.len() + 1),
                         wide: TILE,
@@ -353,9 +379,10 @@ impl MadeView {
                         scale: s,
                     }
                 };
-                let left = worked.left.as_ref().map(|(amount, over)| match over {
-                    true => format!("{} over", regional(amount)),
-                    false => format!("{} left", regional(amount)),
+                let left = worked.left.as_ref().map(|(amount, over)| {
+                    let theirs = board.in_theirs(amount);
+                    let amount = regional(theirs.as_deref().unwrap_or(amount));
+                    format!("{amount} {}", if *over { "over" } else { "left" })
                 });
                 let unpriced = match worked.unpriced {
                     0 => String::new(),
@@ -404,7 +431,7 @@ impl MadeView {
                     cells: { row.cells.iter() }
                         .map(|cell| Measured {
                             value: val(&cell.value),
-                            note: SharedString::default(),
+                            note: own(&cell.value),
                             part: cell.part,
                             best: cell.best,
                         })
@@ -446,7 +473,18 @@ impl MadeView {
                     let facts = item.facts.iter().map(|(name, value)| {
                         (name.clone(), board.value(value, Some(made), Some(item)))
                     });
+                    let away = board.away(made, item);
+                    let away = away.map(|(name, far)| {
+                        let text = blocks::distance(far);
+                        let value = Cell::Is {
+                            text,
+                            page: None,
+                            guess: false,
+                        };
+                        (name, value)
+                    });
                     let facts = sky
+                        .chain(away)
                         .chain(facts)
                         .map(|(name, value)| (name.into(), val(&value)));
                     Pick {
@@ -456,6 +494,7 @@ impl MadeView {
                         rating: val(&board.value(&item.rating, None, Some(item))),
                         of: self.whose(page(&price).or(item.page)),
                         price: val(&price),
+                        own: own(&price),
                         facts: facts.collect(),
                         picture: still(i),
                     }
@@ -524,15 +563,21 @@ impl MadeView {
                     takes: leg.takes.clone().into(),
                     stops: leg.stops.clone().into(),
                 };
-                let all = journey.ways.iter().map(|way| Ticket {
-                    by: Whose {
-                        name: way.by.clone().into(),
-                        icon: self.whose(way.page).icon,
-                    },
-                    price: val(&board.value(&way.price, Some(made), None)),
-                    note: told(&way.note),
-                    legs: way.legs.iter().map(leg).collect(),
-                    shelf: Shelf::default(),
+                let all = journey.ways.iter().map(|way| {
+                    let price = board.value(&way.price, Some(made), None);
+                    let notes = [own(&price), told(&way.note)];
+                    let notes = notes.iter().filter(|n| !n.is_empty());
+                    let notes: Vec<_> = notes.map(|n| n.as_str()).collect();
+                    Ticket {
+                        by: Whose {
+                            name: way.by.clone().into(),
+                            icon: self.whose(way.page).icon,
+                        },
+                        price: val(&price),
+                        note: notes.join("  \u{b7}  ").into(),
+                        legs: way.legs.iter().map(leg).collect(),
+                        shelf: Shelf::default(),
+                    }
                 });
                 Drawn::Tickets(Tickets {
                     name,
@@ -655,12 +700,13 @@ impl MadeView {
                 let said = |of: fn(&zephium_core::thing::Thing) -> &String| {
                     known.map(|t| of(t).clone()).unwrap_or_default()
                 };
-                let own = item.facts.iter().map(|(name, value)| {
+                let facts = item.facts.iter().map(|(name, value)| {
                     let value = board.value(value, Some(made), Some(item));
                     (name.clone().into(), val(&value))
                 });
                 let more = known.into_iter().flat_map(|t| &t.facts);
                 let more = more.map(|(name, value)| (name.clone().into(), value.clone().into()));
+                let price = board.price(item);
                 let mut of = self.whose(item.page);
                 if of.name.is_empty()
                     && let Some(credit) = known.and_then(|t| t.from.first())
@@ -675,10 +721,10 @@ impl MadeView {
                         false => item.why.clone().into(),
                     },
                     words: said(|t| &t.words).into(),
-                    price: val(&board.price(item)),
+                    price: val(&price),
                     picture: still(0),
-                    facts: own.chain(more).take(6).collect(),
-                    of,
+                    facts: facts.chain(more).take(6).collect(),
+                    of: with_own(of, own(&price)),
                     wide: ONE,
                     does,
                     scale: s,

@@ -95,7 +95,68 @@ impl Grounds {
     }
 }
 
+/// How large the streets around one place are drawn, and how far from it they
+/// go, in degrees: as far as one walks in a few minutes.
+const ROUND: f32 = 280.;
+const NEAR: f64 = 0.006;
+/// A dot where it is, and its rim.
+const DOT: f32 = 6.;
+const RIM: f32 = 3.;
+
+/// A dot in the middle of a piece of map.
+fn dotted(image: &mut image::RgbaImage, [ink, rim]: [[u8; 4]; 2]) {
+    let middle = (image.width() as f32 / 2., image.height() as f32 / 2.);
+    let most = (DOT + RIM) * SHARP;
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let far = (x as f32 + 0.5 - middle.0).hypot(y as f32 + 0.5 - middle.1);
+        if far > most + 1. {
+            continue;
+        }
+        let over = |colour: [u8; 4], part: f32, pixel: &mut image::Rgba<u8>| {
+            let part = part.clamp(0., 1.);
+            for (under, on) in pixel.0.iter_mut().zip(colour).take(3) {
+                *under = (f32::from(*under) * (1. - part) + f32::from(on) * part) as u8;
+            }
+        };
+        over(rim, most - far + 0.5, pixel);
+        over(ink, DOT * SHARP - far + 0.5, pixel);
+    }
+}
+
 impl MadeView {
+    pub(super) fn has_maps(&self) -> bool {
+        self.grounds.atlas.is_some()
+    }
+
+    /// The streets around a place, with a dot where it is.
+    pub(super) fn around(
+        &self,
+        at: &[String; 2],
+        cx: &App,
+    ) -> Option<impl Future<Output = Option<super::looks::Ready>> + 'static> {
+        let atlas = self.grounds.atlas.clone()?;
+        let [lat, lon] = at.each_ref().map(|part| part.parse::<f64>());
+        let (lat, lon) = (lat.ok()?, lon.ok()?);
+        let corners = [(lat - NEAR, lon), (lat + NEAR, lon)];
+        let frame = Frame::around(&corners, ROUND, ROUND, 0.);
+        let look = cx.look();
+        let colours = [look.ink.primary, look.tone.overlay].map(|colour| {
+            let c = gpui::Rgba::from(colour);
+            [c.r, c.g, c.b, c.a].map(|part| (part * 255.).round() as u8)
+        });
+        let (inks, language) = (inks(cx), self.language.clone());
+        Some(super::looks::beside(Duration::from_secs(9), async move {
+            let drawn = atlas.draw(&frame, &inks, SHARP, &language).await?;
+            let drawn = tokio::task::spawn_blocking(move || {
+                let mut pixels = image::RgbaImage::from_raw(drawn.wide, drawn.high, drawn.rgba)?;
+                dotted(&mut pixels, colours);
+                let image = Arc::new(crate::media::render(pixels));
+                Some(super::looks::drawn(image))
+            });
+            drawn.await.ok()?
+        }))
+    }
+
     /// Has the ground of a map drawn, once everything on it is known.
     pub(super) fn prepare(&mut self, made: &Made, cx: &mut Context<Self>) {
         let Some((mut ground, atlas)) = self.wanted(made, cx) else {
@@ -188,16 +249,30 @@ impl MadeView {
         does: Option<Does>,
         s: Scale,
     ) -> Places {
-        let places = self.board().places(made);
+        let board = self.board();
+        let places = board.places(made);
         let ground = self.grounds.all.get(&made.id);
+        let named = places.iter().all(|p| board.price(&p.item).text().is_none());
+        let shows = match &made.what {
+            What::Map(map) => map.shows.as_slice(),
+            _ => &[],
+        };
         let pin = |(part, place): (usize, &blocks::Place)| {
             let at = ground?.frame.place(place.at?);
-            let price = self.board().price(&place.item);
-            let says = match place.number {
-                Some(n) => (n + 1).to_string(),
-                None => price.text().map_or(String::new(), |p| {
-                    zephium_host::cards::runs::regional(p).to_string()
-                }),
+            let price = board.price(&place.item);
+            let theirs = board.theirs(&price);
+            let price = theirs.as_deref().or(price.text());
+            // One that is among the places they choose from, or the one they
+            // have to get to from each of them.
+            let reach = place.number.is_none() && place.block == made.id && !shows.is_empty();
+            let says = match (place.number, price) {
+                (Some(n), _) => (n + 1).to_string(),
+                (None, Some(price)) => zephium_host::cards::runs::regional(price).to_string(),
+                (None, None) if named || reach => {
+                    let name = place.item.name.split([',', '(']).next();
+                    name.unwrap_or_default().trim().to_owned()
+                }
+                (None, None) => String::new(),
             };
             Some(Pin {
                 at,
@@ -206,6 +281,7 @@ impl MadeView {
                 picture: stills.get(part).cloned().unwrap_or(Still::None),
                 numbered: place.number.is_some(),
                 strong: place.taken,
+                reach,
                 part,
             })
         };
