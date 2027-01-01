@@ -359,8 +359,8 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
-        self.answer_shown("finished answer in sight").await?;
-        self.picture("13-agent", None).await?;
+        self.answer_shown("finished answer in sight", "13-agent")
+            .await?;
         self.check_answer()?;
         let (runs, key, id) = self
             .update(|s, _, cx| {
@@ -412,8 +412,10 @@ impl<H: Capture> Check<'_, H> {
     /// where all of it is seen for that, down to its last row. It is smaller
     /// still, as far as one can read, only where its columns, or the question
     /// beside it, are wider than the canvas.
-    async fn answer_shown(&mut self, name: &str) -> Result<()> {
+    async fn answer_shown(&mut self, name: &str, picture: &str) -> Result<()> {
         self.pause(1200).await;
+        // Also where it is not as it should be: that is to be looked at.
+        self.picture(picture, None).await?;
         let (shown, how) = self.update(|s, _, cx| {
             let canvas = s.canvas.read(cx);
             let (camera, area) = (canvas.camera(), s.area());
@@ -473,8 +475,7 @@ impl<H: Capture> Check<'_, H> {
             let before = s.answer_layer.read(cx).history.last()?;
             Some(before.read(cx).doc.as_ref()?.0.card)
         })?;
-        self.answer_shown("new answer in sight").await?;
-        self.picture("15-again", None).await?;
+        self.answer_shown("new answer in sight", "15-again").await?;
         ensure!(record(
             "asked again for the new budget",
             came && joined == Some(first) && script.calls() == calls + 1,
