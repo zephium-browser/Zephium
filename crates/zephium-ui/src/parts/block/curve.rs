@@ -2,7 +2,6 @@
 //! and where two lines meet is marked.
 
 use super::*;
-use crate::parts::found::width;
 use crate::tokens::line;
 use gpui::{canvas, point, px, IntoElement, PathBuilder, RenderOnce};
 
@@ -35,8 +34,11 @@ const UNDER: f32 = 30.;
 const ENDS: f32 = 148.;
 const AWAY: f32 = 14.;
 const DOT: f32 = 9.;
-/// What is read at one step.
-const READS: f32 = 150.;
+/// What is read at one step: at most so wide, its edge, and what keeps a name
+/// from its amount.
+const READS: f32 = 240.;
+const IN: f32 = 10.;
+const APART: f32 = 16.;
 
 impl Curve {
     pub const WIDE: f32 = 760.;
@@ -193,7 +195,7 @@ impl RenderOnce for Curve {
             let (high, _) = self.lines.first()?.points.get(at)?;
             let name = self.steps.get(at)?;
             let (left, top) = (self.left(at), Self::top(*high));
-            let wide = width(name, text::label(), cx) + 2.;
+            let wide = room_for(name, text::label(), cx);
             // On the side where the upper of the two lines is lower.
             let upper = |at: usize| {
                 let two = self.lines.iter().take(2);
@@ -218,46 +220,54 @@ impl RenderOnce for Curve {
             ])
         });
         // One goes over it and reads what each line is at that step.
+        let wide = |words: &SharedString| room_for(words, text::small(), cx);
+        let said = self.lines.iter().flat_map(|line| &line.points);
+        let said = said.map(|(_, said)| wide(said)).fold(0., f32::max);
+        let names = self.lines.iter().map(|line| wide(&line.name));
+        let names = names.fold(0., f32::max);
+        let names = names.min(READS - 2. * IN - APART - said);
+        let reads_wide = names + APART + said + 2. * IN;
         let many = self.many();
         let strip = Self::RUN / (many.max(2) - 1) as f32;
         let strips = (0..many).map(|at| {
             let group = SharedString::from(format!("step-{at}"));
             let left = self.left(at);
+            let begins = (left - strip / 2.).max(0.);
             let shown = |el: Div| {
                 el.opacity(0.)
                     .group_hover(group.clone(), |el| el.opacity(1.))
             };
             let reads = self.lines.iter().zip(inks).filter_map(|(line, (ink, _))| {
                 let (_, said) = line.points.get(at)?;
-                let row = div().flex().justify_between().gap(s.at(12.));
-                let name = fit(&line.name, text::small(), READS * 0.5, 1, cx);
+                let row = div().flex().justify_between().gap(s.at(APART));
+                let name = fit(&line.name, text::small(), names, 1, cx);
                 let name = say(name, text::small(), 1, look.ink.tertiary, s);
                 let said = say(said.clone(), text::small(), 1, ink, s).figures();
                 Some(row.child(name).child(said))
             });
             let reads: Vec<_> = reads.collect();
-            let from = match left + READS + AWAY > Self::WIDE {
-                true => left - READS - AWAY,
+            let from = match left + reads_wide + AWAY > Self::RUN {
+                true => left - reads_wide - AWAY,
                 false => left + AWAY,
             };
             let dots = { self.lines.iter().zip(inks) }.filter_map(|(line, (ink, _))| {
                 let (high, _) = line.points.get(at)?;
-                Some(shown(dot(left, Self::top(*high), ink)))
+                Some(shown(dot(left - begins, Self::top(*high) - OVER, ink)))
             });
             let dots: Vec<_> = dots.collect();
             let stand = div()
                 .absolute()
-                .left(s.at(left))
-                .top(s.at(OVER))
+                .left(s.at(left - begins))
+                .top_0()
                 .w(line::edge())
-                .h(s.at(HIGH))
+                .h_full()
                 .bg(look.ink.tertiary.opacity(0.5));
             let card = div()
                 .absolute()
-                .left(s.at(from))
-                .top(s.at(OVER + 8.))
-                .w(s.at(READS))
-                .p(s.at(10.))
+                .left(s.at(from - begins))
+                .top(s.at(8.))
+                .w(s.at(reads_wide))
+                .p(s.at(IN))
                 .rounded(s.of(radius::groove()))
                 .bg(look.tone.raised)
                 .shadow(look.shadow(crate::tokens::Depth::Card))
@@ -269,18 +279,16 @@ impl RenderOnce for Curve {
                     s,
                 ))
                 .children(reads);
-            let over = div()
-                .absolute()
-                .left(s.at((left - strip / 2.).max(0.)))
-                .top(s.at(OVER))
-                .w(s.at(strip))
-                .h(s.at(HIGH));
             div()
                 .group(group.clone())
+                .absolute()
+                .left(s.at(begins))
+                .top(s.at(OVER))
+                .w(s.at(strip))
+                .h(s.at(HIGH))
                 .child(shown(stand))
                 .children(dots)
                 .child(shown(card))
-                .child(over)
         });
         let strips: Vec<_> = strips.collect();
         let under = |at: usize, right: bool| {

@@ -2,7 +2,6 @@
 //! and once more the other way round.
 
 use super::*;
-use crate::parts::found::width;
 use crate::sign::{Glyph, Sign};
 use crate::tokens::line;
 use gpui::{IntoElement, RenderOnce};
@@ -61,8 +60,8 @@ impl Table {
                 .rows
                 .iter()
                 .filter_map(|row| row.cells.get(column - 1)?.known());
-            let said = said.map(|words| width(words, text::body(), cx));
-            let head = width(&self.columns[column], text::small(), cx) + SIGN + 4.;
+            let said = said.map(|words| room_for(words, text::body(), cx));
+            let head = room_for(&self.columns[column], text::small(), cx) + SIGN + 4.;
             said.fold(head, f32::max).min(most).ceil() + 2.
         });
         let cells: Vec<_> = cells.collect();
@@ -70,8 +69,8 @@ impl Table {
         let names = self
             .rows
             .iter()
-            .map(|row| width(&row.name, text::body(), cx));
-        let head = width(&self.columns[0], text::small(), cx) + SIGN + 4.;
+            .map(|row| room_for(&row.name, text::label(), cx));
+        let head = room_for(&self.columns[0], text::small(), cx) + SIGN + 4.;
         let names = names.fold(head, f32::max).ceil() + 2.;
         let more = (rest - names).max(0.) / many as f32;
         let cells = cells.into_iter().map(|wide| wide + more);
@@ -162,6 +161,7 @@ impl RenderOnce for Table {
             let said = std::iter::once(entry.name.clone()).chain(cells);
             let said: Vec<_> = said.map(|said| said.to_string()).collect();
             let does = self.does.clone().filter(|_| entry.opens);
+            let el = el.when(does.is_some(), |el| el.hover(|el| el.bg(look.fill.quiet)));
             pressed(
                 ("row", entry.at),
                 said.join(", "),

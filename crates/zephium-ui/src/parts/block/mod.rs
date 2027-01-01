@@ -165,6 +165,11 @@ fn whose(of: &Whose, wide: f32, look: &Look, s: Scale, cx: &App) -> Div {
         .child(say(name, text::small(), 1, look.ink.tertiary, s))
 }
 
+/// As wide as some words need it to stand on one line, from far as well.
+fn room_for(words: &str, step: Step, cx: &App) -> f32 {
+    (super::found::width(words, step, cx) * 1.03).ceil() + 1.
+}
+
 /// `el` that does something when it is pressed, or reached with the keys. It is
 /// called `name` where it is read aloud.
 fn pressed(

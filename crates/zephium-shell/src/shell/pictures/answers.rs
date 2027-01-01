@@ -655,6 +655,42 @@ fn goes_on(shots: &mut Shots, kept: &mut Kept, next: &mut Kept) -> anyhow::Resul
     shots.take(&format!("{name}-on-all"))
 }
 
+fn hand(shots: &mut Shots, at: &str) -> anyhow::Result<()> {
+    use gpui::{point, px, MouseButton, PlatformInput};
+    let at_press = at.trim_end_matches('!');
+    let (x, y) = at_press.split_once(',').unwrap_or_default();
+    let position = point(px(x.parse()?), px(y.parse()?));
+    let button = MouseButton::Left;
+    let moves = PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position,
+        ..Default::default()
+    });
+    let down = PlatformInput::MouseDown(gpui::MouseDownEvent {
+        button,
+        position,
+        click_count: 1,
+        ..Default::default()
+    });
+    let up = PlatformInput::MouseUp(gpui::MouseUpEvent {
+        button,
+        position,
+        click_count: 1,
+        ..Default::default()
+    });
+    let does = match at.ends_with('!') {
+        true => vec![moves, down, up],
+        false => vec![moves],
+    };
+    for event in does {
+        let window = shots.bench.window;
+        shots.bench.cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(event, cx);
+        })?;
+        shots.rest()?;
+    }
+    Ok(())
+}
+
 pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
     let dir = PathBuf::from(std::env::var("ZEPHIUM_ANSWERS").unwrap_or_default());
     let only = std::env::var("ZEPHIUM_ANSWER").unwrap_or_default();
@@ -751,6 +787,19 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
             })?;
             shots.rest()?;
             shots.take(&format!("{}-end", kept.name))?;
+        }
+        // With the pointer at "x,y" of the window, pressed there with "x,y!".
+        if state == "hand" {
+            shots
+                .bench
+                .update(|s, w, cx| put(s, &mut kept, At::Done, w, cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| give(s, &kept, cx))?;
+            shots.rest()?;
+            hand(shots, &std::env::var("ZEPHIUM_HAND").unwrap_or_default())?;
+            shots.take(&format!("{}-hand", kept.name))?;
         }
         if state == "comes" {
             comes(shots, &mut kept)?;
