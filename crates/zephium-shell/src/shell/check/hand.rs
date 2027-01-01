@@ -63,16 +63,16 @@ impl<H: Capture> Check<'_, H> {
 
     /// Where that is once the canvas has stopped.
     async fn rests_at(&mut self, page: CardId, at: (f64, f64)) -> Result<Point<Pixels>> {
-        let mut was = self.point_in(page, at)?;
-        for _ in 0..40 {
+        let mut was = None;
+        for _ in 0..50 {
             self.pause(120).await;
-            let now = self.point_in(page, at)?;
-            if now == was {
-                break;
+            // It is only there again once the view has come to it.
+            match (self.point_in(page, at).ok(), was) {
+                (Some(now), Some(before)) if now == before => return Ok(now),
+                (now, _) => was = now,
             }
-            was = now;
         }
-        Ok(was)
+        self.point_in(page, at)
     }
 
     /// Presses there, holds on for a moment as a person does, and takes it

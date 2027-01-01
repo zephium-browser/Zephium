@@ -247,6 +247,7 @@ fn link_to(name: &str, url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CanvasBounds as _;
     use crate::shell::bench::run;
     use gpui::{point, px};
 
