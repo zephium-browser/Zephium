@@ -57,6 +57,38 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What a system says whose known holes are open: in the bell, and here.
+pub(super) fn behind(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::shell::places::{system_is, Panel};
+    use zephium_core::{behind::Behind, macos, webview2};
+    field::pages(shots)?;
+    tools::page(shots)?;
+    let old = webview2::WebView2Version::stable(157, 0, 4341, 46);
+    let (old, due) = webview2::assess_runtime(&old.to_string(), u64::MAX)?;
+    for (name, is) in [
+        ("macos", macos::behind("27.2.1", "27.2", "1", "1")),
+        ("safari", macos::behind("15.8.5", "27.2", "1", "1")),
+        ("sonoma", macos::behind("14.8.10", "26.6.1", "1", "1")),
+        ("restart", macos::behind("15.8.5", "27.3.1", "2", "1")),
+        ("webview2", webview2::behind(old, due)),
+    ] {
+        let is: Option<Behind> = is;
+        shots.bench.update(|s, _, cx| {
+            s.show_panel(None::<Panel>, cx);
+            system_is(is, cx);
+            s.show_bell(cx);
+        })?;
+        shots.rest()?;
+        shots.take(&format!("{name}-bell"))?;
+        shots
+            .bench
+            .update(|s, _, cx| s.show_settings(Group::About, cx))?;
+        shots.rest()?;
+        shots.take(&format!("{name}-about"))?;
+    }
+    Ok(())
+}
+
 /// The switch for pictures of documents, for every answer to the system.
 pub(super) fn allowed(shots: &mut Shots) -> anyhow::Result<()> {
     use crate::launcher::remember;

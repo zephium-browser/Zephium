@@ -60,6 +60,10 @@ pub(in crate::shell) enum Act {
     Finding(WatchKey, String, bool),
     Watch(WatchAsk),
     Got(SharedString),
+    /// Opens where the system is updated.
+    Mend,
+    /// They know what the system lacks.
+    Told,
     /// Their answer to exactly this request of a coding agent.
     Allow(
         CardId,
@@ -85,6 +89,7 @@ impl Act {
                 | Self::Task(_)
                 | Self::Space(_)
                 | Self::Finding(_, _, true)
+                | Self::Mend
                 | Self::Notification(_, Response::Open)
         )
     }
@@ -704,6 +709,8 @@ impl Shell {
                 self.respond_notice(*serial, *response, window, cx)
             }
             Act::Got(id) => self.got_seen(id, cx),
+            Act::Mend => self.mend_system(window, cx),
+            Act::Told => self.system_told(true, cx),
             Act::Reply(key, reply) => self.answer_run(*key, reply.clone(), window, cx),
             Act::Allow(card, request, n) => {
                 let work = self.session_layer.read(cx).work(*card);

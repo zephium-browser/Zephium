@@ -270,7 +270,7 @@ Any change that breaks one of these invariants must fail review and release:
     that Zephium isn't available on Linux yet and exits with status 1 before any
     runtime is touched. The Linux engine code stays in the tree and keeps the
     admission described here, but none of it is exercised by a shipped build. On
-    Linux, browsing requires WebKitGTK 2.54.0 or newer. Older builds,
+    Linux, browsing requires WebKitGTK 2.54.4 or newer. Older builds,
     odd-minor development builds, and unrelated major lines fail closed. A
     newer stable even-minor WebKitGTK 2.x line is admitted with a visible
     unreviewed-runtime advisory rather than a numeric-version kill switch.
@@ -1860,8 +1860,7 @@ These inherited properties must not be overstated:
   terminal and prevents an empty in-memory map from being mistaken for native absence.
 - Before Tauri creates a view, the runtime version must parse as a stable four-component
   WebView2 version. The reviewed security floor and latest recommendation are
-  `156.0.4314.56`, published October 29, 2026; the latest recommendation is
-  `156.0.4314.58`, published October 30. An older Stable runtime is admitted
+  `159.0.4402.78`, published December 21, 2026. An older Stable runtime is admitted
   with an update-recommended advisory. A newer stable major receives
   an unreviewed-runtime advisory. Preview-channel and malformed strings are
   refused (exit 78 with a native alert).
@@ -1869,14 +1868,15 @@ These inherited properties must not be overstated:
   environment overrides that
   can replace runtime/UDF selection, append browser flags such as `--no-sandbox`, select
   another channel, or attach script debuggers. CI and release publication
-  expire this review after November 9, 2026; runtime reports an overdue-review
+  expire this review after January 8, 2027; runtime reports an overdue-review
   advisory instead. Per-view Environment7/UDF/runtime, Environment10, Settings7, and
   CoreWebView2_18 checks remain independent capability gates.
 - Microsoft acknowledged on July 14 that additional Chromium security fixes
   were not yet available in Edge/WebView2 Stable. Stable `150.0.4078.80`
   incorporated the update on July 16. Microsoft listed CVE-2026-85046 as
   exploited in the wild in Stable `152.0.4191.62` on September 2, then published
-  Stable security updates through `156.0.4314.58` on October 30.
+  Stable security updates through `156.0.4314.58` on October 30. It listed
+  CVE-2026-125350 as exploited in the wild in `157.0.4341.46` on November 9.
   Microsoft publishes no WebView2-specific per-CVE applicability matrix;
   Zephium therefore treats the shared runtime release as a conservative floor
   rather than claiming each listed CVE applies to WebView2. The October 2 review
@@ -1887,8 +1887,10 @@ These inherited properties must not be overstated:
   found no such notice remaining and four later Stable security releases, and
   raised both to `156.0.4314.42`, clearing the publication blocker. The
   November 2 review raised the floor to `156.0.4314.56`, the newest release
-  with Update Catalog packages, and the recommendation to `156.0.4314.58`. See
-  [the review evidence](windows-webview2-security-review-2026-11-02.md).
+  with Update Catalog packages, and the recommendation to `156.0.4314.58`
+  ([evidence](windows-webview2-security-review-2026-11-02.md)). The January 1,
+  2027 review raised both to `159.0.4402.78`, with Catalog packages for x86,
+  x64, and ARM64; its evidence is recorded beside the constants.
   The release gate preserves the
   historical notice and requires both a cleared blocker and a floor published
   after it, so changing a boolean cannot turn a known vendor patch gap into
@@ -1964,13 +1966,15 @@ These inherited properties must not be overstated:
   and both privileged WebViews use non-persistent stores. Bundle metadata requires
   macOS 14.0 or newer.
 - Before Tauri constructs any WebView, runtime admission requires macOS 14 or newer
-  with Safari 26 or newer. The reviewed recommendation is Sonoma 14.8.9 with
-  Safari 26.6.1, Sequoia 15.8.2 or Tahoe 26.7.2 with Safari 27.2, or macOS
-  27.2 (October 26 security releases, reviewed October 27). A supported system below that, or one whose canonical Safari bundle
+  with Safari 26 or newer. The reviewed recommendation is Sonoma 14.8.10 with
+  Safari 26.6.1, Sequoia 15.8.5 or Tahoe 26.7.5 with Safari 27.3.1, or macOS
+  27.3.1 (December 21 security releases, reviewed January 1). Sonoma is offered
+  no newer Safari and lacks the WebKit fixes of Safari 27.3. A supported system
+  below that, or one whose canonical Safari bundle
   build differs from the loaded `com.apple.WebKit` framework build, starts with
   an update-recommended advisory. Newer major lines (macOS 28, Safari 28)
   receive an unreviewed-runtime advisory. The review expires for CI/release
-  after November 9, while runtime
+  after January 8, 2027, while runtime
   keeps starting and reports review age to privileged chrome.
 - Overlay configuration keeps Tao's allocated `TaoWindow` class and instance layout
   intact. Zephium does not use `object_setClass` to turn that live object into an
@@ -2028,7 +2032,7 @@ These inherited properties must not be overstated:
 
 ### Linux / WebKitGTK
 
-- The loaded library must be WebKitGTK 2.54.0 or newer. Odd-minor
+- The loaded library must be WebKitGTK 2.54.4 or newer. Odd-minor
   development builds, older versions, and unrelated major lines are rejected.
   Newer stable even-minor WebKitGTK 2.x lines are admitted with an
   unreviewed-runtime advisory until the review catches up. The raw content WebContext sandbox
@@ -2036,13 +2040,13 @@ These inherited properties must not be overstated:
   context construction, before any WebView can launch a Web process. A rejected or
   disabled configuration therefore fails closed, but the public property is not an
   attestation of the confinement actually applied to a spawned process. The newest
-  stable release reviewed in this pass is 2.54.2 (October 23, a bug-fix release); the
-  enforced 2.54.0 boundary is the first stable release fixed for WSA-2026-0006
-  (September 29), and no later 2.52 release carries those fixes, so the reviewed
-  line moved from 2.52 to 2.54. The official advisory index and release feed were
-  re-reviewed on November 2, 2026; 2.53.92 remains an odd-minor development
-  release. CI/release review expires after November 9, 2026; runtime reports that
-  expiry without disabling an otherwise admitted engine.
+  stable release reviewed in this pass is 2.54.6 (December 23, a bug-fix
+  release); the enforced 2.54.4 boundary is the first release fixed for all of
+  WSA-2026-0007 (November 18) and WSA-2026-0008 (December 18). The official
+  advisory index and release feed were re-reviewed on January 1, 2027; 2.55 is
+  an odd-minor development line. CI/release review expires after January 8,
+  2027; runtime reports that expiry without disabling an otherwise admitted
+  engine.
 - Both privileged WebViews request non-persistent contexts. Their native permission and
   file-chooser denial handlers must install successfully, and the native context is
   checked to be ephemeral, or startup aborts. The vendored Wry adapter separately
@@ -2062,7 +2066,7 @@ These inherited properties must not be overstated:
   source gate. The earlier Fedora RPM path and its real-WebProcess confinement CI
   were removed with Linux support, so nothing here is runtime sandbox attestation.
   A future Linux release must restore a package that carries a
-  `webkit2gtk4.1 >= 2.54.0` dependency, with runtime admission as the final gate, and
+  `webkit2gtk4.1 >= 2.54.4` dependency, with runtime admission as the final gate, and
   re-establish confinement evidence.
 - **Release gates:** rerun the confinement probe through the packaged application on
   supported hosts and inspect its actual process tree. Add an in-renderer or

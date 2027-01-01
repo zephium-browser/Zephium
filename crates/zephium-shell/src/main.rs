@@ -124,13 +124,16 @@ fn main() -> Result<()> {
         .thread_stack_size(16 * 1024 * 1024)
         .build()?;
     let _guard = runtime.enter();
-    let advisories = host::platform::enforce_runtime_security_floor().map_err(|error| {
-        #[cfg(windows)]
-        if !flags().any(|a| a == "--temporary") {
-            host::platform::runtime_required();
-        }
-        anyhow::Error::msg(error)
-    })?;
+    // Nobody looks at a check, and a question would hold it up.
+    let seen =
+        !checking && !windows::unseen() && !flags().any(|a| a == "--temporary" || a == "--measure");
+    let (advisories, behind) =
+        host::platform::enforce_runtime_security_floor().map_err(|error| {
+            if seen {
+                host::platform::startup_error(&error, true);
+            }
+            anyhow::Error::msg(error)
+        })?;
     if probe
         && std::env::args_os()
             .nth(2)
@@ -152,10 +155,10 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         &|| Box::pin(closing_notice::show()),
     ));
-    #[cfg(windows)]
     if !temporary && instance.is_err() {
         host::platform::startup_error(
             "Zephium couldn’t confirm that your window opened. If another window is closing, wait for it to finish, then try again.",
+            false,
         );
     }
     let Some(Instance {
@@ -336,6 +339,7 @@ fn main() -> Result<()> {
         let appearance = appearance(cx.window_appearance());
         zephium_ui::theme::install(appearance, cx);
         zephium_shell::system::watch(cx);
+        zephium_shell::places::system_is(behind, cx);
         #[cfg(not(windows))]
         {
             let (decimal, group) = zephium_system::figures();
@@ -401,9 +405,8 @@ fn main() -> Result<()> {
                 });
             }
             let Ok(Ok(start)) = startup.await else {
-                #[cfg(windows)]
                 if !temporary {
-                    host::platform::startup_error("Zephium couldn’t open your profile. Close any other copy of Zephium and try again.");
+                    host::platform::startup_error("Zephium couldn’t open your profile. Close any other copy of Zephium and try again.", false);
                 }
                 eprintln!("Could not open the Zephium profile");
                 std::process::exit(1)

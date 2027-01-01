@@ -125,6 +125,7 @@ impl Shell {
                 ),
             ));
         }
+        rows.extend(self.system_row(cx));
         rows.push(self.diagnostics_row(cx));
         let credit = |n: usize, name: &'static str, about: &'static str, url: &'static str| {
             (

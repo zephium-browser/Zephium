@@ -36,7 +36,7 @@ pub(in crate::shell) struct Arrived(Vec<(ProfileId, SharedString, i64)>);
 
 impl gpui::Global for Arrived {}
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -373,6 +373,7 @@ impl Shell {
             };
             news.push((*at, need));
         }
+        news.extend(self.system_need(cx));
         news.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         news.into_iter().map(|(_, need)| need).collect()
     }
@@ -674,6 +675,7 @@ impl Shell {
             self.tools.bell.list.take();
             if out {
                 self.quiet_bell(cx);
+                self.system_told(false, cx);
             }
         }
         gpui::App::notify(cx, self.side.layer.entity_id());
