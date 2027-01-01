@@ -135,11 +135,13 @@ impl<H: Capture> Check<'_, H> {
         self.update(|s, _, cx| s.drop_task(next, to(TaskState::Running), cx))?;
         ensure!(self.wait("two being done", |s| doing(s) == 2).await?);
         self.pause(300).await;
+        // Whichever it stood on before, this is the last one.
+        self.key("down")?;
         self.key("down")?;
         self.key(if cfg!(windows) {
-            "ctrl-alt-down"
+            "ctrl-alt-up"
         } else {
-            "cmd-alt-down"
+            "cmd-alt-up"
         })?;
         ensure!(
             self.wait("reordered by keyboard", |s| s.places.first_pair()
