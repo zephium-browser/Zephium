@@ -2018,6 +2018,32 @@ async fn a_person_signs_in_with_the_program_itself() {
     let done = f.host.sign_in(Provider::Claude, page).await;
     assert_eq!((done, signed(&f)), (Err(Failure::SignedOut), false));
 
+    // One that only works in a terminal says so, ends well and did nothing.
+    let f = Fixture::new(Provider::Claude, "");
+    for mark in ["out", "asks"] {
+        fs::write(f.program.with_extension(mark), "").unwrap();
+    }
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let began = std::time::Instant::now();
+    let done = f.host.sign_in(Provider::Claude, page).await;
+    assert_eq!((done, signed(&f)), (Err(Failure::SignedOut), false));
+    assert!(began.elapsed() < Duration::from_secs(15));
+
+    // One whose page nobody ends is waited for, until the person lets go.
+    let f = Fixture::new(Provider::Claude, "");
+    for mark in ["out", "stays"] {
+        fs::write(f.program.with_extension(mark), "").unwrap();
+    }
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let waits = f.host.sign_in(Provider::Claude, page);
+    let waits = tokio::time::timeout(Duration::from_secs(3), waits).await;
+    assert!(waits.is_err());
+    // It can be begun again at once.
+    fs::remove_file(f.program.with_extension("stays")).unwrap();
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let done = f.host.sign_in(Provider::Claude, page).await;
+    assert_eq!((done, signed(&f)), (Ok(()), true));
+
     let script = r#"{"read":{"/method":"initialize"},"reply":{"userAgent":"fixture"}}
 {"read":{"/method":"initialized"}}
 {"read":{"/method":"account/login/start"},"reply":{"loginId":"one","authUrl":"https://sign-in.example/start"}}

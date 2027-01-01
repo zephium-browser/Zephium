@@ -446,7 +446,14 @@ impl Shell {
                     // One that failed may have written before it did.
                     ran |= matches!(item.body, agent::ItemBody::Command { .. });
                 }
-                SessionEvent::TurnEnded { .. } => (ran, ends) = (true, true),
+                SessionEvent::TurnEnded { outcome, .. } => {
+                    (ran, ends) = (true, true);
+                    if *outcome == agent::TurnOutcome::Completed
+                        && let Some(live) = self.working.live.get(&card)
+                    {
+                        self.working.signed.retain(|who| *who != live.provider);
+                    }
+                }
                 _ => {}
             }
         }

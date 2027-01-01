@@ -438,36 +438,36 @@ impl SessionLayer {
                 .on_press(move |w, cx| does(w, cx))
         };
         let signs = (*failure == agent::Failure::SignedOut).then_some(work.signs);
-        let mut ways = match (signs, again) {
-            (Some(SignsIn::Now), _) => {
-                let stop = SessionIntent::SignIn(card, false);
-                vec![way("session-signs", "Stop waiting".into(), stop, cx)]
-            }
-            (Some(_), _) => {
-                let begin = SessionIntent::SignIn(card, true);
-                vec![way("session-signs", "Sign in".into(), begin, cx).kind(ButtonKind::Main)]
-            }
-            (None, true) => vec![],
-            (None, false) => {
-                let on = SessionIntent::GoOn(card);
-                vec![way("session-on", "Go on".into(), on, cx).kind(ButtonKind::Main)]
-            }
-        };
-        if let Some(SignsIn::Failed(Some(command))) = signs {
+        let waits = matches!(signs, Some(SignsIn::Now | SignsIn::Long(_)));
+        let mut ways = vec![];
+        if let Some(SignsIn::Long(Some(command)) | SignsIn::Failed(Some(command))) = signs {
             let copy = SessionIntent::Copy(command.into());
             ways.push(way("session-command", "Copy the command".into(), copy, cx));
         }
         if again && signs != Some(SignsIn::Now) {
-            let on = way(
-                "session-on",
-                "Try again".into(),
-                SessionIntent::Again(card),
-                cx,
-            );
-            ways.push(match signs {
-                Some(_) => on,
-                None => on.kind(ButtonKind::Main),
-            });
+            let on = SessionIntent::Again(card);
+            ways.push(way("session-on", "Try again".into(), on, cx));
+        }
+        match signs {
+            Some(_) if waits => {
+                let stop = SessionIntent::SignIn(card, false);
+                ways.push(way("session-signs", "Stop waiting".into(), stop, cx));
+            }
+            Some(signs) => {
+                let begin = SessionIntent::SignIn(card, true);
+                let begin = way("session-signs", "Sign in".into(), begin, cx);
+                // Where it came to no end, it is the last thing to try.
+                let at = match signs {
+                    SignsIn::No => 0,
+                    _ => ways.len(),
+                };
+                ways.insert(at, begin);
+            }
+            None if !again => {
+                let on = SessionIntent::GoOn(card);
+                ways.push(way("session-on", "Go on".into(), on, cx));
+            }
+            None => {}
         }
         // Where this one cannot, another one may.
         let blocked = matches!(
@@ -479,7 +479,7 @@ impl SessionLayer {
                 | agent::Failure::NotInstalled
                 | agent::Failure::BringsSetup
         );
-        if blocked && signs != Some(SignsIn::Now) {
+        if blocked && !waits {
             for (i, other) in self.others.iter().enumerate() {
                 let (maker, who) = super::model::known(other);
                 if maker == work.maker {
@@ -494,6 +494,12 @@ impl SessionLayer {
                 );
             }
         }
+        // The first of them is the one to take. To wait is none.
+        let takes = signs != Some(SignsIn::Now);
+        let ways = ways.into_iter().enumerate().map(|(i, way)| match i {
+            0 if takes => way.kind(ButtonKind::Main),
+            _ => way,
+        });
         Some(
             div()
                 .flex()

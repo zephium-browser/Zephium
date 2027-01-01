@@ -48,6 +48,15 @@ fn main() {
         if path.with_extension("refuses").exists() {
             process::exit(1);
         }
+        // One that can only ask in a terminal, and one whose page stays open.
+        if path.with_extension("asks").exists() {
+            eprintln!("Cannot ask here. Run this in a terminal.");
+            return;
+        }
+        if path.with_extension("stays").exists() {
+            println!("Opening your browser to sign in");
+            std::thread::sleep(Duration::from_secs(600));
+        }
         let _ = fs::remove_file(path.with_extension("out"));
         fs::write(path.with_extension("signed"), "").unwrap();
         return;

@@ -17,6 +17,10 @@ pub fn sign_in_command(provider: &Provider) -> Option<&'static str> {
     }
 }
 
+/// How often it is asked after its own end whether somebody is signed in now.
+/// One that only said that it cannot ask here ends well too.
+const ASKED_AFTER: u8 = 2;
+
 /// Whether it says that somebody is signed in. That can be out of date: a
 /// sign-in that ran out is only found out by asking a model.
 async fn says_signed_in(loc: &Located) -> bool {
@@ -101,7 +105,7 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
                 );
             };
             tokio::pin!(drain);
-            let mut exited = false;
+            let (mut exited, mut asked) = (false, 0);
             let mut drained = false;
             let mut interval = tokio::time::interval(Duration::from_secs(2));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -117,6 +121,10 @@ pub(crate) async fn sign_in(loc: Located, url: oneshot::Sender<String>) -> Resul
                     _ = interval.tick(), if exited || !ran_out => {
                         if says_signed_in(&loc).await {
                             return Ok(());
+                        }
+                        asked += u8::from(exited);
+                        if asked == ASKED_AFTER {
+                            return Err(Failure::SignedOut);
                         }
                     }
                 }

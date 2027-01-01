@@ -2,7 +2,11 @@
 //! it was asked. It begins with a press of the person and with nothing else.
 
 use super::*;
+use futures_util::future::Either;
 use protocol::{ItemBody, Launch, TurnOutcome};
+
+/// For so long nothing but the page is spoken of.
+const ALONE: Duration = Duration::from_secs(20);
 
 /// Where a person is with that.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -11,7 +15,10 @@ pub(in crate::shell) enum SignsIn {
     No,
     /// They are at it, in the page that came up.
     Now,
-    /// It came to no end there. This does the same in a terminal.
+    /// The same for a while now, and perhaps no page came up. This does it in
+    /// a terminal.
+    Long(Option<&'static str>),
+    /// It came to no end there.
     Failed(Option<&'static str>),
 }
 
@@ -68,10 +75,24 @@ impl Shell {
             }
         });
         let ends = cx.spawn(async move |this, cx| {
-            let done = (&mut opens).await;
+            let alone = cx.background_executor().timer(ALONE);
+            let done = match futures_util::future::select(&mut opens, alone).await {
+                Either::Left((done, _)) => done,
+                Either::Right(_) => {
+                    let _ = this.update(cx, |s, cx| s.signs_long(card, &who, cx));
+                    opens.await
+                }
+            };
             let _ = this.update(cx, |s, cx| s.signed_in(card, &who, done, cx));
         });
         self.working.signing = Some((card, ends));
+    }
+
+    /// It takes long, so what else there is stands beside it. It is waited
+    /// for all the same.
+    fn signs_long(&mut self, card: CardId, who: &protocol::Provider, cx: &mut Context<Self>) {
+        let command = protocol::sign_in_command(who);
+        self.signs(card, SignsIn::Long(command), cx);
     }
 
     /// They do not want to, or not now.
@@ -92,10 +113,13 @@ impl Shell {
             let command = protocol::sign_in_command(who);
             return self.signs(card, SignsIn::Failed(command), cx);
         }
-        self.signs(card, SignsIn::No, cx);
+        // Its word for it is not enough: whether it is so shows when it works.
+        self.working.signed.push(who.clone());
         self.working.able.retain(|(of, _)| of != who);
         self.ask_able(who, cx);
-        self.say_again(card, cx);
+        if !self.say_again(card, cx) {
+            self.signs(card, SignsIn::No, cx);
+        }
     }
 
     /// Says once more what nothing came of. False where that is not known.
@@ -194,10 +218,30 @@ mod tests {
                     work.map(|w| w.failed(&Failure::SignedOut).to_string())
                 };
                 assert_eq!(says(s, cx).as_deref(), Some("Claude Code is signed out"));
+                // Nothing of it is an error: it waits for them.
+                let marked = |s: &Shell, cx: &gpui::App| {
+                    let work = s.session_layer.read(cx).work(card);
+                    work.map(|w| w.mark(zephium_ui::parts::Turning::Going))
+                };
+                assert_eq!(marked(s, cx), Some(zephium_ui::parts::RunState::Waiting));
+                let command =
+                    |says: Option<String>| says.is_some_and(|s| s.contains("claude auth login"));
+                s.signs(card, SignsIn::Now, cx);
+                assert!(!command(says(s, cx)));
+                s.signs_long(card, &who, cx);
+                assert!(command(says(s, cx)));
                 s.signed_in(card, &who, false, cx);
-                assert!(says(s, cx).is_some_and(|says| says.contains("claude auth login")));
+                assert!(command(says(s, cx)));
+                assert_eq!(marked(s, cx), Some(zephium_ui::parts::RunState::Waiting));
                 s.sign_in_no_more(card, cx);
                 assert_eq!(says(s, cx).as_deref(), Some("Claude Code is signed out"));
+                // It says that it is done, and the next one is signed out
+                // all the same: not the same offer again.
+                s.signed_in(card, &who, true, cx);
+                let mut next = Work::new(card, &who, "Rain", "rain");
+                s.working.will_be(&mut next, &who);
+                let says = next.failed(&Failure::SignedOut).to_string();
+                assert!(command(Some(says)));
             })
         })
     }
