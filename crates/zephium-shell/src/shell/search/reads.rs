@@ -19,7 +19,7 @@ use crate::media::{bytes, Cache};
 const SHOTS: usize = 12;
 const PICTURE_TIME: Duration = Duration::from_secs(8);
 /// The first picture of a thing is looked at large.
-const LARGE: u32 = 1280;
+pub(super) const LARGE: u32 = 1280;
 /// Those that came with the page are small already.
 const STILL: u32 = 480;
 /// How large the mark of a site is read.

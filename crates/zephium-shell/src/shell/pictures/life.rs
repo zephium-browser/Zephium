@@ -207,7 +207,6 @@ pub(super) fn earlier(shots: &mut Shots) -> anyhow::Result<()> {
             workspace: now.workspace.clone(),
             cards: cards.map(|card| (**card).clone()).collect(),
             groups: (*now.groups).clone(),
-            used: Default::default(),
             connections: vec![],
             removed_since_open: vec![],
             tasks_changed_since_open: vec![],

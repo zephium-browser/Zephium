@@ -450,12 +450,9 @@ impl SearchLayer {
         let mut out = Vec::new();
         let come = self.arrived(&look);
         if let Some((corner, _)) = self.laid.open.as_ref().filter(|_| self.both().is_some()) {
-            for (at, el) in self.both_things(sight.scale) {
+            if let Some((at, el)) = self.both_things(look.is_dark(), sight.scale) {
                 let at = self.world(at.translated(*corner));
-                if sight.seen.overlaps(at) {
-                    let el = placed(div(), sight.at(at)).opacity(come).child(el);
-                    out.push(el.into_any_element());
-                }
+                out.push(placed(div(), sight.at(at)).child(el).into_any_element());
             }
         } else if let Some((corner, place)) = self.laid.open.as_ref().filter(|_| self.has_steps()) {
             for (at, el) in self.steps_things(place, sight.scale) {
@@ -572,7 +569,7 @@ impl SearchLayer {
         };
         // It steps back, so that the one in the hand can be read over it.
         let back = div().absolute().top_0().left_0();
-        let back = back.opacity(opacity::disabled()).children(out);
+        let back = back.opacity(opacity::beneath()).children(out);
         let at = sight.at(at.expand(Point::new(AROUND, AROUND)));
         let taking = placed(div(), at).child(taking(px(at.origin.y), &look));
         vec![back.into_any_element(), taking.into_any_element()]

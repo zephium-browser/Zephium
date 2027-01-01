@@ -244,8 +244,6 @@ pub(super) struct Laid {
     pub form: Option<super::form::Formed>,
     /// Two that stand beside each other, where they do.
     pub halves: Option<super::pair::Halves>,
-    /// The names of their rows stand before the columns, or over them.
-    pub before: bool,
     /// How the steps stand, where they do.
     pub steps: super::steps::Form,
     /// The pictures of the band by their place in the sheet, and after them
@@ -633,14 +631,8 @@ impl SearchLayer {
             }
             return cx.notify();
         }
-        if let Some(halves) = &mut self.laid.halves {
-            let mut is_seen = false;
-            for order in &mut halves.order {
-                let before = order.len();
-                order.retain(|(there, _)| there != url);
-                is_seen |= order.len() < before;
-            }
-            if is_seen {
+        if let Some(halves) = &self.laid.halves {
+            if halves.shows(url) {
                 self.lay(cx);
             }
             return;
