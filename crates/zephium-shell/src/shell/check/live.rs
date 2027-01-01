@@ -240,7 +240,8 @@ impl<H: Capture> Check<'_, H> {
             let layer = s.search.read(cx);
             let hits = layer.subject().map(|all| all.hits()).unwrap_or_default();
             let titles = hits.iter().map(|hit| hit.first.item.title.as_str());
-            let titles = titles.take(8).collect::<Vec<_>>().join("\n");
+            // Its films are not kept, and come after the first pages.
+            let titles = titles.take(3).collect::<Vec<_>>().join("\n");
             let pictures = layer.lend().map(|lent| lent.pictures());
             let pictures = pictures.map_or(0, |all| crate::shell::search::how_many_show(&all));
             (titles, pictures)

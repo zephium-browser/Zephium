@@ -636,7 +636,7 @@ TROUBLE = ("error", "failed", "refused", "panic", "unavailable", "incomplete", "
 def report(out, log, status, samples, windows, *, camera=True):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
-    expected = {f"view-create: {what}": True for what in (
+    expected = {f"view-create: {what}": 2 for what in (
         "WebKit navigation failure stage=provisional domain=NSURLErrorDomain code=-1004",
         "provisional first-load navigation failed before commit")}
     elapsed = "missing"
@@ -663,8 +663,10 @@ def report(out, log, status, samples, windows, *, camera=True):
             continue  # Two of them fail on purpose, and the steps tell which.
         elif "CFPasteboardSetExpirationDate returns error: Pasteboard already has contents" in line:
             continue  # macOS says so of every drag a page begins.
-        elif only == "across" and expected.pop(line.strip(), None):
-            continue  # One page is asked for that nobody answers for, once.
+        elif only == "across" and expected.get(line.strip()):
+            # One page is asked for that nobody answers for, and once more when
+            # it is seen again on the canvas.
+            expected[line.strip()] -= 1
         elif any(s in line.lower() for s in TROUBLE):
             # Keep diagnostics categorical. Never persist URLs, paths or arbitrary site text.
             errors.append(next((term for term in ("panic", "shutdown", "cleanup", "workspace", "policy", "page", "window", "profile") if term in line.lower()), "other"))
