@@ -2766,6 +2766,14 @@ impl App {
         &self.text_system
     }
 
+    /// Zephium: draw storage shared by all windows, including time in the tray.
+    #[cfg(all(windows, feature = "profiler"))]
+    pub fn shared_draw_storage(&self) -> (usize, usize, usize) {
+        let (bounds, wrappers) = self.text_system.draw_cache_counts();
+        let arena = self.element_arena.as_ref().borrow().capacity();
+        (arena, bounds, wrappers)
+    }
+
     /// Invokes a callback with grapheme clusters that exhausted font fallback.
     ///
     /// Registering a callback replaces the previous callback and enables missing-glyph

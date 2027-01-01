@@ -67,6 +67,9 @@ delete_region = bind(gdi.DeleteObject, w.BOOL, handle)
 
 
 class Tree:
+    # A PID can remain in the job list after its exact handle signals.
+    EXITED = object()
+
     def __init__(self, stack):
         self.job = job_create(None, None)
         require(self.job, "create observation job")
@@ -75,28 +78,38 @@ class Tree:
         self.pinned = {}
         self.browser_seen = False
 
-    def identity(self, pid):
+    def identity(self, pid, *, listing=False):
         if pid in self.pinned:
             process, birth = self.pinned[pid]
-            if wait(process, 0) == 258:
+            status = wait(process, 0)
+            require(status in (0, 258), "process wait")
+            if status == 258:
                 return pid, birth
         if pid not in self.members():
             return None
         process = open_process(0x101000, False, pid)  # synchronize and query
         if not process:
             return None
+
+        def ended(label):
+            error = c.get_last_error()
+            status = wait(process, 250) if listing else None
+            require(status == 0, f"{label} error={error} wait={status}")
+            return self.EXITED
+
         try:
             member = w.BOOL()
             if not in_job(process, self.job, c.byref(member)) or not member:
-                return None
+                return ended("unverified process") if listing else None
             stamp = [w.FILETIME() for _ in range(4)]
-            require(times(process, *map(c.byref, stamp)), "process creation time")
+            if not times(process, *map(c.byref, stamp)):
+                return ended("process creation time")
             birth = stamp[0].dwHighDateTime << 32 | stamp[0].dwLowDateTime
             path = c.create_unicode_buffer(32768)
             size = dword(len(path))
-            # Windows keeps no name for a process that ends right here. It still counts.
-            named = image_name(process, 0, path, c.byref(size))
-            require(named or wait(process, 0) == 0, "process identity")
+            # The image name can disappear just before the handle signals exit.
+            if not image_name(process, 0, path, c.byref(size)):
+                return ended("process identity")
             self.browser_seen |= path.value.lower().endswith("\\msedgewebview2.exe")
             require(len(self.pinned) < 256, "process limit")
             self.stack.callback(close, process)
@@ -119,7 +132,8 @@ class Tree:
 
     def refresh(self):
         for pid in self.members():
-            require(self.identity(pid) or pid not in self.members(), "unverified process")
+            if self.identity(pid, listing=True) is None:
+                require(pid not in self.members(), "unverified process")
 
     def empty(self):
         self.refresh()
@@ -252,6 +266,9 @@ class Watch:
                     hosts[key] = row
                 return True
             except Exception as error:
+                # A window can close between being listed and being read.
+                if not owner(h, c.byref(dword())):
+                    return True
                 self.error = error
                 return False
 

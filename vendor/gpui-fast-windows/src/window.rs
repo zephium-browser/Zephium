@@ -1223,6 +1223,13 @@ impl PlatformWindow for WindowsWindow {
         self.state.renderer.borrow().sprite_atlas()
     }
 
+    #[cfg(all(feature = "test-support", feature = "d3d11"))]
+    fn measure_renderer(&self, record: &mut dyn FnMut(&'static str, usize)) {
+        if let Ok(renderer) = self.state.renderer.try_borrow() {
+            renderer.measure_storage(record);
+        }
+    }
+
     fn get_raw_handle(&self) -> HWND {
         self.inner.hwnd
     }

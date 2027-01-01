@@ -10,6 +10,11 @@ use zephium_core::ports::engine::{
 const PAGE_FRAME_SCRIPT: &str = include_str!("page_frame.js");
 const PAGE_PICTURE_SCRIPT: &str = include_str!("page_picture.js");
 
+#[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+thread_local! {
+    static OMIT_PREVIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What a page says of one of its own pictures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PagePicture {
@@ -91,6 +96,11 @@ pub enum ResultsFrame {
 }
 
 impl crate::WebviewEngine {
+    #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+    pub fn measure_without_previews(&self, omit: bool) {
+        OMIT_PREVIEWS.set(omit);
+    }
+
     /// Only the throwaway results view may hide decorations for capture.
     pub fn read_hidden_results(
         &self,
@@ -191,6 +201,10 @@ impl crate::WebviewEngine {
             {
                 view.results_capture =
                     crate::platform::imp::tab_preview::capture_results(&view.view, region, done);
+                #[cfg(all(debug_assertions, feature = "measure"))]
+                if view.results_capture.is_some() {
+                    view.last_show.set(Some("results-picture"));
+                }
             }
             #[cfg(not(windows))]
             crate::platform::imp::tab_preview::capture_results(&view.view, region, done);
@@ -260,6 +274,11 @@ impl EngineHost {
         let Some(view) = self.views.get(&target.id) else {
             return done(None, 1.);
         };
+        #[cfg(windows)]
+        if view.preview.sleeping() {
+            // A late sample would describe a different visit to the page.
+            return done(None, 1.);
+        }
         let zoom = view.applied_zoom.get();
         let nav = view.navigation.clone();
         let Some((epoch, url)) = nav.committed_snapshot().filter(|(epoch, url)| {
@@ -269,6 +288,8 @@ impl EngineHost {
         };
         let done = std::sync::Arc::new(std::sync::Mutex::new(Some(done)));
         let reply = done.clone();
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.Scroll");
         let result = view.evaluate_script_with_callback(script, move |value| {
             if let Some(done) = reply
                 .lock()
@@ -362,6 +383,28 @@ impl EngineHost {
             done(None);
             return;
         };
+        #[cfg(all(windows, feature = "agentic-browser"))]
+        if target.timing != TabPreviewTiming::Background && view.preview.picture_in_flight() {
+            use std::rc::Rc;
+            // A thumbnail cannot supply screen pixels. Wait once, then check
+            // the same view and document again before preparing the stage.
+            // Dropping the request also answers a refused host dispatch.
+            let id = target.id;
+            let owner = Rc::downgrade(&view.preview);
+            let request = crate::TabPreviewRequest(std::sync::Mutex::new(Some((target, done))));
+            view.preview.after_picture(screen, move || {
+                super::dispatch::best_effort_with(move |host| {
+                    if let Some(view) = host.views.get(&id)
+                        && owner.ptr_eq(&Rc::downgrade(&view.preview))
+                        && !view.preview.picture_in_flight()
+                        && let Some((target, done)) = request.take()
+                    {
+                        host.page_picture(target, screen, done);
+                    }
+                });
+            });
+            return;
+        }
         #[cfg(target_os = "macos")]
         if target.timing == TabPreviewTiming::AfterLayout
             && !self
@@ -387,7 +430,7 @@ impl EngineHost {
             if self
                 .stages
                 .get(&target.window)
-                .is_some_and(|stage| stage.has_view(target.id))
+                .is_some_and(|stage| stage.prepare_tab_preview(target.id, false))
             {
                 crate::platform::imp::tab_preview::capture_background(
                     &view.view,
@@ -409,6 +452,11 @@ impl EngineHost {
                 .navigation
                 .matches_committed_snapshot(epoch, &checked_url)
         {
+            done(None);
+            return;
+        }
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        if !screen && OMIT_PREVIEWS.get() {
             done(None);
             return;
         }

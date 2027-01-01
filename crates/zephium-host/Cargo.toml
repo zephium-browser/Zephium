@@ -9,7 +9,7 @@ notice-check = []
 # A made-up month in a throwaway profile, for the drawn scenes and the check build.
 life-check = ["dep:ulid", "zephium-product/life-check"]
 pages-check = ["dep:sha2"]
-measure = ["zephium-product/measure"]
+measure = ["zephium-product/measure", "zephium-engine/measure"]
 migration-check = ["zephium-store/migration-check"]
 watch-check = ["zephium-product/watch-check"]
 

@@ -762,6 +762,23 @@ impl LineLayoutCache {
             .truncate(index.wrapped_lines_index);
     }
 
+    #[cfg(all(windows, feature = "profiler", feature = "test-support"))]
+    pub(crate) fn measured_lines(&self) -> (usize, usize) {
+        let state = self.state.borrow();
+        let mut lines = 0;
+        let mut bytes = 0;
+        for frame in [&state.previous_frame, &state.current_frame] {
+            lines += frame.lines.len() + frame.wrapped_lines.len();
+            for layout in frame.lines.values() {
+                bytes += layout.runs.capacity() * size_of::<ShapedRun>();
+                for run in &layout.runs {
+                    bytes += run.glyphs.glyphs.capacity() * size_of::<ShapedGlyph>();
+                }
+            }
+        }
+        (lines, bytes)
+    }
+
     pub(super) fn finish_frame(&self) {
         let _font_generation = self.clear_if_font_generation_changed();
         let LineLayoutCacheState {

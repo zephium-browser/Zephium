@@ -820,24 +820,27 @@ impl CardPages {
     fn sleep_hidden(&mut self) {
         let settings = self.settings.borrow().value.clone();
         self.serial += 1;
-        self.engine.set_dormant(
-            self.live
-                .values()
-                .filter(|p| {
-                    !p.visible
-                        && !p.starting
-                        && rest_priority(p.local_pdf, p.pdf.as_deref()).is_some()
-                        && !p.own
-                        && !p.audible
-                        && !p.capturing
-                        && p.prompt.is_none()
-                        && !self.visible.in_use(p.item)
-                        && settings.may_sleep(&p.url)
-                })
-                .map(|p| p.item)
-                .collect(),
-            self.serial,
-        );
+        let mut hidden = Vec::new();
+        let mut placed = Vec::new();
+        for p in self.live.values() {
+            if (!p.visible || cfg!(windows))
+                && !p.starting
+                && rest_priority(p.local_pdf, p.pdf.as_deref()).is_some()
+                && !p.own
+                && !p.audible
+                && !p.capturing
+                && p.prompt.is_none()
+                && !self.visible.in_use(p.item)
+                && settings.may_sleep(&p.url)
+            {
+                if p.visible {
+                    placed.push(p.item);
+                } else {
+                    hidden.push(p.item);
+                }
+            }
+        }
+        self.engine.set_page_dormancy(hidden, placed, self.serial);
     }
     pub fn pressure(&mut self, level: MemoryPressure) {
         self.engine.set_memory_pressure(level);

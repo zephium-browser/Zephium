@@ -59,6 +59,8 @@ paint order decides what covers a page on both platforms.
   without one when it closed.
 - With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
   texture bytes referenced by resident images and cached glyphs for memory checks.
+- On Windows, the day check reads shared cache sizes even in the tray.
+  With a window it also counts scene vectors, line layouts and renderer storage.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)
   inserts the existing `PaintNativeView` primitive for a composition surface
   placed below the base surface, and registers `hitbox` as its input anchor.

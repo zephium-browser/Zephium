@@ -1020,6 +1020,84 @@ impl D3D11Renderer {
         Ok(())
     }
 
+    /// Zephium: sample the window between draws, without submitting work.
+    #[cfg(feature = "test-support")]
+    pub fn measure_storage(&self, record: &mut dyn FnMut(&'static str, usize)) {
+        use windows::Win32::Graphics::Dxgi::{
+            IDXGIAdapter3, IDXGIDevice1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+            DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+        };
+        fn bytes<T>(buffer: &StructuredBuffer<T>) -> usize {
+            buffer.capacity * size_of::<T>()
+        }
+        let p = &self.pipelines;
+        let instances = bytes(&p.shadow_pipeline.instances)
+            + bytes(&p.quad_pipeline.instances)
+            + bytes(&p.path_tile_pipeline.instances)
+            + bytes(&p.path_curves)
+            + bytes(&p.path_paints)
+            + bytes(&p.underline_pipeline.instances)
+            + bytes(&p.mono_sprites.instances)
+            + bytes(&p.subpixel_sprites.instances)
+            + bytes(&p.poly_sprites.instances)
+            + bytes(&p.cutout_pipeline.instances);
+        record("instance_buffer_bytes", instances);
+        let atlas = self.atlas.state.lock();
+        let (pool, staging) = atlas.backend.fast_pool.retained_bytes();
+        let mut textures = std::collections::HashSet::new();
+        let (mut images, mut other, mut pixels) = (0, 0, 0);
+        for (key, tile) in atlas.measured_tiles() {
+            let image = matches!(key, gpui::AtlasKey::Image(_));
+            if image {
+                let size = tile.bounds.size;
+                pixels += size.width.0 as usize * size.height.0 as usize * 4;
+            }
+            if textures.insert(tile.texture_id) {
+                let bytes = atlas.texture_bytes(tile.texture_id);
+                if image {
+                    images += bytes;
+                } else {
+                    other += bytes;
+                }
+            }
+        }
+        drop(atlas);
+        record("atlas_pooled_bytes", pool);
+        record("atlas_staging_bytes", staging);
+        record("atlas_all_image_bytes", images);
+        record("atlas_image_tile_bytes", pixels);
+        record("atlas_other_bytes", other);
+        let Some(devices) = &self.devices else { return };
+        let Some(resources) = &self.resources else {
+            return;
+        };
+        let base = usize::from(resources.swap_chain.is_some());
+        let chains = base + self.fast_composition.overlay_count();
+        let surface = self.width as usize * self.height as usize * 4;
+        record("swap_chains", chains);
+        record("swap_buffer_bytes", chains * BUFFER_COUNT * surface);
+        let depth = usize::from(resources.depth_stencil_view.is_some());
+        record("depth_buffer_bytes", depth * surface);
+        // SAFETY: query live interfaces on the renderer's thread.
+        if let Ok(device) = devices.device.cast::<IDXGIDevice1>()
+            && let Ok(limit) = unsafe { device.GetMaximumFrameLatency() }
+        {
+            record("frame_latency_limit", limit as usize);
+        }
+        if let Ok(adapter) = devices.adapter.cast::<IDXGIAdapter3>() {
+            for (name, group) in [
+                ("gpu_local_bytes", DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
+                ("gpu_nonlocal_bytes", DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL),
+            ] {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                // SAFETY: the adapter writes one memory report.
+                if unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.is_ok() {
+                    record(name, info.CurrentUsage as usize);
+                }
+            }
+        }
+    }
+
     /// Returns the specifications of the GPU used by this renderer.
     pub fn gpu_specs(&self) -> Result<GpuSpecs> {
         let devices = self.devices.as_ref().context("devices missing")?;

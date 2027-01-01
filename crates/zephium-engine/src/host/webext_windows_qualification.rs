@@ -733,6 +733,8 @@ fn native_windows_runtime_recovery() {
                 .observe_extension_crashes(&view, runtime, alive.clone(), true)
                 .unwrap();
             h.windows_extensions.popup = Some(Popup {
+                #[cfg(all(debug_assertions, feature = "check-app"))]
+                preview: crate::platform::imp::preview::Preview::attach(&view),
                 runtime,
                 tab,
                 window,

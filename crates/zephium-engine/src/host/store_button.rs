@@ -39,6 +39,8 @@ pub(super) struct StoreButtonSlot {
     // when it comes back.
     #[cfg(target_os = "windows")]
     paused: bool,
+    #[cfg(windows)]
+    pending: std::cell::Cell<Option<crate::navigation_epoch::NavigationEpoch>>,
 }
 
 impl StoreButtonSlot {
@@ -157,6 +159,13 @@ impl EngineHost {
         if let Some(native) = &view.store_button.native {
             native.show(&state);
         }
+        #[cfg(windows)]
+        if view.preview.sleeping() {
+            view.store_button.pending.set(view.navigation.current());
+            return;
+        }
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.StoreShow");
         #[cfg(target_os = "windows")]
         let _ = view
             .view
@@ -213,8 +222,8 @@ impl EngineHost {
             return;
         };
         // A listing out of view cannot be clicked.
-        view.store_button.paused = hidden;
-        if hidden {
+        view.store_button.paused = hidden || view.preview.sleeping();
+        if view.store_button.paused {
             view.store_button.poll = None;
             return;
         }
@@ -233,11 +242,20 @@ impl EngineHost {
 
     #[cfg(target_os = "windows")]
     pub(super) fn resume_store_button_poll(&mut self, id: ItemId) {
-        if self
-            .views
-            .get(&id)
-            .is_some_and(|view| view.store_button.paused && view.store_button.shown.is_some())
+        let Some(view) = self.views.get(&id) else {
+            return;
+        };
+        if !view.preview.sleeping()
+            && let Some(epoch) = view.store_button.pending.take()
+            && view.navigation.current() == Some(epoch)
+            && let Some(button) = &view.store_button.shown
+            && self
+                .committed_listing(id)
+                .is_some_and(|id| id.as_str() == button.extension)
         {
+            self.send_store_button(id);
+        }
+        if view.store_button.paused && view.store_button.shown.is_some() {
             self.schedule_store_button_poll(id);
         }
     }
@@ -249,6 +267,10 @@ impl EngineHost {
             return;
         };
         view.store_button.poll = None;
+        if view.preview.sleeping() {
+            view.store_button.paused = true;
+            return;
+        }
         let current = view.store_button.shown.as_ref().zip(listing.as_ref());
         if current.is_none_or(|(button, listing)| button.extension != listing.as_str()) {
             view.store_button.shown = None;
@@ -258,6 +280,8 @@ impl EngineHost {
             return;
         };
         let (permit, navigation) = (view.event_permit.clone(), view.navigation.clone());
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.Store");
         let polled = view.view.evaluate_script_with_callback(
             "window.__zephium_store_v1__?.poll() ?? ''",
             move |result| {

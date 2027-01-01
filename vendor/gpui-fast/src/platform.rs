@@ -1391,6 +1391,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+    #[cfg(all(windows, feature = "test-support"))]
+    fn measure_renderer(&self, _record: &mut dyn FnMut(&'static str, usize)) {}
     fn is_subpixel_rendering_supported(&self) -> bool;
 
     // macOS specific methods
@@ -1951,6 +1953,11 @@ pub struct AtlasState<Backend> {
 }
 
 impl<Backend> AtlasState<Backend> {
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn measured_tiles(&self) -> impl Iterator<Item = (&AtlasKey, &AtlasTile)> {
+        self.tiles_by_key.iter()
+    }
+
     pub fn new(backend: Backend) -> Self {
         Self {
             tiles_by_key: FxHashMap::default(),

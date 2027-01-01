@@ -51,6 +51,26 @@ pub fn stop_previews() {
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
+
+#[cfg(all(windows, debug_assertions, feature = "measure"))]
+pub struct MeasuredSleep {
+    #[cfg(feature = "check-app")]
+    pub trace: Vec<(u64, u64, &'static str, &'static str)>,
+    #[cfg(feature = "check-app")]
+    pub capture: Option<(&'static str, u64)>,
+    pub state: &'static str,
+    pub suspended: Option<bool>,
+    pub retry_seconds: Option<u64>,
+    pub visible: Option<bool>,
+    pub visible_before_try: Option<bool>,
+    pub last_try: Option<bool>,
+    pub last_show: Option<&'static str>,
+}
+
+#[cfg(windows)]
+pub use platform::windows::preview::defer_controller_placement;
+#[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+pub use platform::windows::preview::measure_controller_write;
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
 
@@ -3348,6 +3368,49 @@ pub fn page_mute_supported() -> bool {
     }
 }
 
+impl WebviewEngine {
+    /// A canvas placement may be replaced before its native layout runs.
+    pub fn set_page_dormancy(&self, mut ids: Vec<ItemId>, placed: Vec<ItemId>, request: u64) {
+        let hidden = ids.len();
+        ids.extend(placed);
+        // `set_dormant` replaces the host's desired set. Once any profile is
+        // retired, even an empty or filtered replacement could resume one of
+        // its surviving controllers after a teardown failure, so suppress the
+        // global transition for the rest of this engine process.
+        let gate = lock_retirement_gate(&self.retirement);
+        let Some(item_tokens) = (!gate.has_retired_profiles())
+            .then(|| gate.active_item_tokens(&ids))
+            .flatten()
+        else {
+            return;
+        };
+        drop(gate);
+        let queued_retirement = self.retirement.clone();
+        self.run(move || {
+            let gate = lock_retirement_gate(&queued_retirement);
+            if !gate.has_retired_profiles() && gate.allows_item_tokens(&item_tokens) {
+                drop(gate);
+                // The shell continually recomputes this desired resource
+                // state; losing one sample cannot authorize or acknowledge a
+                // user mutation and the next maintenance pass retries it.
+                host::best_effort_with(move |h| {
+                    if item_tokens
+                        .iter()
+                        .all(|(_, token)| token.load(Ordering::Acquire))
+                    {
+                        let placed = ids.split_off(hidden);
+                        #[cfg(windows)]
+                        h.keep_placed_asleep(&mut ids, placed);
+                        #[cfg(not(windows))]
+                        drop(placed);
+                        h.set_dormant(ids, request);
+                    }
+                });
+            }
+        });
+    }
+}
+
 impl Engine for WebviewEngine {
     fn read_page_frame(
         &self,
@@ -3685,36 +3748,7 @@ impl Engine for WebviewEngine {
     }
 
     fn set_dormant(&self, ids: Vec<ItemId>, request: u64) {
-        // `set_dormant` replaces the host's desired set. Once any profile is
-        // retired, even an empty or filtered replacement could resume one of
-        // its surviving controllers after a teardown failure, so suppress the
-        // global transition for the rest of this engine process.
-        let gate = lock_retirement_gate(&self.retirement);
-        let Some(item_tokens) = (!gate.has_retired_profiles())
-            .then(|| gate.active_item_tokens(&ids))
-            .flatten()
-        else {
-            return;
-        };
-        drop(gate);
-        let queued_retirement = self.retirement.clone();
-        self.run(move || {
-            let gate = lock_retirement_gate(&queued_retirement);
-            if !gate.has_retired_profiles() && gate.allows_item_tokens(&item_tokens) {
-                drop(gate);
-                // The shell continually recomputes this desired resource
-                // state; losing one sample cannot authorize or acknowledge a
-                // user mutation and the next maintenance pass retries it.
-                host::best_effort_with(move |h| {
-                    if item_tokens
-                        .iter()
-                        .all(|(_, token)| token.load(Ordering::Acquire))
-                    {
-                        h.set_dormant(ids, request);
-                    }
-                });
-            }
-        });
+        self.set_page_dormancy(ids, Vec::new(), request);
     }
 
     fn set_extension_browser_surface(&self, surface: ExtensionBrowserSurface) -> NativeDispatch {
