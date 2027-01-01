@@ -252,12 +252,15 @@ pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
     }
     let kept = db
         .prepare_cached(&format!(
-            "SELECT c.title,u.url,{BEGAN} FROM placements p JOIN cards c ON c.id=p.card
+            "SELECT c.title,u.url,{BEGAN},c.kind FROM placements p JOIN cards c ON c.id=p.card
         LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
         WHERE p.workspace=?1 AND p.removed=0 AND ({KEPT} OR {BEGAN})
         ORDER BY {BEGAN} DESC,p.ordinal,c.id"
         ))?
-        .query_map([w.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([w.to_string()], |r| {
+            let kind = decode(r.get_ref(3)?.as_str()?)?;
+            Ok((canvas::named(&kind, r.get(0)?), r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<Vec<(String, Option<String>, bool)>>>()?;
     let mut titles = kept.iter().map(|(t, url, _)| own_title(t, url.as_deref()));
     if kept.iter().filter(|(.., began)| !began).count() > 1
