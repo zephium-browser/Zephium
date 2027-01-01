@@ -1145,7 +1145,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// person's own stays with the house they talk to. One that failed is not
     /// asked again, and no third takes its place.
     fn stronger<'a>(&self, lead: &'a LeadModel) -> Option<&'a LeadModel> {
-        let may = !self.let_down && !self.private();
+        let may = !self.let_down && (!self.private() || lead.same_house);
         lead.page.as_deref().filter(|_| may)
     }
 

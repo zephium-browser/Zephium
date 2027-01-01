@@ -296,6 +296,7 @@ pub(crate) async fn answers(
         entry,
         client: Arc::new(Thinking(client, effort)),
         page: None,
+        same_house: false,
     })
 }
 

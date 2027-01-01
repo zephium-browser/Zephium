@@ -232,9 +232,16 @@ impl WorkModelClient for Script {
     }
 }
 
+/// A model for tests in which none is asked.
+#[cfg(test)]
+pub(super) fn any() -> LeadModel {
+    model(Arc::new(Script(AtomicUsize::new(0), Replay::Complete)))
+}
+
 fn model(client: Arc<dyn WorkModelClient>) -> LeadModel {
     LeadModel {
         page: None,
+        same_house: false,
         client,
         entry: WorkModelEntry {
             id: "replay".into(),

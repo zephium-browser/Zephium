@@ -444,6 +444,7 @@ async fn live() -> LeadModel {
             entry: row.entry.clone(),
             client: Arc::new(client),
             page: None,
+            same_house: false,
         }
     };
     let mut lead = resolve(WorkModelRole::Lead, defaults.lead);
@@ -732,6 +733,7 @@ impl Person {
             entry: m.entry.clone(),
             client: meter.clone(),
             page: None,
+            same_house: m.same_house,
         };
         let lead = LeadModel {
             page: self.lead.page.as_deref().map(|p| Arc::new(through(p))),

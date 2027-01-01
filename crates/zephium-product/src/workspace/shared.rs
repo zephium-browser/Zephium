@@ -89,6 +89,7 @@ const ONLY_THEIRS: &[(Name, &str)] = &[
 fn both_sides_have_each_ability_or_a_reason() {
     let lead = LeadModel {
         page: None,
+        same_house: false,
         client: std::sync::Arc::new(Silent),
         entry: WorkModelEntry {
             id: "none".into(),

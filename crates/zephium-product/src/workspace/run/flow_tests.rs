@@ -222,6 +222,7 @@ impl WorkModelClient for Script {
 fn model(script: Arc<Script>) -> LeadModel {
     LeadModel {
         page: None,
+        same_house: false,
         client: script,
         entry: WorkModelEntry {
             id: "script".into(),
@@ -2810,6 +2811,61 @@ async fn what_was_mended_holds_no_less() {
     assert_eq!(choose.items[choose.taken].name, "Kettle 2");
     let says = serde_json::to_string(run.answer().blocks()).unwrap();
     assert!(says.contains("Take Kettle 2"), "{says}");
+}
+
+/// What one house may see it may see in both its models, and no other may.
+/// One that fails is not replaced by a third.
+#[tokio::test]
+async fn work_is_planned_and_written_by_the_stronger_one() {
+    let begins =
+        json!({"title":"Kettles","parts":[{"block":"choose","id":"one","title":"Kettles"}]});
+    let kettles = json!({"id":"one","title":"Kettles","items":[
+        {"name":"Harbour Kettle","facts":{"Holds":"1 l"}},
+        {"name":"Tide Kettle","facts":{"Holds":"2 l"}}]});
+    let writes = || {
+        vec![
+            (0, vec![("choose", kettles.clone())]),
+            (
+                0,
+                vec![("say", json!("# The Tide Kettle holds twice as much"))],
+            ),
+        ]
+    };
+    let begun = || vec![(0, vec![("begin", begins.clone())])];
+    let fails = || vec![(0, vec![("too_long", Value::Null)])];
+    // Theirs, in one house, what the small one has to say, what the strong one
+    // has, and whether that one was asked at all and is the one who wrote.
+    let quick = || vec![(0, vec![("say", json!("It is four."))])];
+    let after = || begun().into_iter().chain(writes()).collect::<Vec<_>>();
+    let cases = [
+        (false, false, begun(), writes(), true, true),
+        (true, true, begun(), writes(), true, true),
+        (true, false, writes(), writes(), false, false),
+        (
+            true,
+            true,
+            after(),
+            [fails(), fails()].concat(),
+            true,
+            false,
+        ),
+        (true, true, quick(), vec![], true, false),
+    ];
+    for (n, (own, same, small, strong, asked, wrote)) in cases.into_iter().enumerate() {
+        let (_dir, _service, mut run, mut lead, small) = run(small).await;
+        let strong = Arc::new(Script(Mutex::new(strong), Mutex::default()));
+        let mut page = model(strong.clone());
+        page.entry.id = "strong".into();
+        (lead.page, lead.same_house) = (Some(Arc::new(page)), same);
+        run.state.private_outline = own;
+        through(&mut run, &lead).await;
+        assert_eq!(run.state.status, TaskState::Done, "{n}");
+        let times = strong.1.lock().unwrap().len();
+        assert_eq!(times > 0, asked, "{n}: {times}");
+        assert_eq!(times > 1, wrote, "{n}: {times}");
+        assert_eq!(small.1.lock().unwrap().len() == 1, wrote || n == 4, "{n}");
+        assert_eq!(run.answer().made().is_empty(), n == 4, "{n}");
+    }
 }
 
 /// What nobody who knows of it can show is looked for by its name, and what

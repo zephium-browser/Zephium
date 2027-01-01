@@ -131,6 +131,7 @@ async fn live() -> LeadModel {
             entry: row.entry.clone(),
             client: Arc::new(client),
             page: None,
+            same_house: false,
         }
     };
     // The stronger model for everything, to see what it is worth.
@@ -262,10 +263,12 @@ async fn once(lead: &LeadModel, index: usize, plain: bool, pages: &std::path::Pa
                 entry: p.entry.clone(),
                 client: meter.clone(),
                 page: None,
+                same_house: false,
             })
         }),
         entry: lead.entry.clone(),
         client: meter.clone(),
+        same_house: lead.same_house,
     };
     let (_directory, product, mut scope) = opened().await;
     let mut selected = vec![];

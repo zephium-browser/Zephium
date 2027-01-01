@@ -2,7 +2,7 @@ use super::*;
 use zephium_agentic::lead::{
     self, LeadClient, LeadCredential, LeadSecret, LeadStaticCredential, LeadTarget,
 };
-use zephium_core::work::model::{WorkModelError, WorkModelRole};
+use zephium_core::work::model::{WorkModelError, WorkModelProvider, WorkModelRole};
 
 impl From<WorkModelError> for StartError {
     fn from(error: WorkModelError) -> Self {
@@ -113,7 +113,7 @@ impl Runs {
         let account = account.map(Arc::new);
         let resolve = |role,
                        default: Option<String>|
-         -> std::result::Result<LeadModel, StartError> {
+         -> std::result::Result<(LeadModel, WorkModelProvider), StartError> {
             let row = catalog
                 .models
                 .iter()
@@ -141,7 +141,7 @@ impl Runs {
             if let Some(session) = account.clone() {
                 client = client.with_cloud_observer(Arc::new(move |r| session.recorded(r)))
             }
-            Ok(LeadModel {
+            let model = LeadModel {
                 entry: row.entry.clone(),
                 client: Arc::new(provider::Thinking(
                     client,
@@ -153,23 +153,66 @@ impl Runs {
                     }),
                 )),
                 page: None,
-            })
+                same_house: false,
+            };
+            Ok((model, row.upstream))
         };
-        let mut lead = resolve(WorkModelRole::Lead, defaults.lead)?;
+        let lead = resolve(WorkModelRole::Lead, defaults.lead)?;
         // A model they chose answers everything itself.
-        if chosen.is_empty()
-            && let Ok(page) = resolve(WorkModelRole::Page, defaults.page)
-            && page.entry.id != lead.entry.id
-        {
-            lead.page = Some(Arc::new(page));
-        }
-        Ok(lead)
+        let page = match chosen.is_empty() {
+            true => resolve(WorkModelRole::Page, defaults.page).ok(),
+            false => None,
+        };
+        Ok(together(lead, page))
     }
+}
+
+/// The two that share a run. Both are from one catalogue, behind one address
+/// and with one key, so what is left to know is who runs them. One that only
+/// passes on to others doesn't say who does.
+fn together(
+    (mut lead, house): (LeadModel, WorkModelProvider),
+    page: Option<(LeadModel, WorkModelProvider)>,
+) -> LeadModel {
+    use WorkModelProvider as P;
+    let page = page.filter(|(page, _)| page.entry.id != lead.entry.id);
+    if let Some((page, its)) = page {
+        let is_known = !matches!(house, P::OpenRouter | P::Compatible | P::Cloud);
+        lead.same_house = is_known && house == its;
+        lead.page = Some(Arc::new(page));
+    }
+    lead
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_house_is_one_provider_that_is_known() {
+        use WorkModelProvider as P;
+        let model = |id: &str| {
+            let mut model = replay::any();
+            model.entry.id = id.into();
+            model
+        };
+        let same = |lead, page| {
+            let both = together((model("quick"), lead), Some((model("strong"), page)));
+            assert!(both.page.is_some());
+            both.same_house
+        };
+        assert!(same(P::OpenAi, P::OpenAi));
+        assert!(!same(P::OpenAi, P::Anthropic));
+        // These pass on to somebody they don't name.
+        for through in [P::OpenRouter, P::Compatible, P::Cloud] {
+            assert!(!same(through, through));
+        }
+        // One that they chose is alone, and so is one that is both.
+        let alone = together((model("quick"), P::OpenAi), None);
+        assert!(alone.page.is_none() && !alone.same_house);
+        let twice = Some((model("quick"), P::OpenAi));
+        assert!(together((model("quick"), P::OpenAi), twice).page.is_none());
+    }
 
     #[test]
     fn only_a_temporary_profile_can_use_the_exact_loopback_origin() {

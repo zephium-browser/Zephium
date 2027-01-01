@@ -145,6 +145,7 @@ impl WorkModelClient for Script {
 fn model(turns: Vec<Turn>) -> LeadModel {
     LeadModel {
         page: None,
+        same_house: false,
         client: Arc::new(Script(Mutex::new(turns))),
         entry: WorkModelEntry {
             id: "stand-in".into(),
