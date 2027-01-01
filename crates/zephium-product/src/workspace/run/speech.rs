@@ -86,7 +86,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.state.chat.page = words.to_owned();
         self.unseen = false;
         self.stands |= !parts.is_empty();
-        self.put(parts).await
+        let opens = self.has_made() && self.says_what_is_open();
+        self.put(parts).await?;
+        if opens {
+            self.stand_card().await?;
+            self.events.push(Event::Made);
+        }
+        Ok(())
     }
 
     fn has_written(&self) -> bool {

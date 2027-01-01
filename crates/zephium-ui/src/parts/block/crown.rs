@@ -9,6 +9,8 @@ use gpui::{IntoElement, RenderOnce};
 pub struct Crown {
     pub says: SharedString,
     pub why: SharedString,
+    /// What nobody found of it, as we say it ourselves.
+    pub open: SharedString,
     /// It is only what is being done just now.
     pub works: bool,
     pub wide: f32,
@@ -18,6 +20,8 @@ pub struct Crown {
 /// Longer lines than this are hard to follow, whatever stands below.
 const MEASURE: f32 = 920.;
 const UNDER: f32 = 12.;
+/// From the words to what is still open.
+const APART: f32 = 14.;
 
 impl Crown {
     fn room(&self) -> f32 {
@@ -45,13 +49,23 @@ impl Crown {
         } else {
             0.
         };
-        (high(step, used) + why).min(Self::height())
+        let all = high(step, used) + why;
+        if self.open.is_empty() {
+            return all.min(Self::height());
+        }
+        let open = lines(&self.open, text::reading(), self.room(), 2, cx);
+        all + APART + high(text::reading(), open)
     }
 
     /// Lines that are left under the sentence.
     fn under(&self, step: Step, used: usize) -> usize {
         let left = Self::height() - high(step, used) - UNDER;
-        (left / high(text::lead(), 1)) as usize
+        let left = (left / high(text::lead(), 1)) as usize;
+        // Every word of it is there to read while something is open.
+        match self.open.is_empty() {
+            true => left,
+            false => left.max(3),
+        }
     }
 
     /// As large as the whole of it fits, for a sentence without its end says
@@ -85,6 +99,7 @@ impl RenderOnce for Crown {
         let why = fit_told(&self.why, text::lead(), room, under, cx);
         let wide = even(&says, step, room, cx);
         let beside = even(&why, text::lead(), room, cx);
+        let open = fit(&self.open, text::reading(), room, 2, cx);
         div()
             .w(s.at(room))
             .flex()
@@ -93,6 +108,10 @@ impl RenderOnce for Crown {
             .when(!why.is_empty(), |el| {
                 let why = say(why, text::lead(), under, look.ink.secondary, s);
                 el.child(why.mt(s.at(UNDER)).w(s.at(beside)))
+            })
+            .when(!open.is_empty(), |el| {
+                let open = say(open, text::reading(), 2, look.ink.tertiary, s);
+                el.child(open.mt(s.at(APART)).w(s.at(room)))
             })
     }
 }

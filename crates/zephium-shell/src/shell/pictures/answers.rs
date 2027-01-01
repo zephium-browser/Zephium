@@ -160,6 +160,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         got,
         planned: vec![],
         order: serde_json::from_value(told["order"].clone()).unwrap_or_default(),
+        open: told["open"].as_str().unwrap_or_default().to_owned().into(),
     };
     let made = (!made.made.is_empty()).then(|| Arc::new(made));
     let stock = made
@@ -222,6 +223,7 @@ fn stage(dir: &Path, state: &str) -> anyhow::Result<Option<answer::Blocks>> {
         got: serde_json::from_value(at["got"].clone())?,
         planned: serde_json::from_value(at["planned"].clone())?,
         order: serde_json::from_value(at["order"].clone()).unwrap_or_default(),
+        open: SharedString::default(),
     }))
 }
 

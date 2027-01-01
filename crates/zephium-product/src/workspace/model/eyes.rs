@@ -55,14 +55,13 @@ pub(in crate::workspace) fn request(
     }
 }
 
-/// What was said of it. Anything but what it was asked for says nothing.
-pub(in crate::workspace) fn read(reply: &str) -> Read {
+/// What was said of it. Anything but what it was asked for is no reading.
+pub(in crate::workspace) fn read(reply: &str) -> Option<Read> {
     let inner = reply
         .find('{')
         .zip(reply.rfind('}'))
         .and_then(|(a, b)| reply.get(a..=b));
-    let read = inner.and_then(|json| serde_json::from_str::<Read>(json).ok());
-    let mut read = read.unwrap_or_default();
+    let mut read = inner.and_then(|json| serde_json::from_str::<Read>(json).ok())?;
     read.open
         .retain(|open| safe(&open.asks, 240) && !open.asks.trim().is_empty());
     read.open.truncate(MOST);
@@ -74,16 +73,17 @@ pub(in crate::workspace) fn read(reply: &str) -> Read {
     read.idle
         .retain(|line| safe(line, 160) && !line.trim().is_empty());
     read.idle.truncate(2 * MOST);
-    read
+    Some(read)
 }
 
 #[test]
 fn only_what_was_asked_for_is_taken_from_the_reading() {
-    assert_eq!(read("It is fine."), Read::default());
-    assert_eq!(read("{\"open\":[]}"), Read::default());
+    assert_eq!(read("It is fine."), None);
+    assert_eq!(read("{\"open\":[]}"), Some(Read::default()));
     let said = read(
         "Here: {\"open\":[{\"asks\":\"Which one do I order?\",\"look\":\"pralka slim cena\",\"stops\":true},{\"asks\":\" \"}],\"idle\":[\"Wash quality\"]}",
-    );
+    )
+    .unwrap();
     let open = Open {
         asks: "Which one do I order?".into(),
         look: "pralka slim cena".into(),

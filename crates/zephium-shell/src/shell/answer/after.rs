@@ -399,7 +399,10 @@ impl AnswerView {
 
     /// The whole answer in words, for a note.
     pub(in crate::shell) fn kept(&self) -> String {
-        in_words(&self.blocks)
+        let open = self.still_open();
+        let parts = [in_words(&self.blocks), open.into()];
+        let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        parts.join("\n\n")
     }
 }
 

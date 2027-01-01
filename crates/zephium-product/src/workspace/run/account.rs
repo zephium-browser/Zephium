@@ -5,7 +5,7 @@
 use super::*;
 use crate::workspace::blocks::{self, Cell};
 use crate::workspace::evidence::{self, Terms};
-use crate::workspace::ways::Take;
+use crate::workspace::ways::{StillOpen, Take};
 
 /// How far one thing has come.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,8 +205,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         takes.any(|take| !self.is_settled(take) && !matches!(self.found(take), Found::On(_)))
     }
 
-    /// What is missing of the way that stands there as theirs.
-    fn way_taken(&self) -> Option<(usize, Vec<&Take>)> {
+    /// The way that stands there as theirs.
+    fn way_there(&self) -> Option<usize> {
         // What they came for stands first, so the first part that belongs to
         // one of the ways and to no other says which one it is.
         let of = |made: &blocks::Made| {
@@ -222,9 +222,41 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.ways
                 .of(&ids.iter().map(String::as_str).collect::<Vec<_>>())
         };
-        let way = self.answer().made().iter().find_map(of);
+        self.answer().made().iter().find_map(of)
+    }
+
+    /// What is missing of that one, or of the first where none can be told.
+    fn way_taken(&self) -> Option<(usize, Vec<&Take>)> {
+        let way = self.way_there();
         let way = way.or_else(|| (!self.ways.all.is_empty()).then_some(0))?;
         Some((way, self.missing(way)))
+    }
+
+    /// Whether anything is missing of what they are told to take.
+    pub(super) fn lacks_something(&self) -> bool {
+        self.way_taken()
+            .is_some_and(|(_, missing)| !missing.is_empty())
+    }
+
+    /// Says itself under the words what of their way nobody found, and says
+    /// it no more once that stands there. True where that changed.
+    pub(super) fn says_what_is_open(&mut self) -> bool {
+        let open = match self.way_there() {
+            Some(way) => {
+                let missing = self.missing(way).into_iter();
+                let missing = missing.map(|take| (take, self.found(take) == Found::Unpriced));
+                let language = self.spoken().map_or("en", |spoken| spoken.code);
+                StillOpen::new(language, missing.collect())
+            }
+            // Taken up again, the account is gone and what was open is not.
+            None => {
+                let open = self.answer().open.clone();
+                open.and_then(|open| open.without(|take| self.is_settled(take)))
+            }
+        };
+        let changed = self.answer().open != open;
+        self.state.answer.open = open;
+        changed
     }
 
     fn missing(&self, way: usize) -> Vec<&Take> {

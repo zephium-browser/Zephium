@@ -181,6 +181,7 @@ impl Shell {
                 got,
                 planned,
                 order,
+                ..
             } = (*blocks).clone();
             view.announce(planned, order);
             view.show(head, made, got, shown.sources, works, cx);
