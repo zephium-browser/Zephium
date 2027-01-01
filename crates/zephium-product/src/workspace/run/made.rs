@@ -2,9 +2,12 @@
 //! beside it, and the one sentence that stands over them.
 use super::*;
 use crate::workspace::blocks::{self, Evidence, Got, Sight, Told, Want};
-use crate::workspace::comparison::contains_value;
+use crate::workspace::{call::usage, comparison::contains_value, model};
 use std::time::{Duration, Instant};
-use zephium_core::spoken::{self, Spoken};
+use zephium_core::{
+    spoken::{self, Spoken},
+    work::model::{WorkModelMessage, WorkModelPart, WorkModelToolCall, WorkModelToolChoice},
+};
 
 /// Longer nobody waits for a picture or the weather once all else is there.
 const REST: Duration = Duration::from_secs(4);
@@ -228,6 +231,84 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             let said = flow::told(reader, request, WITHIN).await;
             flow::Landed::Read(said.map(|(usage, said)| (usage, model::eyes::read(&said))))
         });
+    }
+
+    /// The parts of the plan that hang on no page.
+    fn known_parts(&self) -> Vec<String> {
+        let planned = self.answer().planned().iter();
+        let known = planned.filter(|part| part.known);
+        known
+            .map(|p| format!("{} ({}, “{}”)", p.id, p.block, p.title))
+            .collect()
+    }
+
+    /// Nobody waits for a page with what hangs on none: it is put up beside
+    /// the reading, as soon as the plan stands.
+    pub(super) fn say_what_is_known(&mut self, writer: &LeadModel) {
+        const WITHIN: Duration = Duration::from_secs(25);
+        let parts = self.known_parts();
+        let waits = !self.work.jobs.is_empty() || !self.state.queue.is_empty();
+        if parts.is_empty() || !waits || std::mem::replace(&mut self.minded, true) {
+            return;
+        }
+        let parts = parts.join(", ");
+        self.trace(|| format!("known without a page, so it is put up now: {parts}"));
+        let (writer, mut request) = self.request(writer, false);
+        let said = request.messages.pop().and_then(|said| match said {
+            WorkModelMessage::Assistant(parts) => parts.into_iter().find_map(|part| match part {
+                WorkModelPart::ToolCall(call) if call.name == "begin" => Some(call.arguments),
+                _ => None,
+            }),
+            _ => None,
+        });
+        let Some(plan) = said else { return };
+        let ask = format!(
+            "This is how you began: {plan}. All of it is being looked for. Meanwhile they have what you know: call the function of each of these once, under its id, whole and without a page, and write no word beside it: {parts}."
+        );
+        let ask = WorkModelMessage::User(vec![WorkModelPart::Text(ask)]);
+        request.messages.push(ask);
+        request.tool_choice = WorkModelToolChoice::Required;
+        self.work.mind.spawn(async move {
+            let call = writer.client.call(request, &|_| {});
+            let reply = tokio::time::timeout(WITHIN, call).await.ok()?.ok()?;
+            let usage = usage(&writer.entry, reply.usage);
+            let calls = reply.assistant.into_iter().filter_map(|part| match part {
+                WorkModelPart::ToolCall(call) => Some(call),
+                _ => None,
+            });
+            Some((usage, calls.collect()))
+        });
+    }
+
+    /// What was known without a page is there. What the pages have put up
+    /// meanwhile stays.
+    pub(super) async fn from_mind(
+        &mut self,
+        said: Option<(WorkUsage, Vec<WorkModelToolCall>)>,
+    ) -> Result<()> {
+        let Some((usage, calls)) = said else {
+            self.trace(|| "what is known did not come".into());
+            return Ok(());
+        };
+        self.log(Activity::Model(usage));
+        for call in calls {
+            let id = blocks::key(call.arguments["id"].as_str().unwrap_or_default());
+            let waits = |p: &blocks::Planned| p.known && p.id == id && p.block == call.name;
+            if !self.answer().planned().iter().any(waits) {
+                continue;
+            }
+            let mut reply = conversation::Reply::default();
+            let said = call.arguments.to_string();
+            if let Ok(tool @ Tool::PutUp { .. }) = model::parse(call) {
+                self.carry(tool, &mut reply).await?;
+            }
+            if reply.error {
+                self.trace(|| format!("what is known was refused: {}", reply.body));
+            } else {
+                self.known.push(said);
+            }
+        }
+        Ok(())
     }
 
     /// Lines that tell nothing of the one they stand at are left out.
@@ -798,7 +879,18 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             (true, true) => "Look for nothing more. Put up now, in one turn, the parts that come out different with these pages, whole and with the same ids, or if none does, write your words.",
         };
         let account = self.account();
-        format!("{stands}{still}{account} {now}{language}")
+        let known = match self.work.mind.is_empty() {
+            true if self.known.is_empty() => String::new(),
+            true => format!(
+                " You put up what you know: {}. It stays, unless a page says otherwise.",
+                self.known.join(", ")
+            ),
+            false => format!(
+                " What you know is going up at this moment: {}. Leave it to that.",
+                self.known_parts().join(", ")
+            ),
+        };
+        format!("{stands}{still}{known}{account} {now}{language}")
     }
 
     /// The words over the blocks, and nothing beyond them.

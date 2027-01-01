@@ -73,6 +73,8 @@ pub(super) struct Work {
     /// for that either.
     pub(super) fresh: Vec<(CardId, Citation)>,
     glances: JoinSet<Glance>,
+    /// What hangs on no page, put up while the pages are read.
+    pub(super) mind: JoinSet<Option<(WorkUsage, Vec<WorkModelToolCall>)>>,
     /// What the app finds out for the blocks, beside all else.
     pub(super) known: JoinSet<Vec<(blocks::Want, blocks::Got)>>,
 }
@@ -82,10 +84,12 @@ impl Work {
         let looks = std::mem::take(&mut self.looks);
         let glances = std::mem::take(&mut self.glances);
         let known = std::mem::take(&mut self.known);
+        let mind = std::mem::take(&mut self.mind);
         let fresh = std::mem::take(&mut self.fresh);
         *self = Self {
             glances,
             known,
+            mind,
             fresh,
             looks,
             ..Self::default()
@@ -102,6 +106,7 @@ enum Next {
     Looked(CardId, Citation, Shown),
     Glanced(Glance),
     Known(Vec<(blocks::Want, blocks::Got)>),
+    Mind(Option<(WorkUsage, Vec<WorkModelToolCall>)>),
     Late,
 }
 
@@ -336,7 +341,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         for (card, n) in std::mem::take(&mut self.work.fresh) {
             self.glance_at(card, n, model);
         }
-        if self.turn.is_none() && self.work.jobs.is_empty() {
+        let ends = self.closing && !self.work.mind.is_empty();
+        if self.turn.is_none() && self.work.jobs.is_empty() && !ends {
             self.work.clear();
             if std::mem::take(&mut self.closing) {
                 // The second look did not come back in time.
@@ -405,6 +411,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 }
                 Some(Ok(glance)) = self.work.glances.join_next() => Next::Glanced(glance),
                 Some(Ok(known)) = self.work.known.join_next() => Next::Known(known),
+                Some(said) = self.work.mind.join_next() => Next::Mind(said.ok().flatten()),
                 () = async {
                     match late {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -469,6 +476,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.found_out(known);
                 Ok(())
             }
+            Next::Mind(said) => self.from_mind(said).await,
             Next::Late => self.give_up_waiting().await,
         }
     }
@@ -1487,7 +1495,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
-    async fn carry(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
+    pub(super) async fn carry(&mut self, tool: Tool, r: &mut Reply) -> Result<()> {
         let name = tool.name();
         let done = self.carried(tool, r).await;
         self.trace(|| match r.error {
@@ -1868,6 +1876,9 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             || (!answers && !turn.complete && !turn.replies.is_empty());
         let deed = more && turn.received == 1 && !answers;
         self.state.chat.pending = turn.replies;
+        if let Some(writer) = turn.lead.as_ref().filter(|_| !turn.asks && !turn.last) {
+            self.say_what_is_known(writer);
+        }
         if self.state.status != TaskState::Running {
             return Ok(());
         }
@@ -1942,7 +1953,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     .jobs
                     .spawn(async move { Landed::Checked(reread(writer, request).await) });
             }
-            if !self.work.jobs.is_empty() {
+            if !self.work.jobs.is_empty() || !self.work.mind.is_empty() {
                 self.closing = true;
                 return Ok(());
             }

@@ -616,6 +616,8 @@ pub struct Planned {
     pub block: String,
     pub title: String,
     pub of: String,
+    /// It hangs on no page, so nobody waits for one to see it.
+    pub known: bool,
 }
 
 /// How a piece of work begins: what is going to stand there, so that somebody
@@ -635,11 +637,12 @@ pub fn begin() -> ToolSpec {
             "needs":{"type":"array","maxItems":4,"items":{"type":"string"},"description":"What it hangs on for this person, two to four, each one to three words as they would say it themselves: \"Photos\", \"Easy to use\", \"Loud enough\", \"Weather in March\". First what they said, every device, person, place and limit they named among it, then what somebody who knows the field would ask them. Not what a shop lists. Look up exactly these: each thing you put up answers every one of them under this name"},
             "ways":crate::workspace::ways::schema(),
             "parts":{"type":"array","minItems":1,"maxItems":6,"description":"What they get of it, one to three. The first shows the way that is theirs with all it takes, and if they could go another, the next shows what that one takes","items":{
-                "type":"object","additionalProperties":false,"required":["id","block","title"],
+                "type":"object","additionalProperties":false,"required":["id","block","title","known"],
                 "properties":{
                     "id":{"type":"string","description":"The id it will have"},
                     "block":{"enum":names},
                     "title":{"type":"string","description":"What it will show, two to five words"},
+                    "known":{"type":"boolean","description":"Whether it hangs on none of what is looked for, so that they have it at once"},
                     "of":{"type":"string","description":"The id of the one it belongs to"}
                 }
             }}}

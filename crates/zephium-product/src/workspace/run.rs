@@ -784,6 +784,8 @@ impl<H: Host + Checkpoints + 'static> RunService<H> {
             needs: Default::default(),
             ways: Default::default(),
             told_open: 0,
+            minded: false,
+            known: vec![],
             recounted: false,
             raced: false,
             let_down: false,
@@ -1289,6 +1291,10 @@ pub struct Run<H> {
     ways: super::ways::Ways,
     /// How often it was told that something its way takes is open.
     told_open: u8,
+    /// What hangs on no page was put up beside the reading.
+    minded: bool,
+    /// Those parts, as they were put up.
+    known: Vec<String>,
     /// It was told once that figures over its blocks stand nowhere.
     recounted: bool,
     /// Both models were asked once what this is.

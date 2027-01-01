@@ -1002,6 +1002,64 @@ async fn nobody_is_told_to_go_a_way_that_something_is_missing_for() {
     }
 }
 
+/// What hangs on no page stands there while the pages are still read, and the
+/// one who writes with them leaves it alone, whichever of the two is quicker.
+#[tokio::test]
+async fn what_is_known_does_not_wait_for_a_page() {
+    let begin = json!({"parts":[
+            {"id":"do","block":"steps","title":"Descale it","known":true},
+            {"id":"buy","block":"thing","title":"What it takes","known":false}],
+        "ways":[{"name":"By hand","takes":[
+            {"id":"kettle","is":"buy","what":"Kettle","needs":[],"find":"kettle price"}]}]});
+    let steps = json!({"id":"do","title":"Descale it","steps":[
+        {"does":"Fill it half with vinegar","how":"It fizzes at once"},
+        {"does":"Leave it for an hour","how":"The white comes off"}]});
+    let thing = json!({"id":"buy","title":"What it takes",
+        "item":{"id":"kettle","name":"Kettle 3","price":"$39.50"}});
+    for (pause, hears) in [
+        (0, "You put up what you know"),
+        (900, "is going up at this moment"),
+    ] {
+        let (_dir, service, mut run, lead, script) = run(vec![
+            (0, vec![("begin", begin.clone())]),
+            (pause, vec![("steps", steps.clone())]),
+            (0, vec![("thing", thing.clone())]),
+            (
+                0,
+                vec![("say", json!("# An hour with vinegar and it is white again"))],
+            ),
+        ])
+        .await;
+        let first = async {
+            while run.answer().made().is_empty() {
+                run.advance(&lead).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(8), first)
+            .await
+            .unwrap();
+        let stood = (run.answer().made()[0].id.clone(), run.pages());
+        through(&mut run, &lead).await;
+        assert!(told(&script, 1).contains("do (steps, “Descale it”)"));
+        assert!(told(&script, 2).contains(hears), "{}", told(&script, 2));
+        {
+            let asked = script.1.lock().unwrap();
+            assert!(matches!(
+                asked[1].tool_choice,
+                WorkModelToolChoice::Required
+            ));
+            assert_eq!(asked.len(), 4);
+        }
+        if pause == 0 {
+            assert_eq!(stood, ("do".into(), 0));
+        }
+        let made: Vec<_> = run.answer().made().iter().map(|m| &*m.id).collect();
+        assert!(made.contains(&"do") && made.contains(&"buy"));
+        assert_eq!(run.status_now(), TaskState::Done);
+        service.product.close().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn the_way_there_is_offered_after_the_answer_and_not_in_its_place() {
     let step = json!({"title":"Record it","doer":"person","after":[],"makes":""});
