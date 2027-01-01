@@ -20,6 +20,7 @@ use zephium_core::{
     search::{remote_query_allowed, SearchEngine},
     thing,
 };
+use zephium_product::workspace::blocks::{self, Sight};
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
     come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, Offers,
@@ -746,7 +747,7 @@ impl Search {
         self.atlas.clone()
     }
     /// Where pictures of something are that only has a name.
-    pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<String>> {
+    pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<Sight>> {
         const MOST: usize = 3;
         /// Smaller ones are not looked at large.
         const WIDE: u32 = 500;
@@ -760,21 +761,16 @@ impl Search {
         let found = self.looks.take(page.pictures(name)).await?;
         let is_of = |piece: &&zephium_search::Piece| {
             piece.wide.is_none_or(|wide| wide >= WIDE)
-                && zephium_product::workspace::blocks::about(&piece.title, name)
+                && blocks::about(&piece.title, name)
+                && !blocks::ranks(&piece.title)
         };
-        let shown = found.iter().filter(is_of).filter_map(|piece| {
-            let small = piece.picture.as_ref().map(|p| &p.url);
-            Some(piece.full.as_ref().or(small)?.to_string())
-        });
+        let shown = found.iter().filter(is_of);
+        let shown = shown.filter_map(|piece| sights(piece).into_iter().next());
         let shown: Vec<_> = shown.take(MOST).collect();
         (!shown.is_empty()).then_some(shown)
     }
     /// Films or pictures that show this, and the pages they are on.
-    pub(super) async fn to_look_at(
-        &self,
-        about: &str,
-        films: bool,
-    ) -> Option<Vec<zephium_product::workspace::blocks::Clip>> {
+    pub(super) async fn to_look_at(&self, about: &str, films: bool) -> Option<Vec<blocks::Clip>> {
         /// Smaller ones show nothing at the size they stand there.
         const WIDE: u32 = 300;
         if self.private || !self.can_map() {
@@ -789,14 +785,7 @@ impl Search {
             false => self.looks.take(page.pictures(about)).await?,
         };
         let clip = |piece: zephium_search::Piece| {
-            // What the page of results itself drew is gone with it, and the
-            // address of a film is none of its still.
-            let film = piece.url.as_ref().filter(|_| piece.clip.is_some());
-            let still = film.and_then(zephium_search::still_of);
-            let small = piece.picture.as_ref().map(|p| &p.url);
-            let small = small.filter(|url| Some(*url) != piece.url.as_ref());
-            let all = [piece.full.as_ref(), still.as_ref(), small];
-            let pictures: Vec<_> = all.into_iter().flatten().map(ToString::to_string).collect();
+            let pictures = sights(&piece);
             let size = piece.picture.and_then(|p| p.width.zip(p.height));
             let shape = size.and_then(|(wide, high)| (wide * 100).checked_div(high));
             let clip = piece.clip;
@@ -804,7 +793,7 @@ impl Search {
                 .iter()
                 .flat_map(|clip| [Some(&clip.by), clip.when.as_ref()]);
             let by = by.flatten().filter(|by| !by.is_empty()).cloned().collect();
-            Some(zephium_product::workspace::blocks::Clip {
+            Some(blocks::Clip {
                 url: piece.url.filter(|_| !pictures.is_empty())?.into(),
                 title: piece.title,
                 site: piece.site,
@@ -1544,6 +1533,27 @@ async fn public_routes() -> RouteSource {
     // Without a route yet, the first reads say so themselves.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
     routes
+}
+
+/// Where one of these can be looked at, the best first. What the page of
+/// results itself drew is gone with it, and the address of a film is none of
+/// its still. Where the engine keeps its copy for itself, the page the picture
+/// stands on is asked for it.
+fn sights(piece: &zephium_search::Piece) -> Vec<Sight> {
+    let page = piece.url.as_ref();
+    let film = page.filter(|_| piece.clip.is_some());
+    let still = film.and_then(zephium_search::still_of);
+    let small = piece.picture.as_ref().map(|p| &p.url);
+    let small = small.filter(|url| Some(*url) != page && !zephium_search::is_kept_for_itself(url));
+    let all = [piece.full.as_ref(), still.as_ref(), small];
+    let pictures = all.into_iter().flatten().map(ToString::to_string);
+    let mut out: Vec<_> = pictures.map(Sight::Picture).collect();
+    if out.is_empty() {
+        out.extend(page.map(|page| Sight::On {
+            page: page.to_string(),
+        }));
+    }
+    out
 }
 
 #[cfg(test)]

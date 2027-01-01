@@ -2,7 +2,7 @@
 //! what is kept, and what a word from the person changes.
 use super::flow::Landed;
 use super::*;
-use crate::workspace::blocks::{self, Got, Want};
+use crate::workspace::blocks::{self, Got, Sight, Want};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
@@ -44,7 +44,7 @@ impl Host for Web {
     async fn know(&self, _: Key, wants: Vec<Want>) -> Vec<Got> {
         let know = |want: Want| match want {
             Want::Picture { name } if !name.starts_with("Hidden") => {
-                Got::Seen(vec![format!("https://seen.example/{name}")])
+                Got::Seen(vec![Sight::Picture(format!("https://seen.example/{name}"))])
             }
             _ => Got::Nothing,
         };

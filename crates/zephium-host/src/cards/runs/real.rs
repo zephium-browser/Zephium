@@ -141,6 +141,8 @@ impl Real<'_> {
         // Nothing is pressed any more on a page that is gone.
         let (_there, there) = watch::channel(true);
         let (mut at, mut best) = (url.clone(), None::<PageReadout>);
+        // What it shows comes after its words, so the last look counts.
+        let (mut picture, mut shown) = (None, vec![]);
         let (mut presses, mut looks) = (0, 0);
         let began = Instant::now();
         while looks < 8 && began.elapsed() < LONGEST {
@@ -165,7 +167,7 @@ impl Real<'_> {
                 if !admits(&here) || !fetch::permits(self.reader, &here, until, &admits).await {
                     return Err(Error::Invalid);
                 }
-                (at, best) = (here, None);
+                (at, best, picture, shown) = (here, None, None, vec![]);
                 continue;
             }
             looks += usize::from(whole);
@@ -186,6 +188,11 @@ impl Real<'_> {
                 if consent::walled(kept.observation()) {
                     return Err(Error::Consent);
                 }
+                let (own, beside) = pictures(kept.observation());
+                picture = own.or(picture);
+                if beside.len() >= shown.len() {
+                    shown = beside;
+                }
                 let (now, before) = (length(&read), best.as_ref().map_or(0, length));
                 let grows = now > before + before / 10;
                 if now > before {
@@ -203,8 +210,8 @@ impl Real<'_> {
             passages: words(&read.passages),
             title: read.title.unwrap_or_default(),
             dated: None,
-            picture: None,
-            shown: vec![],
+            picture,
+            shown,
         })
     }
 
@@ -245,6 +252,39 @@ impl Real<'_> {
             }
         }
     }
+}
+
+/// The picture a page names as its own, and those that stand in it, each with
+/// the heading over it.
+fn pictures(look: &zephium_agentic::SemanticObservation) -> (Option<String>, Vec<w::Pictured>) {
+    use zephium_agentic::SemanticRole as Role;
+    /// The one that stands in the head of a page is called by this.
+    const ITS_OWN: &str = "Page image";
+    const MOST: usize = 24;
+    let (mut own, mut all, mut under) = (None, Vec::<w::Pictured>::new(), String::new());
+    for node in look.frames().iter().take(1).flat_map(|frame| frame.nodes()) {
+        let says = { node.name() }.or(node.text()).map(|text| text.as_str());
+        if node.role() == Role::Heading {
+            under = says.unwrap_or_default().chars().take(200).collect();
+        }
+        let Some(url) = { node.image_source() }.filter(|_| node.role() == Role::Image) else {
+            continue;
+        };
+        let url = url.as_url().as_str().to_owned();
+        let says = says.unwrap_or_default();
+        if says == ITS_OWN {
+            own.get_or_insert(url);
+        } else if all.len() < MOST
+            && !says.trim().is_empty()
+            && !fetch::is_mark(says)
+            && !fetch::is_mark(&url)
+            && !all.iter().any(|shown| shown.url == url)
+        {
+            let (under, says) = (under.clone(), says.chars().take(200).collect());
+            all.push(w::Pictured { under, says, url });
+        }
+    }
+    (own, all)
 }
 
 fn length(read: &PageReadout) -> usize {

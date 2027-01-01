@@ -11,7 +11,7 @@ use crate::*;
 pub use health::Broken;
 pub use page::*;
 pub use server::*;
-pub use shown::{Shown, Still};
+pub use shown::{is_kept_for_itself, Shown, Still};
 pub use stream::replay;
 
 /// Private authorization applies to this request and its continuations only.

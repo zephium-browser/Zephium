@@ -26,6 +26,15 @@ pub(super) enum From {
     Around { at: [String; 2], dark: bool },
 }
 
+impl From {
+    pub fn of(sight: &blocks::Sight) -> Self {
+        match sight {
+            blocks::Sight::Picture(url) => Self::Picture(url.clone()),
+            blocks::Sight::On { page } => Self::Page(page.clone()),
+        }
+    }
+}
+
 pub(super) struct Ready {
     image: Arc<RenderImage>,
     ground: Option<gpui::Hsla>,

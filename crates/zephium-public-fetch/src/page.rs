@@ -478,7 +478,7 @@ fn file_of(node: &NodeRef) -> Option<String> {
 }
 
 /// Whether a file is a mark, a face or an advert, and shows no thing.
-fn is_mark(words: &str) -> bool {
+pub fn is_mark(words: &str) -> bool {
     let words = words.to_ascii_lowercase();
     let marks = "icon logo avatar author badge sprite placeholder banner advert award rating flag \
         emoji pixel.gif spacer";

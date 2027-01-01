@@ -181,7 +181,7 @@ impl<'a> Board<'a> {
     }
 
     /// Where pictures of it are that were looked for by its name.
-    pub fn seen(&self, item: &Item) -> &'a [String] {
+    pub fn seen(&self, item: &Item) -> &'a [Sight] {
         let of = |is: &dyn Fn(&str) -> bool| {
             self.got.iter().find_map(|(want, got)| match (want, got) {
                 (Want::Picture { name }, Got::Seen(all)) if is(name) => Some(&**all),

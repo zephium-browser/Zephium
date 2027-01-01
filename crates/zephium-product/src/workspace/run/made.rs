@@ -1,7 +1,7 @@
 //! The blocks a run puts up on the canvas, what the app finds out for them
 //! beside it, and the one sentence that stands over them.
 use super::*;
-use crate::workspace::blocks::{self, Evidence, Got, Told, Want};
+use crate::workspace::blocks::{self, Evidence, Got, Sight, Told, Want};
 use crate::workspace::comparison::contains_value;
 use std::time::{Duration, Instant};
 use zephium_core::spoken::{self, Spoken};
@@ -476,7 +476,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .collect();
         for name in bare_still {
             if let Some(url) = self.shown_on_its_site(&name) {
-                let seen = Got::Seen(vec![url]);
+                let seen = Got::Seen(vec![Sight::Picture(url)]);
                 self.state.answer.take_in(Want::Picture { name }, seen);
             }
         }
@@ -532,8 +532,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// last time is for one that stands large.
     fn look_for(&mut self, name: String) {
         const MOST: usize = 3;
-        if let Some(url) = self.shown_beside(&name) {
-            let seen = Got::Seen(vec![url]);
+        if let Some(url) = self.shown_on_a_page(&name) {
+            let seen = Got::Seen(vec![Sight::Picture(url)]);
             return self.state.answer.take_in(Want::Picture { name }, seen);
         }
         // The same one under another name was looked for before.
@@ -597,14 +597,16 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             url: url.clone(),
             page: true,
         };
-        let known = board
-            .thing(item)
-            .into_iter()
-            .flat_map(|thing| &thing.pictures);
-        let known = known.chain(board.seen(item)).map(|url| ShownAt {
+        let of = |url: &String, page| ShownAt {
             url: url.clone(),
-            page: false,
+            page,
+        };
+        let known = { board.thing(item).into_iter() }.flat_map(|thing| &thing.pictures);
+        let seen = board.seen(item).iter().map(|sight| match sight {
+            Sight::Picture(url) => of(url, false),
+            Sight::On { page } => of(page, true),
         });
+        let known = known.map(|url| of(url, false)).chain(seen);
         let pages = self.pages_of(&item.name).filter_map(|s| s.page.as_ref());
         let shows = pages.map(page).chain(known).take(MOST).collect();
         (Some(line), shows)
@@ -621,6 +623,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         };
         let pages = self.state.sources.iter().filter(|s| s.pictured());
         pages.filter(move |s| s.page.as_ref().is_some_and(|(_, title)| !is_other(title)))
+    }
+
+    /// The picture that a page about just this one names as its own, or the
+    /// one it stands beside on a page about several.
+    fn shown_on_a_page(&self, name: &str) -> Option<String> {
+        let own = self.pages_of(name).find_map(|page| page.picture.clone());
+        own.or_else(|| self.shown_beside(name))
     }
 
     /// The picture that stands with what a page says of this one: one that
@@ -653,12 +662,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let board = self.answer().board(false);
         let unseen = items.map(blocks::Item::is).filter(|item| {
             let known = board.thing(item).is_some_and(|t| !t.pictures.is_empty());
-            !known && board.seen(item).is_empty() && !self.is_shown_by_a_page(&item.name)
+            !known && board.seen(item).is_empty()
         });
         let unseen: Vec<_> = unseen.map(|item| item.name.clone()).collect();
         for name in unseen {
-            if let Some(url) = self.shown_beside(&name) {
-                let seen = Got::Seen(vec![url]);
+            if let Some(url) = self.shown_on_a_page(&name) {
+                let seen = Got::Seen(vec![Sight::Picture(url)]);
                 self.state.answer.take_in(Want::Picture { name }, seen);
             }
         }

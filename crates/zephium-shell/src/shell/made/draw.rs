@@ -312,7 +312,7 @@ impl MadeView {
             });
         let clips = self.board().shown(made).unwrap_or_default();
         let clips = clips.iter().map(|clip| {
-            let all = clip.pictures.iter().cloned().map(From::Picture);
+            let all = clip.pictures.iter().map(From::of);
             (all.collect(), false)
         });
         items.chain(stops).chain(placed).chain(clips)
@@ -335,7 +335,6 @@ impl MadeView {
         out.retain(|from| seen.insert(from.clone()));
         out.truncate(PAGES);
         let known = board.thing(item).into_iter().flat_map(|t| &t.pictures);
-        let known = known.chain(board.seen(item));
         let known = known.cloned().map(From::Picture);
         // Where nobody has a picture of a place, one sees where it is.
         let at = board.thing(item).and_then(|t| t.at);
@@ -343,6 +342,7 @@ impl MadeView {
             at: [lat, lon].map(|part| format!("{part:.5}")),
             dark: self.dark,
         });
+        out.splice(0..0, board.seen(item).iter().map(From::of));
         // A page that tells of a city shows whatever it is about: a plane, a
         // chart. A page that sells a thing shows the thing.
         match item.kind {

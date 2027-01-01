@@ -42,7 +42,7 @@ pub struct Clip {
     pub by: Vec<String>,
     pub length: String,
     /// Where it can be seen: itself, and a small one where that fails.
-    pub pictures: Vec<String>,
+    pub pictures: Vec<Sight>,
     /// How wide it is for how high, in hundredths. Nobody may say.
     pub shape: u32,
 }
@@ -54,7 +54,7 @@ pub enum Got {
     Thing(Box<Thing>),
     Weather(Box<Weather>),
     /// Where its pictures are, the one to show first.
-    Seen(Vec<String>),
+    Seen(Vec<Sight>),
     /// So much of their own money for one.
     Worth {
         one: f64,
@@ -67,6 +67,15 @@ pub enum Got {
 
 /// Every number in it was read from a page, so each equals itself.
 impl Eq for Got {}
+
+/// Where something can be seen: a picture by its own address, or a page that
+/// shows it and says which of its pictures that is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Sight {
+    Picture(String),
+    On { page: String },
+}
 
 /// Longer than any thing is called.
 const NAME: usize = 120;

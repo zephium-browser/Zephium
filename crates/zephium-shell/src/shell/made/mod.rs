@@ -284,7 +284,7 @@ impl MadeView {
         }
         let clips = self.board().shown(made).unwrap_or_default();
         let comes = |clip: &blocks::Clip| {
-            let all: Vec<_> = clip.pictures.iter().cloned().map(From::Picture).collect();
+            let all: Vec<_> = clip.pictures.iter().map(From::of).collect();
             self.may_show(&all)
         };
         match made.what {
