@@ -201,6 +201,7 @@ pub(super) fn earlier(shots: &mut Shots) -> anyhow::Result<()> {
             (*card, page)
         });
         let canvas = zephium_core::product::Canvas {
+            used: Default::default(),
             pages: pages.collect(),
             outline: now.outline.to_vec(),
             workspace: now.workspace.clone(),

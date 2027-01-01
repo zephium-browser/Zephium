@@ -115,6 +115,32 @@ pub(super) fn listen(page: &NSView) {
     });
 }
 
+extern "C-unwind" fn is_front(_: &NSView, _: Sel) -> Bool {
+    Bool::YES
+}
+
+extern "C-unwind" fn takes_first(_: &NSView, _: Sel, _: *mut AnyObject) -> Bool {
+    Bool::YES
+}
+
+/// From here on the window of `view` says that it is the one they type in, and
+/// a press in it reaches the page as it does there. It never gets a key for
+/// that, and no other program loses one.
+pub(super) fn feel_front(view: &NSView, page: &NSView) -> Result<()> {
+    let window = view.window().context("missing window")?;
+    let class = std::ptr::from_ref(window.class()).cast_mut();
+    // SAFETY: it answers as NSWindow's own does.
+    let added = unsafe {
+        let says: Imp = std::mem::transmute::<*const (), Imp>(is_front as *const ());
+        let page = std::ptr::from_ref(page.class()).cast_mut();
+        let takes: Imp = std::mem::transmute::<*const (), Imp>(takes_first as *const ());
+        ffi::class_addMethod(page, sel!(acceptsFirstMouse:), takes, c"B@:@".as_ptr());
+        ffi::class_addMethod(class, sel!(isKeyWindow), says, c"B@:".as_ptr())
+    };
+    anyhow::ensure!(added.as_bool() || window.isKeyWindow(), "it stays behind");
+    Ok(())
+}
+
 /// What was pulled since, if the page let something go.
 pub fn pulled() -> Option<Pulled> {
     PULLED.take()
@@ -142,7 +168,7 @@ define_class!(
 
         #[unsafe(method_id(draggingSource))]
         fn source(&self) -> Option<Retained<AnyObject>> {
-            Some(self.ivars().source.clone().into_super().into_super().into_super().into())
+            Some(self.ivars().source.clone().into_super().into_super().into_super())
         }
 
         #[unsafe(method(draggingLocation))]
@@ -296,6 +322,11 @@ impl Host {
             );
         }
         Ok(())
+    }
+
+    pub(crate) fn feel_front(&self) -> Result<()> {
+        let page = super::page_in(&self.root).context("missing page")?;
+        feel_front(&self.root, &page)
     }
 
     pub(crate) fn hand(&self, hand: Hand, at: Point<Pixels>) -> Result<Sent> {
