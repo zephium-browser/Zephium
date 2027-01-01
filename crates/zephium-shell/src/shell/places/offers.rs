@@ -195,6 +195,7 @@ impl Shell {
         let browsers = self.browsers(cx);
         let marks = browsers.iter().filter_map(|(_, mark)| mark.clone());
         let about = match browsers.is_empty() {
+            true if self.keeps_no_passwords() => "Bookmarks and history".into(),
             true => "Bookmarks, history and passwords".into(),
             false => from(&browsers),
         };

@@ -101,6 +101,19 @@ def says(app):
         return app.communicate()[0] + "FAIL timeout\n"
 
 
+@contextlib.contextmanager
+def small_disk(folder):
+    """One with less room than a copy has to leave. It shows nowhere."""
+    image, place = folder / "small.dmg", folder / "small"
+    subprocess.run(["hdiutil", "create", "-quiet", "-size", "1g", "-fs", "APFS", "-volname", "zl", image], check=True)
+    subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-owners", "on", "-mountpoint", place, image],
+                   check=True)
+    try:
+        yield place
+    finally:
+        subprocess.run(["hdiutil", "detach", "-quiet", "-force", place], check=True)
+
+
 def databases(root):
     return [root / "meta.sqlite", *root.glob("profile-*.sqlite"), *root.glob("product/product-*.sqlite")]
 
@@ -151,6 +164,26 @@ def main():
             (out / "end").touch()
             said = says(app)
         record("the open one went on", "PASS journey complete" in said, said)
+
+        # A profile the list doesn't name, older than this build: the app sees
+        # that there is an upgrade, and never opens it.
+        known = next(root.glob("profile-*.sqlite"))
+        older = known.with_name(f"{known.stem[:-1]}{'0' if known.stem[-1] != '0' else '1'}.sqlite")
+        with contextlib.closing(sqlite3.connect(older)) as db:
+            db.executescript("CREATE TABLE t(v); PRAGMA user_version=1")
+        with small_disk(folder) as disk:
+            full = disk / "home"
+            shutil.copytree(home, full, symlinks=True)
+            said = says(start(two, dict(env, HOME=str(full), CFFIXED_USER_HOME=str(full)), "again"))
+            record("no room for a copy is said", "No room for a copy of the older database." in said, said)
+            record("and all is there", "PASS journey complete" in said, said)
+            there = full / root.relative_to(home)
+            record("without half a copy", not (there / "before-upgrade").exists())
+        said = says(start(two, env, "again"))
+        copies = [databases(copy) for copy in root.glob("before-upgrade/*")]
+        record("an upgrade keeps a copy", "PASS journey complete" in said and
+               [len(copy) for copy in copies] == [len(databases(root))], said)
+        older.unlink()
 
         with contextlib.closing(sqlite3.connect(next(root.glob("product/product-*.sqlite")))) as db:
             db.execute("PRAGMA user_version=10000")

@@ -15,6 +15,8 @@ use crate::migrations::{self, Migration};
 const COPIES: &str = "before-upgrade";
 const PART: &str = ".part";
 const KEPT: usize = 3;
+/// A copy is for an upgrade that went wrong, which shows before long.
+const DAYS: u128 = 14;
 /// What stays free on the disk beside the copy.
 const SPARE: u64 = 2 << 30;
 
@@ -74,6 +76,10 @@ pub fn copy_before_upgrade(root: &Path, free: u64) -> Result<BeforeUpgrade, Stor
         }
         older |= version < *latest;
     }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |since| since.as_millis());
+    let copies = root.join(COPIES);
+    tidy(&copies, now);
     if !older {
         return Ok(BeforeUpgrade::Nothing);
     }
@@ -88,10 +94,7 @@ pub fn copy_before_upgrade(root: &Path, free: u64) -> Result<BeforeUpgrade, Stor
     if free < size.saturating_add(SPARE) {
         return Ok(BeforeUpgrade::NoRoom);
     }
-    let copies = root.join(COPIES);
     folder(&copies).map_err(io)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let now = now.map_or(0, |since| since.as_millis());
     let part = copies.join(format!("{now}{PART}"));
     folder(&part).map_err(io)?;
     for (path, _) in &databases {
@@ -102,7 +105,7 @@ pub fn copy_before_upgrade(root: &Path, free: u64) -> Result<BeforeUpgrade, Stor
         copy(&root.join(path), &to)?;
     }
     fs::rename(&part, part.with_extension("")).map_err(io)?;
-    keep_newest(&copies).map_err(io)?;
+    tidy(&copies, now);
     Ok(BeforeUpgrade::Copied)
 }
 
@@ -117,25 +120,50 @@ fn copy(from: &Path, to: &Path) -> rusqlite::Result<()> {
     to.close().map_err(|(_, error)| error)
 }
 
-fn keep_newest(copies: &Path) -> io::Result<()> {
+/// The newest few stay, for a while. What can't go now goes at a later start.
+fn tidy(copies: &Path, now: u128) {
+    if let Err(error) = keep_newest(copies, now) {
+        eprintln!("store: an old copy before an upgrade stays: {error}");
+    }
+}
+
+fn keep_newest(copies: &Path, now: u128) -> io::Result<()> {
     let mut whole = Vec::new();
-    for entry in fs::read_dir(copies)? {
+    let entries = match fs::read_dir(copies) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_str().unwrap_or_default();
-        if name.ends_with(PART) {
+        if let Ok(when) = name.parse::<u128>() {
+            whole.push((when, entry.path()));
+        } else if name.ends_with(PART) {
             // Never finished.
             fs::remove_dir_all(entry.path())?;
-        } else if let Ok(when) = name.parse::<u128>() {
-            whole.push((when, entry.path()));
         }
     }
     whole.sort_unstable();
-    let old = whole.len().saturating_sub(KEPT);
-    whole
-        .into_iter()
-        .take(old)
-        .try_for_each(|(_, path)| fs::remove_dir_all(path))
+    let many = whole.len().saturating_sub(KEPT);
+    let old = |when: u128| now.saturating_sub(when) > DAYS * 24 * 60 * 60 * 1000;
+    for (n, (when, path)) in whole.into_iter().enumerate() {
+        if n < many || old(when) {
+            fs::remove_dir_all(path)?;
+        }
+    }
+    Ok(())
+}
+
+/// All of them, for what was erased here is still in there.
+pub(crate) fn forget(root: &Path) -> bool {
+    match fs::remove_dir_all(root.join(COPIES)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            eprintln!("store: the copies before an upgrade stay: {error}");
+            false
+        }
+        _ => true,
+    }
 }
 
 /// Only this account can look into it.
@@ -197,7 +225,14 @@ mod tests {
             BeforeUpgrade::NoRoom
         );
         assert!(copies(&root).is_empty());
-        fs::create_dir_all(root.join(COPIES).join("7.part")).unwrap();
+        for old in ["7.part", "7"] {
+            fs::create_dir_all(root.join(COPIES).join(old)).unwrap();
+        }
+        assert_eq!(
+            copy_before_upgrade(&root, 1 << 20).unwrap(),
+            BeforeUpgrade::NoRoom
+        );
+        assert!(copies(&root).is_empty());
         for _ in 0..5 {
             assert_eq!(
                 copy_before_upgrade(&root, u64::MAX).unwrap(),
@@ -213,6 +248,8 @@ mod tests {
             assert_eq!(said, "kept");
             assert_eq!(version(&copies[2].join(path)), 1);
         }
+        assert!(forget(&root) && forget(&root));
+        assert!(!root.join(COPIES).exists() && root.join(&product).exists());
     }
 
     #[test]

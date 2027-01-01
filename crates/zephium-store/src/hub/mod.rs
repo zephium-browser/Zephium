@@ -14,7 +14,7 @@ mod bookmarks;
 mod chats;
 mod compatibility;
 pub(crate) mod control_clients;
-mod copies;
+pub(crate) mod copies;
 mod deletion;
 mod download_sites;
 mod downloads;
@@ -121,7 +121,7 @@ pub struct Hub {
     windows_work_storage: Option<WindowsWorkStorage>,
     #[cfg(all(windows, feature = "work-execution"))]
     windows_work_database: Option<windows_work_storage::WindowsWorkDatabase>,
-    dir: Option<PathBuf>,
+    pub(crate) dir: Option<PathBuf>,
     media: Option<media::MediaStore>,
     desk_pictures: Option<crate::desk_pictures::DeskPictureStore>,
     #[cfg(test)]

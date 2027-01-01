@@ -741,7 +741,10 @@ off. WebKit gets its page-cryptography key from `page-key` in the profile folder
 readable by this account only. The model and search origins are accepted only as
 `http://127.0.0.1:8787`. Before any store opens, all databases are read for their
 version: a newer one refuses the start, an older one is first copied to
-`before-upgrade`, three copies at most. Those copies keep what was erased later.
+`before-upgrade`, three copies at most and none older than 14 days at a start.
+Clearing history of a site or a time, cookies, cache, site data, downloads or all
+memories, and erasing a profile, remove every copy once the clearing succeeded.
+A single visit, bookmark or file taken off a list stays in them until then.
 
 On macOS check this user’s other applications with the same bundle identifier
 and the 1.0 executable before and after binding `/tmp/app_zephium_si.sock`.

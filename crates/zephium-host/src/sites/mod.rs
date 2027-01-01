@@ -327,8 +327,11 @@ impl Service {
                     EngineDataReply::Sites { sites, partial } => {
                         next.stored = Some((sites.into(), partial))
                     }
-                    EngineDataReply::Cleared => {}
-                    EngineDataReply::PartlyCleared => next.partially_cleared = true,
+                    EngineDataReply::Cleared => crate::history::erased(&self.store)?,
+                    EngineDataReply::PartlyCleared => {
+                        crate::history::erased(&self.store)?;
+                        next.partially_cleared = true
+                    }
                     EngineDataReply::Failed(_) => {
                         return Err("Couldn’t finish the request for website data.")
                     }
@@ -475,7 +478,8 @@ impl Service {
                     EngineDataReply::Cleared => cfg!(windows) && !complete,
                     EngineDataReply::PartlyCleared => true,
                     _ => return Err("Couldn’t clear this site’s cookies and data."),
-                }
+                };
+                crate::history::erased(&self.store)?;
             }
             SiteAsk::Hide {
                 selector, label, ..
