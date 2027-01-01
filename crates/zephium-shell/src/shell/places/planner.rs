@@ -1218,13 +1218,36 @@ impl Shell {
         self.unfold(id, false, w, cx);
     }
 
+    /// A new task for today, in this workspace and on its canvas. What it is
+    /// called is written beside it.
+    pub(in crate::shell) fn add_task_here(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let today = crate::shell::over::today();
+        let mut task = self.places.planner.capture(Written::default(), today);
+        task.title = "New task".into();
+        task.due = Some(today);
+        task.context.workspace = self.workspace();
+        let id = task.id;
+        let at = self.drop_world(self.seen().center(), cx);
+        let add = Ask::Planner(self.store.state.revision, Edit::Add(vec![task], None));
+        self.then(add, move |s, added, _, cx| {
+            if added.is_none() {
+                return s.notice("Couldn’t add the task. Please try again", cx);
+            }
+            let pin = Edit::Pin(id, pin_at(at));
+            s.then(
+                Ask::Planner(s.store.state.revision, pin),
+                move |s, _, w, cx| s.open_pin(id, w, cx),
+            );
+        });
+        w.refresh();
+    }
+
     pub(in crate::shell) fn pin_task(
         &mut self,
         id: ResourceId,
         w: &Window,
         cx: &mut Context<Self>,
     ) {
-        use zephium_ui::tokens::{size, space};
         let plan = &self.places.planner;
         let at = w.mouse_position();
         if self.places.open.is_some()
@@ -1235,20 +1258,7 @@ impl Shell {
             return;
         }
         let at = self.drop_world(w.mouse_position(), cx);
-        let width = f32::from(size::peek()) as u16;
-        let height = f32::from(size::table_row() + space::s32()) as u16;
-        self.commit_plan(
-            Edit::Pin(
-                id,
-                p::Bounds {
-                    x: at.x.round() as i32 - i32::from(width) / 2,
-                    y: at.y.round() as i32 - i32::from(height) / 2,
-                    width,
-                    height,
-                },
-            ),
-            cx,
-        );
+        self.commit_plan(Edit::Pin(id, pin_at(at)), cx);
     }
 
     pub fn plan_move(&mut self, step: isize, extend: bool, cx: &mut Context<Self>) -> bool {
@@ -1755,6 +1765,19 @@ impl super::PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(in crate::shell) fn board_ready(&self) -> bool {
         self.planner.board && !self.planner.rows().is_empty()
+    }
+}
+
+/// Where the card of a task lies around a point of the canvas.
+fn pin_at(at: zephium_canvas::model::Point) -> p::Bounds {
+    use zephium_ui::tokens::{size, space};
+    let width = f32::from(size::peek()) as u16;
+    let height = f32::from(size::table_row() + space::s32()) as u16;
+    p::Bounds {
+        x: at.x.round() as i32 - i32::from(width) / 2,
+        y: at.y.round() as i32 - i32::from(height) / 2,
+        width,
+        height,
     }
 }
 

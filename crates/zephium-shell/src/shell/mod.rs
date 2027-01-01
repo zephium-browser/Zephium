@@ -1201,18 +1201,30 @@ impl Shell {
     }
     fn new_note(&self, text: String) {
         let fresh = note::is_blank(&text);
-        self.then(
-            m::Ask::Note {
-                note: None,
-                text: text.into(),
-            },
-            move |this, done, window, cx| {
-                if let Some(id) = done.as_ref().and_then(|d| d.card).filter(|_| fresh) {
-                    this.fresh_note = Some(id);
-                }
-                this.note_saved(done, window, cx)
-            },
-        );
+        let note = m::Ask::Note {
+            note: None,
+            text: text.into(),
+        };
+        self.lay_note(note, fresh);
+    }
+
+    /// An empty table to write in.
+    fn new_table(&self) {
+        self.new_note(note::table::empty());
+    }
+
+    /// A note as large as a page, which begins with its heading.
+    fn new_document(&self) {
+        self.lay_note(m::Ask::Paper("# ".into()), true);
+    }
+
+    fn lay_note(&self, note: m::Ask, fresh: bool) {
+        self.then(note, move |this, done, window, cx| {
+            if let Some(id) = done.as_ref().and_then(|d| d.card).filter(|_| fresh) {
+                this.fresh_note = Some(id);
+            }
+            this.note_saved(done, window, cx)
+        });
     }
 
     /// Gives the note that waits for it the keyboard. A card out of sight is
@@ -2420,6 +2432,9 @@ fn note_title(text: &str) -> String {
             .is_some_and(|s| s.contains("](data:image/"))
     {
         return "Picture".into();
+    }
+    if text.starts_with('|') {
+        return "Table".into();
     }
     text.trim_start_matches("# ")
         .lines()

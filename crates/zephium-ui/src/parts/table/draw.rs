@@ -7,8 +7,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, point, size as area, uniform_list, AccessibleAction, AnyElement, App, Context,
     CursorStyle, DispatchPhase, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, Role, SharedString, Size,
-    StatefulInteractiveElement, Styled, Window,
+    MouseMoveEvent, MouseUpEvent, Overflow, ParentElement, Pixels, Point, Render, Role,
+    SharedString, Size, StatefulInteractiveElement, Styled, Window,
 };
 
 use super::data::{TableAlign, TableStep, MOST_COLUMNS, MOST_ROWS};
@@ -117,7 +117,7 @@ impl Table {
     }
 
     /// The cell a point of the window falls on, or the nearest one.
-    fn cell_at(&self, at: Point<Pixels>) -> Option<Pos> {
+    pub(super) fn cell_at(&self, at: Point<Pixels>) -> Option<Pos> {
         let fit = self.fit.as_ref()?;
         let bounds = self.across.bounds();
         let column = fit.column_at(at.x - bounds.left() - self.across.offset().x);
@@ -227,11 +227,13 @@ impl Table {
             let after = self.data.columns.get(column).and_then(|c| c.width);
             if after != before {
                 // Already so on screen; only the telling is left.
-                cx.emit(super::TableEvent::Changed(vec![TableStep::Width {
+                let steps = vec![TableStep::Width {
                     column,
                     before,
                     after,
-                }]));
+                }];
+                self.history.did(&steps);
+                cx.emit(super::TableEvent::Changed(steps));
             }
         }
         cx.notify();
@@ -338,18 +340,22 @@ impl Table {
                 let ring = div().size_full().lit(corner, edge);
                 el.child(div().absolute().inset_0().child(ring))
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |table, event, window, cx| table.pressed(at, event, window, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |table, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    table.open_menu(at.into(), event.position, window, cx);
-                }),
-            )
+            .when(self.awake, |el| {
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |table, event, window, cx| {
+                        table.pressed(at, event, window, cx)
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        table.open_menu(at.into(), event.position, window, cx);
+                    }),
+                )
+            })
             .on_a11y_action(AccessibleAction::Click, {
                 let table = cx.weak_entity();
                 move |_, window, cx| {
@@ -417,47 +423,49 @@ impl Table {
                     table.open_menu(at.into(), from, window, cx);
                 }))
         });
-        let edge = div()
-            .id(("edge", column))
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right_0()
-            .w(near.of(space::s6()))
-            .flex()
-            .justify_end()
-            .cursor(CursorStyle::ResizeColumn)
-            .group("edge")
-            .child(
-                div()
-                    .w(line::focus())
-                    .h_full()
-                    .group_hover("edge", |el| el.bg(look.ink.faint)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |table, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    table.commit(window, cx);
-                    if event.click_count >= 2 {
-                        // Back to what its words ask for.
-                        table.drag = None;
-                        table.set_width(column, None, cx);
-                        return;
-                    }
-                    let Some(fit) = &table.fit else {
-                        return;
-                    };
-                    table.drag = Some(Drag::Width {
-                        column,
-                        from: event.position.x,
-                        wide: fit.points(&table.data, column),
-                        before: table.data.columns[column].width,
-                    });
-                    cx.notify();
-                }),
-            );
+        let edge = self.awake.then(|| {
+            div()
+                .id(("edge", column))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(near.of(space::s6()))
+                .flex()
+                .justify_end()
+                .cursor(CursorStyle::ResizeColumn)
+                .group("edge")
+                .child(
+                    div()
+                        .w(line::focus())
+                        .h_full()
+                        .group_hover("edge", |el| el.bg(look.ink.faint)),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |table, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        table.commit(window, cx);
+                        if event.click_count >= 2 {
+                            // Back to what its words ask for.
+                            table.drag = None;
+                            table.set_width(column, None, cx);
+                            return;
+                        }
+                        let Some(fit) = &table.fit else {
+                            return;
+                        };
+                        table.drag = Some(Drag::Width {
+                            column,
+                            from: event.position.x,
+                            wide: fit.points(&table.data, column),
+                            before: table.data.columns[column].width,
+                        });
+                        cx.notify();
+                    }),
+                )
+        });
         div()
             .relative()
             .flex()
@@ -466,7 +474,7 @@ impl Table {
             .h_full()
             .child(self.cell(at, scene, cx))
             .children(handle)
-            .child(edge)
+            .children(edge)
             .into_any_element()
     }
 
@@ -480,7 +488,7 @@ impl Table {
                 fit.row,
             )
         });
-        let add = (self.data.columns.len() < MOST_COLUMNS).then(|| {
+        let add = (self.awake && self.data.columns.len() < MOST_COLUMNS).then(|| {
             div()
                 .id("add-column")
                 .role(Role::Button)
@@ -553,7 +561,7 @@ impl Table {
                         .children(cells)
                         .into_any_element();
                 }
-                let full = self.data.rows.len() >= MOST_ROWS;
+                let full = !self.awake || self.data.rows.len() >= MOST_ROWS;
                 // The mark stays in sight however far the table is pushed.
                 let pushed = (-self.across.offset().x).max(Pixels::ZERO);
                 div()
@@ -834,7 +842,7 @@ impl Table {
 
 impl Render for Table {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let plus = self.plus();
+        let (plus, awake) = (self.plus(), self.awake);
         let fit = self.fitted(window);
         let wide = fit.wide() + plus;
         let scene = self.scene(window, cx);
@@ -888,13 +896,15 @@ impl Render for Table {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_select_all))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
             .on_key_down(cx.listener(Self::on_type))
             .on_mouse_move(cx.listener(|table, event: &MouseMoveEvent, _, cx| {
                 let over = table.cell_at(event.position).map(|at| at.column);
                 let end = table.across.bounds().left()
                     + table.across.offset().x
                     + table.fit.as_ref().map(Fit::wide).unwrap_or_default();
-                let over = over.filter(|_| event.position.x < end);
+                let over = over.filter(|_| table.awake && event.position.x < end);
                 if over != table.hover {
                     table.hover = over;
                     cx.notify();
@@ -912,7 +922,10 @@ impl Render for Table {
                 div()
                     .id("across")
                     .size_full()
-                    .overflow_x_scroll()
+                    .map(|el| match awake {
+                        true => el.overflow_x_scroll(),
+                        false => el.overflow_x_hidden(),
+                    })
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.across)
                     .child(
@@ -925,6 +938,9 @@ impl Render for Table {
                                 // A swipe to the side is not one down.
                                 .map(|mut list| {
                                     list.style().restrict_scroll_to_axis = Some(true);
+                                    if !awake {
+                                        list.style().overflow.y = Some(Overflow::Hidden);
+                                    }
                                     list
                                 }),
                         ),

@@ -663,6 +663,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
         Query::Workflow(id),
         Query::Task(run),
         Query::RunResult(run),
+        Query::RunSays(run),
     ] {
         assert_eq!(store.read(other, day(), query), Err(Error::Missing));
     }

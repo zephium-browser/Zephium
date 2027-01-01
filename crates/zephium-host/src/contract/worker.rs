@@ -693,6 +693,7 @@ impl Worker {
                     Ask::Planner(_, edit) => CanvasEdit::Planner(edit),
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
                     Ask::DropText(text, bounds, from) => CanvasEdit::DropText(text, bounds, from),
+                    Ask::Paper(text) => CanvasEdit::Paper(text),
                     Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
                     Ask::Compare(cards, on) => CanvasEdit::Compare(cards, on),
                     Ask::Note {

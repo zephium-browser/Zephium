@@ -133,6 +133,7 @@ impl State {
         let new = matches!(
             edit,
             CanvasEdit::Note { note: None, .. }
+                | CanvasEdit::Paper(_)
                 | CanvasEdit::DropText(..)
                 | CanvasEdit::KeepNote(..)
         );

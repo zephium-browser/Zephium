@@ -6,6 +6,7 @@
 mod data;
 mod draw;
 mod fit;
+mod history;
 #[cfg(test)]
 mod tests;
 mod writing;
@@ -15,12 +16,15 @@ use gpui::{
     Focusable, Global, KeyBinding, KeyDownEvent, Pixels, Point, ScrollHandle, ScrollStrategy,
     Subscription, UniformListScrollHandle, Window,
 };
-use gpui_component::input::{Copy, Cut, Paste, SelectAll};
+use gpui_component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
+use super::inline::TextareaState;
 use super::Flyout;
 use data::{joined, moved_column, moved_row, separated, tidy};
 pub use data::{TableAlign, TableColumn, TableData, TableStep, MOST_CELL, MOST_COLUMNS, MOST_ROWS};
+pub use fit::column_widths;
 use fit::Fit;
+use history::History;
 use writing::Writing;
 
 /// A cell, or the name of a column where `row` is None.
@@ -172,7 +176,12 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(command!("x"), Cut, at),
         KeyBinding::new(command!("v"), Paste, at),
         KeyBinding::new(command!("a"), SelectAll, at),
+        KeyBinding::new(command!("z"), Undo, at),
+        KeyBinding::new(command!("shift-z"), Redo, at),
     ]);
+    if !cfg!(target_os = "macos") {
+        keys.push(KeyBinding::new("ctrl-y", Redo, at));
+    }
     cx.bind_keys(keys);
 }
 
@@ -205,6 +214,9 @@ pub struct Table {
     flyout: Entity<Flyout>,
     menu: Option<Pos>,
     fit: Option<Fit>,
+    history: History,
+    /// It hears the pointer and the wheel.
+    awake: bool,
     _watched: Subscription,
 }
 
@@ -235,6 +247,8 @@ impl Table {
             flyout,
             menu: None,
             fit: None,
+            history: History::default(),
+            awake: true,
             _watched: watched,
         }
     }
@@ -254,6 +268,33 @@ impl Table {
             self.scale = scale;
             cx.notify();
         }
+    }
+
+    /// Asleep it is only looked at: the pointer and the wheel belong to what it
+    /// lies on, and the marks that add to it are gone.
+    pub fn set_awake(&mut self, awake: bool, cx: &mut Context<Self>) {
+        if self.awake != awake {
+            self.awake = awake;
+            self.hover = None;
+            cx.notify();
+        }
+    }
+
+    /// The cell at a point of the window, or the nearest to it.
+    pub fn at_point(&self, at: Point<Pixels>) -> Option<TableAt> {
+        self.cell_at(at).map(Into::into)
+    }
+
+    /// Writes over the chosen cell with what is typed next, and gives the field
+    /// that takes it.
+    pub fn write_over(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TextareaState>> {
+        let (at, _) = self.cursor();
+        self.begin(at, Some(String::new()), window, cx);
+        self.writing.as_ref().map(|writing| writing.input.clone())
     }
 
     /// The first and last corner of what is chosen.
@@ -587,6 +628,7 @@ impl Table {
             .collect();
         if !done.is_empty() {
             self.fit = None;
+            self.history.did(&done);
             cx.emit(TableEvent::Changed(done));
             cx.notify();
         }
@@ -741,6 +783,7 @@ impl Table {
         self.chosen = Some((first, last));
         if !done.is_empty() {
             self.fit = None;
+            self.history.did(&done);
             cx.emit(TableEvent::Changed(done));
         }
         if cut {

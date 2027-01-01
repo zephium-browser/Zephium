@@ -581,14 +581,14 @@ impl Edit<'_> {
     }
 
     pub(super) fn open(&mut self, content: Open, origin: Origin) -> Result<()> {
-        self.open_sized(content, origin, 220)
+        self.open_sized(content, origin, (NOTE_WIDE, 220))
     }
 
     pub(super) fn open_sized(
         &mut self,
         content: Open,
         origin: Origin,
-        note_height: u16,
+        note: (u16, u16),
     ) -> Result<()> {
         let db = self.db;
         let w = self.current()?;
@@ -703,7 +703,7 @@ impl Edit<'_> {
             let size = match &kind {
                 CardKind::Page(_) => PAGE,
                 CardKind::Search(_) => (376, 216),
-                CardKind::Note(_) => (280, note_height),
+                CardKind::Note(_) => note,
                 CardKind::File(_) => (260, 76),
                 CardKind::Image(_) => (320, 240),
                 _ => (360, 240),

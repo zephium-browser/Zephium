@@ -311,6 +311,7 @@ fn read(
             ),
             Query::Resource(id) => workflows::check_picture(db,scope.space,id).and_then(|_|super::resources::get(db,&id.to_string())).and_then(|r| r.filter(|r|!r.trashed).map(Box::new).map(View::Resource).ok_or(DbError::QueryReturnedNoRows)),
             Query::RunResult(id) => db.query_row("SELECT result FROM runs WHERE id=?1 AND result IS NOT NULL AND (workflow IS NULL OR workflow IN (SELECT id FROM workflows WHERE space=?2))",params![id.to_string(),scope.space.to_string()],|r|decode(r.get_ref(0)?.as_str()?).map(View::RunResult)),
+            Query::RunSays(id) => tasks::says(db, scope.space, id).map(View::RunSays),
             Query::Piece(id) => db.query_row(
                 "SELECT j.value FROM workflows w
                  JOIN runs r ON r.workflow=w.id AND (r.id=w.last_good OR r.state IN ('running','needs_you','waiting')),

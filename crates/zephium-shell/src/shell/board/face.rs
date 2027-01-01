@@ -17,6 +17,8 @@ use zephium_ui::parts::{card, Button, ButtonSize, RunMark, RunState, Turning, Ty
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look, Step};
 
+mod table;
+
 use super::{bounds, Board, Face, Kind};
 use crate::shell::menu::Subject;
 use crate::shell::{head, paint, CardId, Shell};
@@ -33,14 +35,17 @@ fn least_line() -> Pixels {
 const NAMED: (f32, f32) = (3.2, 2.6);
 /// The same in heights of the line with it. A smaller page is all picture.
 const BODY: f32 = 3.5;
-/// The most lines of a note that are drawn from afar.
-const LINES: usize = 6;
+/// The most lines of a note that are drawn from afar: as many as a document
+/// has room for.
+const LINES: usize = 32;
 
 /// Only the lines a closed card can show. A long pasted line must not
 /// allocate the whole note again on every frame.
 #[derive(Clone, Debug)]
 pub struct NotePreview {
     heading: bool,
+    /// It is a table, and is drawn as one.
+    table: Option<Rc<table::Afar>>,
     lines: Arc<[SharedString]>,
     /// Its lines in the rows they need, for the width they were broken at.
     rows: Rc<RefCell<Option<(Pixels, Rows)>>>,
@@ -55,7 +60,7 @@ impl NotePreview {
     /// They break at the same words from near and from far, and are measured
     /// once.
     fn rows(&self, room: Pixels, cx: &App) -> Rows {
-        const MOST: usize = 24;
+        const MOST: usize = 40;
         let mut kept = self.rows.borrow_mut();
         if let Some((at, rows)) = kept.as_ref()
             && (*at - room).abs() < px(1.)
@@ -110,6 +115,7 @@ impl From<&SharedString> for NotePreview {
             .collect();
         Self {
             heading: text.starts_with("# "),
+            table: table::Afar::of(text).map(Rc::new),
             lines,
             rows: Rc::default(),
             #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -414,6 +420,9 @@ impl Unseen {
 }
 
 fn note(plan: &Plan, face: &Face, look: &Look, window: &mut Window, cx: &mut App) {
+    if let Some(table) = face.body.as_ref().and_then(|body| body.table.clone()) {
+        return table.paint(plan, look, window, cx);
+    }
     let pad = (plan.card.size.width * crate::shell::note::MARGIN).max(space::s6());
     let room = plan.card.size.width - pad * 2.;
     let (x, foot) = (plan.card.left() + pad, plan.card.bottom() - pad);

@@ -322,34 +322,49 @@ impl WholeLayer {
         self.here = None;
     }
 
+    /// What one sees of it, and what is said under that. A question that
+    /// waits comes before everything that was said.
     fn inside(&self, subject: &Subject) -> (Inside, SharedString) {
         let read = self.read.get(&subject.id);
+        let asks = read.and_then(|read| read.asks.clone());
         let words = read.and_then(|read| read.words.clone());
-        let said = |words: &SharedString| -> SharedString {
-            words.lines().next().unwrap_or_default().to_owned().into()
+        let words = words.or_else(|| subject.words.clone());
+        let pictures = match read {
+            Some(read) => read.pictures.clone(),
+            None => subject.there.clone().into_iter().collect(),
         };
-        if let Some(read) = read.filter(|read| !read.pictures.is_empty()) {
-            let told = subject.line.is_none().then(|| words.as_ref().map(said));
-            let told = told.flatten().unwrap_or_else(|| subject.said.clone());
-            return (Inside::Pictures(read.pictures.clone()), told);
+        if !pictures.is_empty() {
+            let first = |words: SharedString| -> SharedString {
+                words.lines().next().unwrap_or_default().to_owned().into()
+            };
+            let said = asks.or_else(|| subject.state.clone());
+            let said = said.or_else(|| words.map(first));
+            return (
+                Inside::Pictures(pictures),
+                said.unwrap_or_else(|| subject.said.clone()),
+            );
         }
-        if let Some(there) = subject.there.clone().filter(|_| read.is_none()) {
-            return (Inside::Pictures(vec![there]), subject.said.clone());
+        let state = subject.state.clone();
+        let table = read.and_then(|read| read.table.clone());
+        if let Some(table) = table.filter(|_| asks.is_none()) {
+            return (
+                Inside::Table(table),
+                state.unwrap_or_else(|| "A table".into()),
+            );
         }
-        let inside = match (words, &subject.line, read) {
-            (Some(words), ..) => Inside::Words(words),
-            (None, Some(line), _) => Inside::Words(line.clone()),
-            (None, None, Some(_)) if !subject.names.is_empty() => {
-                Inside::Names(subject.names.clone())
-            }
+        let inside = match (asks.or(words), read) {
+            (Some(words), _) => Inside::Words(words),
+            // What was asked says more than that nothing came of it.
+            (None, _) if subject.asked => Inside::Words(subject.name.clone()),
+            (None, Some(_)) if !subject.names.is_empty() => Inside::Names(subject.names.clone()),
             // Only a page nobody has seen yet goes by a sign.
-            (None, None, Some(_)) => match subject.pages {
-                true => Inside::Mark(subject.marks.first().cloned()),
-                false => Inside::Words(subject.name.clone()),
+            (None, Some(_)) => match subject.marks.first() {
+                Some(mark) => Inside::Mark(Some(mark.clone())),
+                None => Inside::Words(subject.name.clone()),
             },
-            _ => Inside::Waits,
+            (None, None) => Inside::Waits,
         };
-        (inside, subject.said.clone())
+        (inside, state.unwrap_or_else(|| subject.said.clone()))
     }
 }
 

@@ -18,6 +18,8 @@ use zephium_host::product::Book;
 use zephium_ui::parts::{inline::Rope, Lead};
 use zephium_ui::tokens::{space, text, ActiveLook as _, Near, Step};
 
+pub(super) mod table;
+
 use super::places::books::{Desk, Draws as _, Kept, Known, Note, Offer};
 use super::places::TaskState;
 
@@ -36,9 +38,11 @@ pub(super) fn note_step(source: &str) -> Step {
     }
 }
 
-/// Nothing is said in it, not even in its heading.
+/// Nothing is said in it, not even in its heading or in its cells.
 pub(super) fn is_blank(text: &str) -> bool {
+    use zephium_core::notes::table::Table;
     text.trim_start_matches('#').trim().is_empty()
+        || Table::whole(text).is_some_and(|kept| table::is_blank(&kept))
 }
 
 /// The room at its sides, as a part of its width.
@@ -46,6 +50,8 @@ pub(super) const MARGIN: f32 = 0.055;
 
 pub struct NoteView {
     note: Note,
+    /// It is a table, and nothing of the note itself is drawn.
+    sheet: Option<table::Sheet>,
     /// How near the canvas was when it was last drawn.
     near: Near,
     /// Somebody writes in it, and did so when it was last drawn.
@@ -78,6 +84,7 @@ pub enum Wants {
 impl EventEmitter<Edited> for NoteView {}
 impl EventEmitter<Grown> for NoteView {}
 impl EventEmitter<Wants> for NoteView {}
+impl EventEmitter<table::Needs> for NoteView {}
 
 impl NoteView {
     pub fn new(
@@ -95,6 +102,7 @@ impl NoteView {
         });
         Self {
             note,
+            sheet: table::Sheet::of(&text, cx),
             near: Near::HERE,
             writes: false,
             typed: false,
@@ -107,10 +115,31 @@ impl NoteView {
 
     /// What is kept of it.
     pub fn text(&self) -> Rope {
-        self.note.words()
+        match &self.sheet {
+            Some(sheet) => sheet.words(),
+            None => self.note.words(),
+        }
+    }
+
+    pub fn is_table(&self) -> bool {
+        self.sheet.is_some()
+    }
+
+    /// Takes what somebody else wrote without letting go of what is written
+    /// here. Only a table can.
+    pub fn take(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let sheet = self.sheet.as_mut();
+        let took = sheet.is_some_and(|sheet| sheet.take(words, window, cx));
+        if took {
+            cx.notify();
+        }
+        took
     }
 
     pub fn is_empty(&self) -> bool {
+        if let Some(sheet) = &self.sheet {
+            return sheet.is_blank();
+        }
         let text = self.text();
         text.len() < 64 && is_blank(&text.to_string())
     }
@@ -127,11 +156,17 @@ impl NoteView {
 
     /// Whether the keyboard is in it.
     pub fn is_written(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.note.has_keys(window, cx)
+        match &self.sheet {
+            Some(sheet) => sheet.has_keys(window, cx),
+            None => self.note.has_keys(window, cx),
+        }
     }
 
-    /// Goes on where its words end.
+    /// Goes on where its words end, or in the table.
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sheet.is_some() {
+            return self.write_sheet(window, cx);
+        }
         self.note.goes_to_its_end();
         self.go_on(window, cx);
     }
@@ -142,6 +177,9 @@ impl NoteView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<super::typing::Lands> {
+        if self.sheet.is_some() {
+            return self.type_in_sheet(window, cx);
+        }
         self.focus(window, cx);
         self.note.field().cloned().map(super::typing::Lands::Lines)
     }
@@ -355,6 +393,9 @@ impl Render for NoteView {
                 list.remeasure();
             }
         }
+        if let Some(sheet) = self.sheet(near, window, cx) {
+            return sheet;
+        }
         let note = div()
             .id("note")
             .size_full()
@@ -375,11 +416,15 @@ impl Render for NoteView {
             return note
                 .relative()
                 .child(self.editor(cx))
-                .child(measure.absolute().inset_0().size_full());
+                .child(measure.absolute().inset_0().size_full())
+                .into_any_element();
         }
         if self.is_empty() {
-            return note.text_color(look.ink.tertiary).child("Empty note");
+            return note
+                .text_color(look.ink.tertiary)
+                .child("Empty note")
+                .into_any_element();
         }
-        note.child(self.leaf(window, cx))
+        note.child(self.leaf(window, cx)).into_any_element()
     }
 }

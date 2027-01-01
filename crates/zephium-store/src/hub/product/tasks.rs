@@ -347,6 +347,31 @@ impl Edit<'_> {
     }
 }
 
+/// What a run came to, or the question it waits with.
+pub(super) fn says(db: &Connection, space: SpaceId, run: ResourceId) -> Result<RunSays> {
+    db.prepare_cached(
+        "SELECT CASE WHEN r.state='done' THEN r.result ->> '$.summary' END,
+                CASE WHEN r.state NOT IN ('done','cancelled')
+                          AND json_valid(CAST(k.body AS TEXT))
+                          AND CAST(k.body AS TEXT) ->> '$.asks.said' IS NULL
+                     THEN CAST(k.body AS TEXT) ->> '$.asks.question' END
+         FROM runs r LEFT JOIN run_checkpoints k ON k.run=r.id AND k.space=?2
+         WHERE r.id=?1 AND CASE WHEN r.workflow IS NULL
+             THEN r.context ->> '$.workspace' IN (SELECT id FROM workspaces WHERE space_id=?2)
+             ELSE r.workflow IN (SELECT id FROM workflows WHERE space=?2) END",
+    )?
+    .query_row(params![run.to_string(), space.to_string()], |r| {
+        let some = |at| -> Result<Option<String>> {
+            let words: Option<String> = r.get(at)?;
+            Ok(words.filter(|words| !words.trim().is_empty()))
+        };
+        Ok(RunSays {
+            came: some(0)?,
+            asks: some(1)?,
+        })
+    })
+}
+
 pub(super) const VISITS: &str = "SELECT id,last_visit_ms FROM workspaces
     WHERE removed=0 AND archived=0 AND last_visit_ms IS NOT NULL ORDER BY last_visit_ms DESC,id";
 
