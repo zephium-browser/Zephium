@@ -104,7 +104,7 @@ pub fn read_answers(page: &ResultsPage, query: &str) -> crate::Result<Vec<Answer
     }
     let html = &page.html;
     let html = html.strip_prefix(crate::source::FILLING).unwrap_or(html);
-    if html.starts_with("<main><p>Before you continue</p></main>") {
+    if crate::asks_about_cookies(html) {
         return Err(Error::Wall(Wall::Consent));
     }
     let mut queries = page.url.query_pairs().filter(|(key, _)| key == "q");

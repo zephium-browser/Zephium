@@ -56,6 +56,12 @@ pub fn come(html: &str) -> Come {
     }
 }
 
+/// Whether the engine first wants to know about its cookies, by what its page
+/// says in short.
+pub fn asks_about_cookies(html: &str) -> bool {
+    html == "<main><p>Before you continue</p></main>"
+}
+
 /// How far a page of any engine has come that a person has open.
 pub fn come_open(page: &ResultsPage, engine: SearchEngine, query: &str) -> Come {
     if check_results_url(engine, &page.url, query).is_err() {

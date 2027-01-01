@@ -162,7 +162,7 @@ pub(super) mod native {
         Some((x.parse().ok()?, y.parse().ok()?))
     }
 
-    pub(in super::super) async fn words(host: &str, script: &str) -> Option<String> {
+    pub(in crate::shell::check) async fn words(host: &str, script: &str) -> Option<String> {
         let (send, got) = tokio::sync::oneshot::channel();
         {
             let page = page_of(host)?;

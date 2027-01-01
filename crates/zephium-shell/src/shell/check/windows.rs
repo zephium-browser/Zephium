@@ -22,6 +22,8 @@ mod native;
 mod private;
 mod profiles;
 mod store;
+#[cfg(target_os = "macos")]
+pub(super) use store::native::words as words_on;
 mod system;
 #[cfg(target_os = "macos")]
 pub(super) use system::foreground;

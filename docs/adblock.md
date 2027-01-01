@@ -439,6 +439,14 @@ reported upstream when it applies there.
   same recovery: 36 to 58 requests to the proxy hosts in 16 seconds of the home
   page in Zephium on Windows, against 2 or 3 with the exception. The exception
   allows only that fetch on those two sites; the tag never loads as a script.
+- Google's cookie question: `zephium-refuse-cookies` presses Google's own
+  "Reject all" over its results, over its first page and on
+  `consent.google.com`, and keeps the question out of sight meanwhile. Nothing
+  else is ever pressed. A question that stays is shown after a few tries, and
+  the person decides; the reading behind a search then hands over Google's page
+  after three seconds, as it does without scriptlets (before macOS 15.4, or
+  with protection off). Google's answer cookie is not set by us: uBlock Origin
+  found that one value shared by many people brings Google's robot check.
 - YouTube start: with its ads blocked, YouTube holds a video with no buffer
   before it starts, unless the player's client carries one of the markers
   uBlock Origin's quick fixes key their player-request edits on (macOS,

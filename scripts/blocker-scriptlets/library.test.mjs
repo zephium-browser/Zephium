@@ -27,7 +27,7 @@ const files = [
   'json-prune.js', 'json-prune-fetch-response.js', 'json-prune-xhr-response.js', 'nano-settimeout-booster.js',
   'nano-setinterval-booster.js', 'trusted-replace-fetch-response.js', 'trusted-replace-xhr-response.js',
   'trusted-prevent-dom-bypass.js', 'no-xhr-if.js', 'object-editor.js', 'trusted-edit-inbound-object.js',
-  'zephium-player-marker.js'];
+  'zephium-player-marker.js', 'zephium-refuse-cookies.js'];
 
 const page = (fetchBody) => {
   class FakeXhr extends EventTarget {
@@ -1304,6 +1304,94 @@ const playerText = () => JSON.stringify({
   assert.equal(c.late.value, 42);
   c.document.currentScript = { firstChild: { nodeType: 3, length: 5, data: 'check' } };
   assert.throws(() => c.late.value, { name: 'ReferenceError' });
+}
+
+// zephium-refuse-cookies: presses the refusal, tries again while the page does not listen, keeps the question out of sight meanwhile and shows one that stays.
+{
+  const asking = ({ listensAfter = 0, sends = false } = {}) => {
+    const timers = new Map();
+    let now = 0, ids = 0, look, presses = 0;
+    const state = { shown: false, there: false };
+    const question = { checkVisibility: () => state.shown };
+    const button = {
+      form: sends ? { hasAttribute: () => true } : null,
+      click() {
+        presses++;
+        if (presses > listensAfter && !sends) {
+          state.shown = false;
+          look();
+        }
+      },
+    };
+    const document = {
+      adoptedStyleSheets: ['the page\'s own'],
+      querySelector: (selector) => (state.there ? (selector === 'q' ? question : button) : null),
+    };
+    const context = {
+      document,
+      CSSStyleSheet: class { replaceSync(text) { this.text = text; } },
+      MutationObserver: class { constructor(seen) { look = seen; } observe() {} disconnect() { look = () => {}; } },
+      setTimeout: (run, after) => { timers.set(++ids, [now + after, run]); return ids; },
+      clearTimeout: (id) => timers.delete(id),
+      addEventListener: (name, run) => { context.load = run; },
+      removeEventListener() {},
+    };
+    context.self = context.top = context;
+    vm.createContext(context);
+    vm.runInContext(source('zephium-refuse-cookies.js'), context);
+    context.zephiumRefuseCookies('q', 'b');
+    return {
+      presses: () => presses,
+      hides: () => document.adoptedStyleSheets.length === 2,
+      comes() { state.there = state.shown = true; look(); },
+      loads: () => context.load(),
+      wait(ms) {
+        for (const until = now + ms; ;) {
+          const due = [...timers].filter(([, [at]]) => at <= until).sort((a, b) => a[1][0] - b[1][0])[0];
+          if (!due) { now = until; return; }
+          timers.delete(due[0]);
+          now = due[1][0];
+          due[1][1]();
+        }
+      },
+    };
+  };
+  const prompt = asking();
+  assert.ok(prompt.hides(), 'out of sight before it is there');
+  prompt.comes();
+  assert.equal(prompt.presses(), 1);
+  assert.ok(!prompt.hides(), 'nothing is left behind');
+  prompt.wait(20000);
+  assert.equal(prompt.presses(), 1);
+
+  const slow = asking({ listensAfter: 2 });
+  slow.comes();
+  slow.wait(1000);
+  assert.ok(slow.hides());
+  slow.wait(1000);
+  assert.equal(slow.presses(), 3);
+  assert.ok(!slow.hides());
+
+  const deaf = asking({ listensAfter: Infinity });
+  deaf.comes();
+  deaf.wait(20000);
+  assert.equal(deaf.presses(), 4);
+  assert.ok(!deaf.hides(), 'the person decides');
+
+  const form = asking({ sends: true });
+  form.comes();
+  form.wait(3900);
+  assert.equal(form.presses(), 1, 'what was sent is not sent again at once');
+  form.wait(20000);
+  assert.equal(form.presses(), 2);
+  assert.ok(!form.hides());
+
+  const quiet = asking();
+  quiet.loads();
+  quiet.wait(3100);
+  assert.ok(!quiet.hides());
+  quiet.comes();
+  assert.equal(quiet.presses(), 0);
 }
 
 console.log('scriptlet library: all checks passed');
