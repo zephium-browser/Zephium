@@ -409,7 +409,9 @@ fn figure(here: &str, region: &str, mark: Option<char>) -> Option<(String, usize
             return None;
         }
     }
-    if !raw.contains(['.', ',']) && (raw.len() < 4 || raw.len() == 4 && !measured) {
+    // Without what it counts, 19115 is a number one calls, a postal code or a
+    // model as well as an amount.
+    if !raw.contains(['.', ',']) && (raw.len() < 4 || !measured) {
         return None;
     }
     let n = match formula::lone(raw, tail, mark) {
@@ -650,7 +652,7 @@ mod tests {
             assert_eq!(local(from, "pl").replace(' ', "\u{a0}"), to, "{from}");
         }
         // Where nothing says it, it stays as whoever wrote it has it.
-        for same in ["14.351 Wh", "3,692 kg", "1950–1955"] {
+        for same in ["14.351 Wh", "3,692 kg", "1950–1955", "Call 19115 today"] {
             assert_eq!(local(same, "pl"), same);
         }
         assert_eq!(

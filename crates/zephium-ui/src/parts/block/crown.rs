@@ -82,7 +82,7 @@ impl RenderOnce for Crown {
         let (step, used) = self.size(cx);
         let under = self.under(step, used);
         let says = fit(&self.says, step, room, used, cx);
-        let why = fit(&self.why, text::lead(), room, under, cx);
+        let why = fit_told(&self.why, text::lead(), room, under, cx);
         let wide = even(&says, step, room, cx);
         let beside = even(&why, text::lead(), room, cx);
         div()
