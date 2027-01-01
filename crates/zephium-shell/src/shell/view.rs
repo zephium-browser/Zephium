@@ -15,7 +15,7 @@ use super::captions::captions;
 use super::menu::Subject;
 use super::side::keys;
 use super::{head, Chrome, Command, Place, Shell};
-use crate::model::{CardId, CardKind};
+use crate::model::{Ask, CardId, CardKind, Origin, ResourceId};
 
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
@@ -496,6 +496,12 @@ impl Shell {
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
+                        if !self.aged.read(cx).is_empty() {
+                            layers = layers.child(self.aged.clone().cached(fill()));
+                        }
+                        if !self.offering.read(cx).is_empty() {
+                            layers = layers.child(self.offering.clone().cached(fill()));
+                        }
                         for stander in self.searches.iter().filter(|s| s.layer.read(cx).is_shown()) {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
@@ -802,6 +808,25 @@ impl Shell {
         true
     }
 
+    /// The run that made all of these, once it is done with its work.
+    fn made_by(&self, all: &[CardId]) -> Option<ResourceId> {
+        let of = |id: &CardId| {
+            let Origin::Agent(session) = self.card(*id)?.origin else {
+                return None;
+            };
+            match self.run_cards().get(&session)?.kind {
+                CardKind::AgentSession(run) => Some(run),
+                _ => None,
+            }
+        };
+        let run = of(all.first()?)?;
+        let works = self.job_of(run).is_some_and(|job| {
+            use super::work::At;
+            matches!(job.at, At::Working | At::Asks)
+        });
+        (!works && all.iter().all(|id| of(id) == Some(run))).then_some(run)
+    }
+
     /// What can be done on the canvas, or with what is chosen on it.
     pub(super) fn canvas_menu(&self, selected: &[CardId], cx: &mut Context<Self>) -> Option<Menu> {
         if self.place != Place::Canvas {
@@ -866,6 +891,17 @@ impl Shell {
                 );
             }
         }
+        if let Some(run) = self.made_by(selected) {
+            let back = self.item(
+                "take-back",
+                "Take back what it did",
+                cx,
+                move |this, _, _| {
+                    this.enqueue(Ask::TakeBackRun(run));
+                },
+            );
+            with.push(back.sign(Sign::Return));
+        }
         if many > 1 {
             let group = self.item("group", "Group", cx, |this, _, cx| {
                 let selection: Vec<_> = this.canvas_selection(cx);
@@ -893,10 +929,16 @@ impl Shell {
         let all = self.item("all", "Show everything", cx, |this, _, cx| {
             this.show_all(cx)
         });
-        let here = vec![
+        let mut here = vec![
             note.sign(Sign::Note),
             all.sign(Sign::Whole).keys(self.shortcut("zoom.reset")),
         ];
+        if !self.store.link.private {
+            let earlier = self.item("earlier", "As it was before", cx, |this, _, _| {
+                this.look_back(None);
+            });
+            here.push(earlier.sign(Sign::Clock));
+        }
         let menu = Menu::new("canvas-menu", size::menu_wide());
         Some(if with.is_empty() {
             menu.group(here)

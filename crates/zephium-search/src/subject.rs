@@ -129,6 +129,8 @@ pub struct Subject {
     pub(crate) awaits: Vec<Url>,
     pub(crate) answers: std::sync::Arc<[answers::Answer]>,
     pub(crate) shown: std::sync::Arc<[Shown]>,
+    /// Those are what was left of more, and were looked at before.
+    pub(crate) is_kept: bool,
     hits: Vec<Hit>,
     index: Index,
     folded: bool,
@@ -152,6 +154,7 @@ impl Subject {
             awaits: vec![],
             answers: Default::default(),
             shown: Default::default(),
+            is_kept: false,
             hits: vec![],
             index: Index::default(),
             folded: false,
@@ -193,6 +196,12 @@ impl Subject {
     /// The pictures the results page shows of what was searched for.
     pub fn shown(&self) -> &[Shown] {
         &self.shown
+    }
+    /// The first of them as they were kept, where the page itself is gone.
+    pub fn show_kept(&mut self, kept: Vec<Shown>) {
+        if self.shown.is_empty() {
+            (self.shown, self.is_kept) = (kept.into(), true);
+        }
     }
     /// Results without a picture show what was seen of their page.
     pub fn show_seen(&mut self, seen: impl Fn(&Url) -> Option<Picture>) {
@@ -483,15 +492,20 @@ impl Subject {
         })
     }
 
-    /// Session results have no persistable metadata beyond their title and URL.
-    /// Search handles, continuation tokens and unlicensed entity data stay in RAM.
+    /// Session results have no persistable metadata beyond their title, URL and
+    /// site. Search handles, continuation tokens and unlicensed entity data stay
+    /// in RAM: of a result behind an engine's own link only its names remain.
     pub fn archive(&self, card: CardId) -> Result<Intent> {
         let records = self
             .hits
             .iter()
             .flat_map(Hit::records)
-            .filter(|r| !crate::is_result_redirect(&r.item.url))
             .map(|r| match r.item.keep {
+                _ if crate::is_hidden(&r.item.url) => Saved::Named {
+                    title: r.item.title.clone(),
+                    site: r.item.site.name.clone(),
+                    address: r.item.facts.iter().find(|f| f.name == "address").cloned(),
+                },
                 Keep::Always => Saved::Full(Box::new(r.clone())),
                 Keep::Session => Saved::Link {
                     title: r.item.title.clone(),
@@ -535,30 +549,46 @@ impl Subject {
         subject.engine = saved.engine;
         let mut records = Vec::new();
         for (i, r) in saved.records.into_iter().enumerate() {
-            records.push(match r {
-                Saved::Full(r) if r.item.keep == Keep::Always => *r,
+            let (title, name, url, facts) = match r {
+                Saved::Full(r) if r.item.keep == Keep::Always => {
+                    records.push(*r);
+                    continue;
+                }
                 Saved::Full(_) => return Err(Error::Invalid),
-                Saved::Link { title, url } => Record {
-                    source: FromSource::SavedLink,
-                    rank: i + 1,
-                    part: Kind::Web,
-                    evidence: Evidence::Ranked,
-                    item: Item {
-                        id: format!("restored-{i}"),
-                        kind: Kind::Web,
-                        title,
-                        site: Site {
-                            name: url.host_str().unwrap_or_default().into(),
-                            icon: None,
-                        },
-                        url,
-                        keep: Keep::Session,
-                        picture: None,
-                        text: None,
-                        published: None,
-                        about: vec![],
-                        facts: vec![],
-                    },
+                Saved::Link { title, url } => {
+                    let name = url.host_str().unwrap_or_default().to_owned();
+                    (title, name, url, vec![])
+                }
+                // The engine still finds it by its name.
+                Saved::Named {
+                    title,
+                    site,
+                    address,
+                } => {
+                    let engine = saved.engine.unwrap_or_default();
+                    let Some(url) = engine.search(&format!("{title} {site}")) else {
+                        continue;
+                    };
+                    (title, site, url, address.into_iter().collect())
+                }
+            };
+            records.push(Record {
+                source: FromSource::SavedLink,
+                rank: i + 1,
+                part: Kind::Web,
+                evidence: Evidence::Ranked,
+                item: Item {
+                    id: format!("restored-{i}"),
+                    kind: Kind::Web,
+                    title,
+                    site: Site { name, icon: None },
+                    url,
+                    keep: Keep::Session,
+                    picture: None,
+                    text: None,
+                    published: None,
+                    about: vec![],
+                    facts,
                 },
             });
         }
@@ -597,5 +627,14 @@ struct Archive {
 #[derive(Serialize, Deserialize)]
 enum Saved {
     Full(Box<Record>),
-    Link { title: String, url: Url },
+    Link {
+        title: String,
+        url: Url,
+    },
+    /// Where it lies was only known to the engine, which wrote it in words.
+    Named {
+        title: String,
+        site: String,
+        address: Option<Fact>,
+    },
 }

@@ -13,6 +13,8 @@ pub(in crate::shell) struct Row {
     pub said: Option<Said>,
     /// When it was, in milliseconds.
     pub time: i64,
+    /// It is from before, and only what was kept of it is there.
+    pub(super) is_kept: bool,
     /// The way to do it, where that was asked for.
     pub(super) how: super::steps::How,
 }
@@ -22,7 +24,8 @@ fn now() -> i64 {
 }
 
 /// When a card was made is part of what it is called.
-fn made(card: CardId) -> i64 {
+/// When this card came, in milliseconds.
+pub(in crate::shell) fn made(card: CardId) -> i64 {
     let bytes = card.bytes();
     bytes[..6]
         .iter()
@@ -34,16 +37,21 @@ pub(in crate::shell) fn made_when(card: CardId) -> SharedString {
     when(made(card), jiff::Zoned::now().date())
 }
 
-/// The time of day today, and the day before that.
+/// The time of day today, and the day before that, by its name as long as
+/// everybody knows which one is meant.
 fn when(ms: i64, today: jiff::civil::Date) -> SharedString {
     let Ok(at) = jiff::Timestamp::from_millisecond(ms) else {
         return SharedString::default();
     };
     let at = at.to_zoned(jiff::tz::TimeZone::system());
-    let format = if at.date() == today {
-        "%-H:%M"
-    } else {
-        "%-d %b"
+    let ago = today
+        .since(at.date())
+        .map_or(i32::MAX, |ago| ago.get_days());
+    let format = match ago {
+        0 => "%-H:%M",
+        1 => "Yesterday",
+        2..=6 => "%A",
+        _ => "%-d %b",
     };
     at.strftime(format).to_string().into()
 }
@@ -65,6 +73,7 @@ impl Row {
             cards: card.into_iter().collect(),
             search,
             subject: None,
+            is_kept: false,
             how: Default::default(),
         }
     }
@@ -73,6 +82,7 @@ impl Row {
     pub fn stored(card: CardId, search: Search, subject: Arc<Subject>) -> Self {
         Self {
             subject: Some(subject.clone()),
+            is_kept: true,
             ..Self::new(search, Some(card), Sheet::new(&subject))
         }
     }
@@ -86,6 +96,7 @@ impl Row {
             sheet: self.sheet.clone(),
             said: self.said.clone(),
             time: self.time,
+            is_kept: self.is_kept,
             how: Default::default(),
         }
     }

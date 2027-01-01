@@ -144,7 +144,8 @@ pub fn lay(rows: &[Row]) -> Laid {
         }
     }
     let mut y = 0.;
-    for row in rows.iter().filter(|row| row.put.is_none()) {
+    let mut loose = rows.iter().filter(|row| row.put.is_none()).peekable();
+    while let Some(row) = loose.next() {
         // What begins a row goes down past what a person put in its way, and
         // all the others go around it: they come later than what lies there.
         let (things, all) = loop {
@@ -170,7 +171,13 @@ pub fn lay(rows: &[Row]) -> Laid {
         let high = all.end().y.max(1.);
         out.rows
             .push(stand(row, Point::new(0., y), &things, all, &mut out.things));
-        y += high + APART;
+        // Those at rest one under the other are read as a list.
+        let next_rests = loose.peek().is_some_and(|next| next.cover.is_some());
+        y += high
+            + match row.cover.is_some() && next_rests {
+                true => UNDER,
+                false => APART,
+            };
     }
     out.rows.extend(put);
     out
@@ -492,6 +499,12 @@ mod tests {
         assert_eq!(cover.rect, Rect::new(0., 760. + APART, 640., 220.));
         assert_eq!(laid.row_at(Point::new(5000., 900.), 0.), Some(cover));
         assert_eq!(laid.row_at(Point::new(0., 5000.), 20.), None);
+        // Two of them are read as a list, and what is open has its room.
+        rows[0].cover = rows[1].cover;
+        let laid = lay(&rows);
+        let y = |id| laid.row(id).map(|row| row.rect.origin.y);
+        assert_eq!(y(2), Some(220. + UNDER));
+        assert_eq!(y(3), Some(440. + UNDER + APART));
     }
 
     #[test]

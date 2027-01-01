@@ -219,7 +219,8 @@ impl Shell {
                 true => laid.row(self.row_it_joins(asked.group)).map(|r| r.rect),
             };
             // One that was not laid yet may be close by.
-            let near = |to| distance != Distance::Cover && at.is_none_or(|at| at.overlaps(to));
+            let is_seen = distance != Distance::Cover && !self.rows.aged.holds(asked.card);
+            let near = |to| is_seen && at.is_none_or(|at| at.overlaps(to));
             let stands = self.stood_run(asked.run).is_some();
             if !near(if stands { goes } else { comes }) {
                 self.asked.all.retain(|stood| stood.run != asked.run);
@@ -292,8 +293,7 @@ impl Shell {
         let pages = self.pages_of(row.document.as_deref(), Some(&row));
         let now = self.now_of(&row, false, pages);
         let reader = self.pages.borrow().search_pictures();
-        let laid = self.cards().iter().filter(|c| self.laid(c));
-        let laid = laid.map(|c| (c.id, c.bounds.rect())).collect();
+        let laid = self.cards_laid();
         let note = answer.and_then(|answer| self.note_of(answer, cx));
         layer.update(cx, |l, cx| {
             l.set_reader(reader);

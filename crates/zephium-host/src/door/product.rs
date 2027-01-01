@@ -1,7 +1,8 @@
 //! The live profile writer never crosses the host boundary. Long-lived
 //! drivers get their own protocol, without an accessor to the writer.
 use super::Profile;
-use std::{path::PathBuf, sync::Arc};
+use crate::moments;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, mpsc, watch};
 use zephium_core::session::PersistedProfile;
 use zephium_product::{
@@ -301,6 +302,27 @@ impl Product {
     pub(crate) async fn forget_closed(&self, which: Forgotten) -> Result<Vec<ClosedStep>, Error> {
         self.writer.forget_closed(which).await
     }
+    /// Keeps what was done on every canvas short, for as long as this runs: one
+    /// old day at a time, long after the start, and then when the next is due.
+    /// Every day it forgets the words of searches that are gone.
+    pub(crate) async fn folds(self) {
+        const QUIET: Duration = Duration::from_secs(10 * 60);
+        const BETWEEN: Duration = Duration::from_secs(20);
+        tokio::time::sleep(QUIET).await;
+        loop {
+            let _ = self.writer.forget_offers().await;
+            match self.writer.fold_steps().await {
+                Ok(Some(due)) if due > moments::now_ms() => {
+                    moments::until(due.min(moments::midnight_ms())).await
+                }
+                Ok(Some(_)) => tokio::time::sleep(BETWEEN).await,
+                // Nothing is there yet that could be old before then.
+                Ok(None) => moments::until(moments::midnight_ms()).await,
+                Err(Error::Unavailable) => return,
+                Err(_) => tokio::time::sleep(QUIET).await,
+            }
+        }
+    }
     pub(crate) async fn restore_closed(&self, steps: Vec<ClosedStep>) -> Result<(), Error> {
         self.writer.restore_closed(steps).await
     }
@@ -323,6 +345,36 @@ impl Product {
     }
     pub(crate) async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.writer.kept_picture(url).await
+    }
+    pub(crate) async fn asked_rows(
+        &self,
+        space: SpaceId,
+        since: Date,
+        today: Date,
+    ) -> Result<Vec<AskedRow>, Error> {
+        self.writer.asked_rows(space, since, today).await
+    }
+    pub(crate) async fn may_offer(
+        &self,
+        space: SpaceId,
+        about: String,
+        today: i64,
+    ) -> Result<bool, Error> {
+        self.writer.may_offer(space, about, today).await
+    }
+    pub(crate) async fn refuse_offer(&self, space: SpaceId, about: String) -> Result<(), Error> {
+        self.writer.refuse_offer(space, about).await
+    }
+    pub(crate) async fn keep_found(
+        &self,
+        card: CardId,
+        seen: i64,
+        pictures: Vec<FoundPicture>,
+    ) -> Result<(), Error> {
+        self.writer.keep_found(card, seen, pictures).await
+    }
+    pub(crate) async fn found_pictures(&self, card: CardId) -> Result<Vec<FoundPicture>, Error> {
+        self.writer.found_pictures(card).await
     }
     pub(crate) async fn forget_seen(&self, which: Forgotten) -> Result<(), Error> {
         self.writer.forget_seen(which).await

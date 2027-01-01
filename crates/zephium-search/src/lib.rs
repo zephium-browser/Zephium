@@ -82,3 +82,9 @@ pub use zephium_public_fetch::page_title;
 #[cfg(feature = "check-pages")]
 pub mod capture;
 pub use zephium_map::results::is_result_redirect;
+
+/// Behind this address is the engine that found a page, and not the page.
+pub fn is_hidden(url: &url::Url) -> bool {
+    let engine = zephium_core::search::SearchEngine::of_results_url(url);
+    is_result_redirect(url) || engine.is_some()
+}

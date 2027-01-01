@@ -1,5 +1,6 @@
 //! The shell: one view holding the sidebar, the canvas, the open card and the field.
 
+mod aged;
 pub mod answer;
 mod aside;
 pub mod ask;
@@ -9,6 +10,7 @@ mod bench;
 mod binding;
 mod blank;
 mod board;
+mod came;
 mod camera;
 pub mod capsule;
 mod captions;
@@ -39,6 +41,7 @@ mod menu;
 mod navigation;
 mod note;
 mod notices;
+mod offered;
 pub(crate) mod over;
 mod page;
 mod page_notices;
@@ -545,6 +548,11 @@ pub struct Shell {
     /// The canvas of another day is looked at instead of this one.
     past: Option<whole::Past>,
     edge: Entity<edge::EdgeLayer>,
+    aged: Entity<aged::AgedLayer>,
+    offering: Entity<offered::OfferedLayer>,
+    offered: offered::Offered,
+    came: came::Came,
+    day: days::Day,
     work: work::Work,
     running: Option<answer::Running>,
     places: places::PlacesState,
@@ -624,7 +632,9 @@ impl Shell {
                 this.account_time(window);
                 if active {
                     this.store.link.in_front();
+                    this.begin_day(window, cx);
                 }
+                this.is_at_day(None);
                 zephium_ui::theme::set_caret_live(active, cx);
                 #[cfg(windows)]
                 if active {
@@ -691,6 +701,14 @@ impl Shell {
         let edge = {
             let (shell, canvas) = (cx.weak_entity(), canvas.clone());
             cx.new(|cx| edge::EdgeLayer::new(shell, &canvas, cx))
+        };
+        let aged = {
+            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
+            cx.new(|cx| aged::AgedLayer::new(shell, &canvas, cx))
+        };
+        let offering = {
+            let (shell, canvas) = (cx.weak_entity(), canvas.clone());
+            cx.new(|cx| offered::OfferedLayer::new(shell, &canvas, cx))
         };
         let field = FieldState::new(window, cx, &mut subs);
         let owner = cx.weak_entity();
@@ -828,6 +846,11 @@ impl Shell {
             working: Default::default(),
             whole,
             edge,
+            aged,
+            offering,
+            offered: Default::default(),
+            came: came::Came::default(),
+            day: days::Day::default(),
             work: Default::default(),
             running: None,
             places: Default::default(),
@@ -1340,6 +1363,7 @@ impl Shell {
     }
 
     fn enter_card(&mut self, id: CardId, window: &mut Window, cx: &mut Context<Self>) {
+        self.wake(id, cx);
         if self.has_no_place(id) {
             return self.show_page(id, window, cx);
         }

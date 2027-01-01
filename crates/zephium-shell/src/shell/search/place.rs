@@ -1257,14 +1257,15 @@ impl SearchLayer {
     }
 
     /// What is looked at when a search opens: all of its width, down to its
-    /// last row.
+    /// last row. A short one is seen a little over the middle of the window.
     pub fn first_view(&self) -> Option<Rect> {
         let all = self.bounds()?;
+        let over = self.laid.form.as_ref().map_or(0., |formed| formed.over);
         Some(Rect::new(
             all.origin.x - around(),
-            all.origin.y,
+            all.origin.y - over,
             all.size.x + around(),
-            all.size.y,
+            all.size.y + over,
         ))
     }
 

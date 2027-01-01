@@ -34,10 +34,12 @@ impl Shell {
         let places = &self.store.state.places.active;
         let pages = places.iter().filter(|row| row.day.is_none());
         let pages: Vec<_> = pages
-            .filter_map(|row| Some((row.id, row.page.clone()?)))
+            .map(|row| (row.id, row.found, row.page.clone()))
             .collect();
-        let read = pages.into_iter().filter_map(|(id, page)| {
-            let picture = self.kept_picture(&page, true, cx)?;
+        // A picture of what it is about says more than a page does.
+        let read = pages.into_iter().filter_map(|(id, found, page)| {
+            let found = found.and_then(|card| self.found_picture(card, cx));
+            let picture = found.or_else(|| self.kept_picture(&page?, true, cx))?;
             Some((id, picture))
         });
         self.side.covers = read.collect();

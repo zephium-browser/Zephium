@@ -409,8 +409,10 @@ impl AnswerLayer {
 
     /// Where the answer's source cards are, so a figure can point at its own.
     pub fn set_cards(&mut self, cards: HashMap<CardId, Rect>, cx: &mut Context<Self>) {
-        self.cards = cards;
-        cx.notify();
+        if self.cards != cards {
+            self.cards = cards;
+            cx.notify();
+        }
     }
 
     /// Goes on from the answer. It stays where it stands, with its own pages

@@ -49,6 +49,7 @@ impl SearchLayer {
             State::Failed(Error::Offline) => "You’re offline. Connect and search again.",
             State::Failed(Error::Invalid) => "These words can’t be searched. Try fewer.",
             State::Failed(_) => "The search didn’t go through.",
+            State::Done if now.row.is_kept => "What it found then wasn’t kept.",
             State::Done => "Nothing found for these words. Try fewer, or other ones.",
         }
     }

@@ -133,6 +133,7 @@ pub struct ShownWorkspace {
 pub struct WorkspaceRow {
     pub site: Option<String>,
     pub page: Option<String>,
+    pub found: Option<CardId>,
     /// What its first pages are called.
     pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
@@ -148,6 +149,7 @@ impl From<&Workspace> for WorkspaceRow {
         Self {
             site: w.site.clone(),
             page: w.page.clone(),
+            found: w.found,
             pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
@@ -199,6 +201,8 @@ pub struct CanvasView {
     app_views: Arc<BTreeMap<CardId, Card>>,
     visible: Option<Arc<std::collections::BTreeSet<CardId>>>,
     pub groups: Arc<Vec<Group>>,
+    /// When somebody was last at a row, as it was when this opened.
+    pub used: Arc<BTreeMap<zephium_core::product::GroupId, i64>>,
     pub connections: Arc<Vec<(CardId, CardId)>>,
     pub positions: Arc<BTreeMap<CardId, (ItemId, PagePosition)>>,
     pub addresses: Arc<BTreeMap<CardId, String>>,
@@ -214,6 +218,10 @@ pub struct CanvasView {
     pub searches: Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>,
 }
 impl CanvasView {
+    /// Whether this card went to another workspace from here.
+    pub fn went(&self, card: CardId) -> bool {
+        self.moved.contains_key(&card)
+    }
     pub fn search(&self, card: CardId) -> Option<crate::cards::SearchView<'_>> {
         Some(crate::cards::SearchView {
             card,
@@ -329,6 +337,8 @@ pub enum Ask {
     GoBackTo(i64),
     /// How this canvas was then, or when they left it last. Nothing changes.
     AsItWas(Option<i64>),
+    /// Somebody opened the row this card is in, so it stays open.
+    Used(CardId),
     /// Takes back what this run did here.
     TakeBackRun(ResourceId),
     /// Takes back one closing of these cards, whatever happened since.

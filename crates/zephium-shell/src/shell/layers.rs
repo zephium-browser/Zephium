@@ -136,7 +136,7 @@ impl Shell {
     }
 
     /// Somebody writes in a note on the canvas.
-    fn writes_note(&self, window: &Window, cx: &gpui::App) -> bool {
+    pub(super) fn writes_note(&self, window: &Window, cx: &gpui::App) -> bool {
         let mut notes = self.notes.values();
         notes.any(|(note, _)| note.read(cx).is_written(window, cx))
     }

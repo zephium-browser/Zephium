@@ -371,6 +371,18 @@ pub(crate) fn picture(url: &Url) -> Picture {
     }
 }
 
+impl crate::Item {
+    /// The place it is from, where that is known: itself, or its site as the
+    /// engine tells it.
+    pub fn home(&self) -> Option<Url> {
+        if crate::is_hidden(&self.url) {
+            self.facts.iter().find_map(told)
+        } else {
+            Some(self.url.clone())
+        }
+    }
+}
+
 /// The address the engine writes under a title, "https://a.org › guide › one".
 /// What it leaves out is not guessed.
 fn told(fact: &crate::Fact) -> Option<Url> {
@@ -1167,11 +1179,7 @@ impl Sheet {
             door: Door::of(&item.url, &item.facts, &title),
             id: item.id.clone(),
             url: item.url.clone(),
-            at: if crate::is_result_redirect(&item.url) {
-                item.facts.iter().find_map(told)
-            } else {
-                Some(item.url.clone())
-            },
+            at: item.home(),
             by,
             icon: item.site.icon.clone(),
             // With no words of its own, what the engine notes of it.
@@ -1323,11 +1331,9 @@ impl Sheet {
             });
         }
         // Pictures of all sorts of things are not of this one.
-        if self.shots.is_empty()
-            && loose.len() >= LEAST_SHOTS
-            && about * 2 >= loose.len()
-            && alike::pictured(query)
-        {
+        let is_of_it =
+            loose.len() >= LEAST_SHOTS && about * 2 >= loose.len() && alike::pictured(query);
+        if self.shots.is_empty() && (is_of_it || subject.is_kept) {
             self.shots.extend(loose);
         }
     }

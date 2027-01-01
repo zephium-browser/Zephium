@@ -114,6 +114,7 @@ impl Worker {
             revision,
             workspace: raw.workspace,
             groups: Arc::new(raw.groups),
+            used: Arc::new(raw.used),
             connections: Arc::new(raw.connections),
             cards: Default::default(),
             outline: raw.outline.into(),

@@ -93,6 +93,7 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
             .into_iter()
             .map(Into::into)
             .collect(),
+        found: r.get::<_, Option<String>>(11)?.map(parse).transpose()?,
         hint,
         id: parse(r.get(0)?)?,
         space: parse(r.get(1)?)?,
@@ -131,7 +132,13 @@ fn workspaces() -> String {
            JOIN pages u ON u.id=c.kind ->> '$.Page'
            WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
              AND trim(c.title)<>''
-           ORDER BY p.ordinal,c.id LIMIT 4)) FROM live_workspaces w",
+           ORDER BY p.ordinal,c.id LIMIT 4)),
+        (SELECT f.card FROM placements p JOIN found_pictures f ON f.card=p.card AND f.nth=0
+           JOIN cards c ON c.id=p.card
+           WHERE p.workspace=w.id AND p.removed=0
+           ORDER BY trim(c.title)<>'' AND instr(lower(w.name),lower(trim(c.title)))>0 DESC,
+             p.ordinal,f.card LIMIT 1)
+        FROM live_workspaces w",
         home::KEPT,
         home::BEGAN,
         home::TALKED
@@ -297,6 +304,10 @@ pub(super) fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let groups=db.prepare_cached("SELECT id,name FROM card_groups g WHERE workspace=?1 AND EXISTS
         (SELECT 1 FROM placements WHERE workspace=g.workspace AND grouping=g.id AND removed=0) ORDER BY id")?
         .query_map([&key],|r|Ok(Group{id:parse(r.get(0)?)?,name:r.get(1)?}))?.collect::<Result<_>>()?;
+    let used = db
+        .prepare_cached("SELECT row,at FROM rows_used WHERE workspace=?1")?
+        .query_map([&key], |r| Ok((parse(r.get(0)?)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
     let connections=db.prepare_cached("SELECT source,target FROM placements a CROSS JOIN connections ON a.card=source
         CROSS JOIN placements b ON b.card=target WHERE a.workspace=?1 AND b.workspace=?1 AND a.removed=0 AND b.removed=0")?
         .query_map([&key],|r|Ok((parse(r.get(0)?)?,parse(r.get(1)?)?)))?.collect::<Result<_>>()?;
@@ -318,6 +329,7 @@ pub(super) fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
         workspace,
         cards,
         groups,
+        used,
         connections,
         removed_since_open,
     })
@@ -827,6 +839,39 @@ impl Edit<'_> {
         self.touch(dst)
     }
 
+    fn gather(&mut self, rows: Vec<(WorkspaceId, GroupId)>, name: String) -> Result<()> {
+        require(!rows.is_empty() && rows.len() <= 400 && !name.is_empty())?;
+        let here = self.scope;
+        for (day, _) in &rows {
+            found(workspace(self.db, *day, None)?.space == here.space)?;
+        }
+        let into = create(self.db, here.space, &name, None, self.now)?;
+        let mut took = false;
+        for (day, row) in rows {
+            let cards = self
+                .db
+                .prepare_cached(
+                    "SELECT card FROM placements WHERE workspace=?1 AND grouping=?2 AND removed=0
+                     ORDER BY ordinal,card",
+                )?
+                .query_map(params![day.to_string(), row.to_string()], |r| {
+                    parse(r.get(0)?)
+                })?
+                .collect::<Result<Vec<_>>>()?;
+            // One that was closed since is no reason to leave the others.
+            if cards.is_empty() {
+                continue;
+            }
+            self.scope.workspace = Some(day);
+            self.move_cards(cards, Destination::Existing(into))?;
+            self.remember(day, Some(&steps::Also::Gathered(into)))?;
+            took = true;
+        }
+        self.scope = here;
+        found(took)?;
+        self.remember(into, Some(&steps::Also::Gathered(into)))
+    }
+
     /// A task follows a selection when all the cards it carries moved together.
     pub(super) fn bring_tasks(&mut self, src: WorkspaceId, dst: WorkspaceId) -> Result<()> {
         let mut attached=self.db.prepare_cached("SELECT id FROM task_index t
@@ -894,6 +939,7 @@ impl Edit<'_> {
             }
             Intent::Open { content, origin } => return self.open(content, origin),
             Intent::Move { cards, to } => return self.move_cards(cards, to),
+            Intent::Gather { rows, name } => return self.gather(rows, name),
             other => return self.edit_canvas(other),
         }
         Ok(())
@@ -950,6 +996,9 @@ impl Edit<'_> {
                     "UPDATE workspaces SET camera=?2 WHERE id=?1",
                     params![key, json(&camera)?],
                 )?;
+                if let Some(at) = camera.at {
+                    self.looks_at(w, at.card)?;
+                }
                 self.changes.push(Change::Workspace(w));
                 return Ok(());
             }

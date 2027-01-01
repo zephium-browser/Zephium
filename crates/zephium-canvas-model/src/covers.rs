@@ -19,8 +19,9 @@ pub struct Page {
 const MOST: f32 = 430.;
 /// The height they have where one scrolls through them.
 const PLAIN: f32 = 200.;
-/// And no page of them is seen at once that makes one lower.
-const LEAST: f32 = 150.;
+/// And no page of them is seen at once that makes one lower. A name still has
+/// room under it.
+const LEAST: f32 = 110.;
 const STEP: f32 = 10.;
 /// A few of them do not go from side to side where they would be lower for it.
 const WIDTHS: [f32; 6] = [1., 0.92, 0.84, 0.76, 0.68, 0.6];
@@ -29,7 +30,7 @@ const WIDTHS: [f32; 6] = [1., 0.92, 0.84, 0.76, 0.68, 0.6];
 /// to be over how high. As large as they all fit, and otherwise as large as
 /// one likes to look at them.
 pub fn lay(shapes: &[f32], page: Page) -> Vec<Rect> {
-    let steps = ((MOST - PLAIN) / STEP) as usize;
+    let steps = ((MOST - LEAST) / STEP) as usize;
     let sizes = (0..=steps).map(|n| MOST - n as f32 * STEP);
     let ways = sizes.flat_map(|high| WIDTHS.map(|part| (high, part)));
     let all = ways.map(|(high, part)| {
@@ -192,6 +193,13 @@ mod tests {
         assert!(many.last().is_some_and(end));
         assert!(lay(&[1.5], PAGE)[0].size.y <= MOST);
         assert!(lay(&[], PAGE).is_empty());
+    }
+
+    #[test]
+    fn a_workspace_of_fifteen_subjects_is_seen_in_one_look() {
+        let all = lay(&[1.5; 15], PAGE);
+        assert!(height(&all, PAGE) <= PAGE.high);
+        assert!(all.iter().all(|r| r.size.y >= LEAST));
     }
 
     #[test]

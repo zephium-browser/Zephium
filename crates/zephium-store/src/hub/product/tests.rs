@@ -6,7 +6,17 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_aged(db: &Connection) {
+    db.execute_batch(
+        "DROP TABLE rows_used; DROP TABLE found_pictures; DROP TABLE subjects_offered;
+        DROP INDEX steps_single;
+        PRAGMA user_version=74;",
+    )
+    .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
 fn before_steps(db: &Connection) {
+    before_aged(db);
     for trigger in [
         "laid",
         "placed",
@@ -98,7 +108,7 @@ fn scope() -> Scope {
         workspace: None,
     }
 }
-fn snapshot(store: &ProductStore, s: Scope, today: Date) -> Snapshot {
+pub(super) fn snapshot(store: &ProductStore, s: Scope, today: Date) -> Snapshot {
     let View::Snapshot(view) = store.read(s, today, Query::Snapshot).unwrap() else {
         panic!()
     };
@@ -928,6 +938,149 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
         assert_eq!(canvas.cards.len(), left);
         assert_ne!(canvas.cards[0].bounds, bounds);
     }
+}
+
+#[test]
+fn a_subject_of_several_days_becomes_a_workspace_and_goes_back() {
+    let (_dir, mut store, mut s) = setup();
+    let there = |store: &ProductStore, s: Scope, day| {
+        let canvas = snapshot(store, s, day).canvas.unwrap();
+        canvas.cards.iter().map(|card| card.id).collect::<Vec<_>>()
+    };
+    let (mut rows, mut cards, mut days) = (Vec::new(), Vec::new(), Vec::new());
+    let mut at = day();
+    for n in 0..3 {
+        if n > 0 {
+            at = at.add_days(1).unwrap();
+            s.workspace = apply(&mut store, s, at, Intent::Today).workspace;
+        }
+        let card = search(&mut store, s, "coffee grinder");
+        search(&mut store, s, "trains to Gdynia");
+        let canvas = snapshot(&store, s, at).canvas.unwrap();
+        let card = canvas.cards.iter().find(|c| c.id == card).unwrap();
+        rows.push((s.workspace.unwrap(), card.group));
+        cards.push(card.id);
+        days.push((s, there(&store, s, at)));
+    }
+    let asked = |store: &mut ProductStore| {
+        let since = at.add_days(-1).unwrap();
+        store
+            .with_records(true, |tx| tx.asked_rows(s.space, since, at))
+            .unwrap()
+    };
+    let before = asked(&mut store);
+    let names: Vec<_> = before.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["coffee grinder", "trains to Gdynia"]);
+    assert_eq!((before[0].workspace, before[0].row), rows[1]);
+    let name = "Coffee grinder".to_owned();
+    let gather = Intent::Gather { rows, name };
+    let into = Scope {
+        workspace: apply(&mut store, s, at, gather).workspace,
+        ..s
+    };
+    assert!(days.iter().all(|(day, _)| day.workspace != into.workspace));
+    let mut all = there(&store, into, at);
+    all.sort();
+    cards.sort();
+    assert_eq!(all, cards);
+    for (day, before) in &days {
+        let left = there(&store, *day, at);
+        assert_eq!(left.len() + 1, before.len());
+    }
+    // One undo is all of it, from where one sees it.
+    store
+        .edit(
+            into,
+            snapshot(&store, into, at).revision,
+            at,
+            9_000,
+            CanvasEdit::Undo,
+        )
+        .unwrap();
+    let is_there = |store: &ProductStore| {
+        let known = snapshot(store, s, at);
+        assert_eq!(known.removed_workspace, None);
+        known.active.iter().any(|w| Some(w.id) == into.workspace)
+    };
+    assert!(!is_there(&store));
+    for (day, before) in &days {
+        assert_eq!(&there(&store, *day, at), before);
+    }
+    // And done again, and taken back from the day it was done on.
+    for (edit, there) in [(CanvasEdit::Redo, true), (CanvasEdit::Undo, false)] {
+        store
+            .edit(s, snapshot(&store, s, at).revision, at, 9_500, edit)
+            .unwrap();
+        assert_eq!(is_there(&store), there);
+    }
+    let elsewhere = Intent::Gather {
+        rows: vec![(WorkspaceId::generate(), GroupId::generate())],
+        name: "Nothing".into(),
+    };
+    let now = snapshot(&store, s, at).revision;
+    assert!(store.apply(s, now, at, 10_000, elsewhere).is_err());
+}
+
+#[test]
+fn a_subject_is_offered_on_one_day_and_a_no_holds() {
+    let (_dir, mut store, s) = setup();
+    const DAY: i64 = 86_400_000;
+    let mut may = |about: &str, day: i64, hour: i64| {
+        let (today, now) = (day * DAY, day * DAY + hour * 3_600_000);
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, about, today, now))
+            .unwrap()
+    };
+    assert!(may("coffee grinder", 10, 9) && may("coffee grinder", 10, 17));
+    assert!(!may("coffee grinder", 11, 9) && may("trains", 11, 9));
+    store
+        .with_records(true, |tx| tx.refuse_offer(s.space, "trains"))
+        .unwrap();
+    let mut may = |about: &str| {
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, about, 11 * DAY, 12 * DAY))
+            .unwrap()
+    };
+    assert!(!may("trains") && may("paint"));
+    // Nobody asks for paint any more, and a search for trains is there.
+    let trains = search(&mut store, s, "Trains");
+    let lower = |words: &str| words.to_lowercase();
+    let sweep = |store: &mut ProductStore, which: Option<Forgotten>| {
+        store
+            .with_records(true, |tx| tx.forget_offers(which.as_ref(), lower))
+            .unwrap();
+        let mut left = store
+            .db
+            .prepare("SELECT about FROM subjects_offered ORDER BY about")
+            .unwrap();
+        let left = left.query_map([], |r| r.get(0)).unwrap();
+        left.collect::<Result<Vec<String>, _>>().unwrap()
+    };
+    assert_eq!(sweep(&mut store, None), ["trains"]);
+    // Its page is taken out of the history by itself.
+    let page = |words: &str| Forgotten::Page {
+        url: format!("https://duckduckgo.com/?q={words}"),
+        start: 0,
+    };
+    assert_eq!(sweep(&mut store, Some(page("paint"))), ["trains"]);
+    assert!(sweep(&mut store, Some(page("Trains"))).is_empty());
+    // It goes with the last search that says so.
+    let offers = |store: &mut ProductStore| {
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, "trains", 0, 5))
+            .unwrap()
+    };
+    assert!(offers(&mut store));
+    apply(&mut store, s, day(), Intent::Remove(trains));
+    assert!(sweep(&mut store, None).is_empty());
+    assert!(offers(&mut store));
+    // Those words go with the history of that time.
+    store
+        .with_records(true, |tx| tx.forget_seen(&Forgotten::Between(0, 99 * DAY)))
+        .unwrap();
+    let left = "SELECT count(*) FROM subjects_offered";
+    let left: i64 = store.db.query_row(left, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]

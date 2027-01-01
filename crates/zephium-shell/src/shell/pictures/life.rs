@@ -138,6 +138,46 @@ pub(super) fn chosen(shots: &mut Shots) -> anyhow::Result<()> {
     super::tools::hand(shots, from, false)
 }
 
+/// What nobody was at for a week, and one of it opened.
+pub(super) fn aged(shots: &mut Shots) -> anyhow::Result<()> {
+    workspace(shots, "Pottery", "00-there")?;
+    shots.bench.update(|s, _, cx| {
+        s.close_covers(true, cx);
+        let rests = s.rows.laid.rows.iter().filter(|row| row.rests);
+        let rests: Vec<_> = rests.map(|row| row.rect).collect();
+        println!("{} of {} rest", rests.len(), s.rows.laid.rows.len());
+        for row in &s.rows.laid.rows {
+            println!("{:?}", row.rect);
+        }
+        if let Some(all) = rests.into_iter().reduce(zephium_canvas::model::Rect::union) {
+            let area = s.area();
+            let zoom = 0.56;
+            let down = area.free.size.y / zoom / 2.;
+            let at = zephium_canvas::model::Point::new(
+                all.origin.x + area.free.size.x / zoom / 2.,
+                all.origin.y + down,
+            );
+            let view = zephium_canvas::model::Camera::new(at, zoom);
+            s.canvas.update(cx, |c, cx| c.set_camera(view, cx));
+        }
+    })?;
+    shots.rest()?;
+    shots.take("01-rest")?;
+    shots.bench.update(|s, _, cx| {
+        let rests: Vec<_> = (s.rows.laid.rows.iter())
+            .filter(|row| row.rests)
+            .map(|row| row.id)
+            .collect();
+        if let Some(row) = rests.get(1) {
+            s.open_aged(*row, cx);
+        }
+    })?;
+    shots.film("02-opens", 12)?;
+    shots.rest()?;
+    seen_pages(shots)?;
+    shots.take("03-open")
+}
+
 /// The workspace as they left it on another day.
 pub(super) fn earlier(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "Pottery", "00-there")?;
@@ -166,6 +206,7 @@ pub(super) fn earlier(shots: &mut Shots) -> anyhow::Result<()> {
             workspace: now.workspace.clone(),
             cards: cards.map(|card| (**card).clone()).collect(),
             groups: (*now.groups).clone(),
+            used: Default::default(),
             connections: vec![],
             removed_since_open: vec![],
             tasks_changed_since_open: vec![],
@@ -259,6 +300,58 @@ pub(super) fn sheets(shots: &mut Shots) -> anyhow::Result<()> {
     })?;
     shots.rest()?;
     shots.take("05-afar")
+}
+
+/// A subject that was there on two days before, becomes a workspace, and
+/// goes back.
+pub(super) fn returning(shots: &mut Shots) -> anyhow::Result<()> {
+    use crate::model::{Open, Origin};
+    const PAGES: [(&str, &str); 3] = [
+        ("https://www.apple.com/macbook-air/", "MacBook Air"),
+        ("https://frame.work/laptop13", "Framework Laptop 13"),
+        ("https://en.wikipedia.org/wiki/Laptop", "Laptop - Wikipedia"),
+    ];
+    shots.bench.update(|s, _, cx| s.quiet(cx))?;
+    let (here, days) = shots.bench.read(|s| {
+        let days = s.store.state.places.days.iter().take(2);
+        let days: Vec<_> = days.map(|day| day.workspace).collect();
+        (s.workspace(), days)
+    });
+    let all = days.into_iter().rev().chain(here);
+    for (day, (url, title)) in all.zip(PAGES) {
+        shots
+            .bench
+            .update(|s, w, cx| s.enter_workspace(day, w, cx))?;
+        shots.rest()?;
+        let search = search::ask(shots.bench, "best-laptop-for-students", None)?;
+        let page = Open::Page {
+            url: url.into(),
+            title: title.into(),
+        };
+        shots.bench.opens(page, Origin::Card(search))?;
+        shots.rest()?;
+    }
+    let look = |shots: &mut Shots, step: &str| -> anyhow::Result<()> {
+        shots.bench.update(|s, _, cx| {
+            s.quiet(cx);
+            s.close_covers(true, cx);
+            let row = s.rows.laid.rows.last().map(|row| row.rect);
+            if let Some(row) = row {
+                let view = crate::shell::camera::fit(row, s.area(), 0.6, 1.);
+                s.canvas.update(cx, |c, cx| c.set_camera(view, cx));
+            }
+        })?;
+        shots.rest()?;
+        shots.rest()?;
+        shots.take(step)
+    };
+    look(shots, "01-offered")?;
+    shots.bench.update(|s, w, cx| s.make_offered(w, cx))?;
+    shots.rest()?;
+    shots.take("02-made")?;
+    shots.bench.update(|s, w, cx| s.undo(w, cx))?;
+    shots.rest()?;
+    shots.take("03-back")
 }
 
 /// Comes back to a workspace, looks at all of it and goes into one subject.

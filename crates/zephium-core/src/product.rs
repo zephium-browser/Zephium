@@ -28,6 +28,15 @@ pub struct PagePosition {
     pub zoom_percent: u16,
 }
 
+/// One of the first pictures a search showed, small, as a JPEG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundPicture {
+    pub name: String,
+    /// The page it is from, where that is known.
+    pub page: Option<String>,
+    pub body: Vec<u8>,
+}
+
 /// A page that was closed and can be opened again where it stood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedPage {
@@ -136,6 +145,8 @@ pub struct Workspace {
     pub site: Option<String>,
     /// The first kept page itself, for its picture.
     pub page: Option<String>,
+    /// What was searched for last there and has pictures of its own.
+    pub found: Option<CardId>,
     /// What its first kept pages are called.
     pub pages: Vec<std::sync::Arc<str>>,
     /// Display only, derived from content while the workspace is unnamed.
@@ -376,6 +387,9 @@ pub struct Canvas {
     pub workspace: Workspace,
     pub cards: Vec<Card>,
     pub groups: Vec<Group>,
+    /// When somebody was last at a row, where that was later than its newest
+    /// card came.
+    pub used: std::collections::BTreeMap<GroupId, i64>,
     pub connections: Vec<(CardId, CardId)>,
     pub removed_since_open: Vec<CardId>,
     pub tasks_changed_since_open: Vec<ResourceId>,
@@ -814,6 +828,12 @@ pub enum Intent {
         cards: Vec<CardId>,
         to: Destination,
     },
+    /// What came back on several days becomes a workspace, with everything it
+    /// was on those days.
+    Gather {
+        rows: Vec<(WorkspaceId, GroupId)>,
+        name: String,
+    },
     RenameGroup(GroupId, String),
     Merge {
         from: GroupId,
@@ -957,6 +977,16 @@ pub struct PastDay {
     pub about: Vec<Took>,
     /// The tasks that got finished.
     pub done: Vec<String>,
+}
+
+/// A row on the canvas of a day in which something was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskedRow {
+    pub workspace: WorkspaceId,
+    pub day: Date,
+    pub row: GroupId,
+    pub name: String,
+    pub things: u32,
 }
 
 /// Something that took a good part of a day.

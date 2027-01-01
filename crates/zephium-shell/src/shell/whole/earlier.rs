@@ -4,7 +4,7 @@
 use gpui::{div, AnyElement, Context, IntoElement as _, ParentElement as _, SharedString};
 use gpui::{Styled as _, Window};
 use zephium_canvas::model::Id;
-use zephium_core::product::{Canvas, Earlier};
+use zephium_core::product::{Canvas, CardKind, Earlier};
 use zephium_ui::parts::island::apart;
 use zephium_ui::parts::{Button, ButtonKind, Typed as _};
 use zephium_ui::sign::Sign;
@@ -21,6 +21,8 @@ pub(in crate::shell) struct Past {
     /// Every time they left it, the earliest first.
     left: Vec<i64>,
     subjects: Vec<Subject>,
+    /// Some of it was written, and words are never another day's.
+    has_notes: bool,
 }
 
 impl Past {
@@ -50,10 +52,13 @@ impl Shell {
 
     pub(in crate::shell) fn show_past(&mut self, was: Earlier, cx: &mut Context<Self>) {
         let subjects = self.past_subjects(&was.canvas);
+        let mut cards = was.canvas.cards.iter();
+        let has_notes = cards.any(|card| matches!(card.kind, CardKind::Note(_)));
         self.past = Some(Past {
             at: was.at,
             left: was.left,
             subjects,
+            has_notes,
         });
         if self.whole.read(cx).is_open() {
             return self.follow_covers(cx);
@@ -61,7 +66,7 @@ impl Shell {
         let all = self.all_of_it();
         let far = all.map(|all| camera::fit(all, self.area(), 0.05, 1.));
         let far = far.unwrap_or_else(|| self.canvas.read(cx).heading());
-        self.show_covers(far, cx);
+        self.show_covers(far, self.reduce(), cx);
     }
 
     fn past_subjects(&self, was: &Canvas) -> Vec<Subject> {
@@ -134,6 +139,12 @@ impl Shell {
             .step(text::body())
             .text_color(look.ink.primary)
             .child(said(at, named));
+        let words = past.has_notes.then(|| {
+            let words = div().flex_none().pr(space::s8()).step(text::small());
+            words
+                .text_color(look.ink.tertiary)
+                .child("Notes keep today’s words")
+        });
         let back = Button::new("past-back", "Bring this back")
             .kind(ButtonKind::Bare)
             .sign(Sign::Return)
@@ -145,14 +156,15 @@ impl Shell {
             .help_keys("Esc")
             .help_above()
             .on_press(self.on_shell(cx, |s, _, cx| s.leave_covers(None, cx)));
-        Some(vec![
+        let mut row = vec![
             turn("past-before", Sign::Previous, "Earlier", past.beside(true)).into_any_element(),
             when.into_any_element(),
             turn("past-after", Sign::Next, "Later", past.beside(false)).into_any_element(),
             apart(cx).into_any_element(),
-            back.into_any_element(),
-            now.into_any_element(),
-        ])
+        ];
+        row.extend(words.map(|words| words.into_any_element()));
+        row.extend([back.into_any_element(), now.into_any_element()]);
+        Some(row)
     }
 
     fn bring_past(&mut self, _: &mut Window, cx: &mut Context<Self>) {

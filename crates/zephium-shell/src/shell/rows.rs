@@ -10,6 +10,7 @@ use zephium_canvas::model::rows::{gives_way, lay, Distance, Laid, Row, Thing, Wa
 use zephium_canvas::model::{Camera, Id, Point, Rect};
 use zephium_core::product::{DOCUMENT, NOTE_WIDEST};
 
+use super::aged::Aged;
 use super::answer::AnswerLayer;
 use super::board::{PAGE, READ_WIDE};
 use super::{canvas_id, sessions, Shell};
@@ -31,11 +32,19 @@ pub(super) struct Rows {
     /// What was seen of the pages of older searches is on its way, or was
     /// looked for.
     pub seen: HashMap<CardId, Task<()>>,
+    /// Of these searches the first pictures are kept, and soon those of the
+    /// others that are here.
+    pub kept: HashSet<CardId>,
+    pub keeps: Option<Task<()>>,
     /// How large the canvas was seen last, and from where one began to go
     /// away from it.
     pub zoom: f32,
     pub began: Option<Camera>,
     returns: Returns,
+    /// What nobody was at for a while.
+    pub aged: Aged,
+    /// This one of those is opened now.
+    pub opens: Option<Id>,
 }
 
 type Searches = Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>;
@@ -73,7 +82,8 @@ impl Shell {
     /// have their places from here.
     pub(super) fn settle_rows(&mut self, cx: &mut Context<Self>) {
         self.know_returns();
-        let order = self.rows_now(cx);
+        let mut order = self.rows_now(cx);
+        self.cover_aged(&mut order, cx);
         let laid = lay(&order);
         let by = self.rearrange(&laid, cx);
         self.place_layers(&laid, by, cx);
@@ -88,16 +98,37 @@ impl Shell {
             .map(|(id, rect)| (CardId::from(*id), Bounds::from_rect(*rect)))
             .collect();
         seats.extend((read.iter()).map(|(card, rect)| (*card, Bounds::from_rect(*rect))));
+        // What rests is where its cover is.
+        for card in self.cards().iter().filter(|c| self.rows.aged.holds(c.id)) {
+            if let Some(row) = laid.row(self.row_it_joins(card.group)) {
+                seats.insert(card.id, Bounds::from_rect(row.rect));
+            }
+        }
         (self.rows.laid, self.rows.order) = (laid, order);
+        self.show_aged(cx);
+        self.show_offered(cx);
+        self.read_came(cx);
+        self.read_namesake(cx);
         self.show_ground(cx);
         self.keep_reach(cx);
         if seats != self.store.seats {
             self.store.seats = seats;
             self.store.show_placing();
+            // A line leads to where a page lies now.
+            let laid = self.cards_laid();
+            for layer in &layers {
+                layer.update(cx, |l, cx| l.set_cards(laid.clone(), cx));
+            }
         }
         self.show_laid(cx);
         self.follow_coming(cx);
         self.follow_covers(cx);
+    }
+
+    /// Every card that has a place, and where that is.
+    pub(super) fn cards_laid(&self) -> HashMap<CardId, Rect> {
+        let laid = self.cards().iter().filter(|card| self.laid(card));
+        laid.map(|card| (card.id, card.bounds.rect())).collect()
     }
 
     /// What has no place any more is not drawn where it was, and what has one
@@ -127,6 +158,7 @@ impl Shell {
     /// The cards that are there go to their new places. What is looked at
     /// stays where it is seen, whatever became larger over it.
     fn rearrange(&mut self, laid: &Laid, cx: &mut Context<Self>) -> Point {
+        let opens = std::mem::take(&mut self.rows.opens);
         let canvas = self.canvas.read(cx);
         let changed: Vec<(Id, Rect)> = (laid.things.iter())
             .filter(|(id, to)| canvas.lies(**id).is_some_and(|at| at != **to))
@@ -151,8 +183,14 @@ impl Shell {
         let stays = stays.and_then(|id| self.rows.laid.things.get_key_value(&id));
         let stays = stays.filter(|(id, _)| laid.things.contains_key(id));
         let anchor = stays.or(anchor);
-        let by = anchor.map(|(id, at)| laid.things[id].origin - at.origin);
-        let by = by.filter(|_| !canvas.manipulating()).unwrap_or_default();
+        // A row that is opened stays under the hand that opened it.
+        let opens = opens.and_then(|id| Some((laid.row(id)?.rect, self.rows.laid.row(id)?.rect)));
+        let by = match opens {
+            Some((to, at)) => Some(to.origin - at.origin),
+            None => anchor.map(|(id, at)| laid.things[id].origin - at.origin),
+        };
+        let by = by.filter(|_| !canvas.manipulating());
+        let by = by.unwrap_or_default();
         self.coming.go_along(by);
         self.canvas
             .update(cx, |canvas, cx| canvas.rearrange(&changed, by, cx));
@@ -194,7 +232,7 @@ impl Shell {
     }
 
     /// The rows in their order, with everything that stands in them.
-    fn rows_now(&self, cx: &gpui::App) -> Vec<Row> {
+    pub(super) fn rows_now(&self, cx: &gpui::App) -> Vec<Row> {
         let canvas = &self.store.state.canvas;
         let mut rows: BTreeMap<Id, Vec<Thing>> = BTreeMap::new();
         let mut alone: Vec<Row> = Vec::new();
@@ -399,7 +437,7 @@ impl Shell {
         (kept.placed_by == PlacedBy::Person).then_some(kept.bounds)
     }
 
-    fn row_of_card(&self, card: &m::Card, cx: &gpui::App) -> GroupId {
+    pub(super) fn row_of_card(&self, card: &m::Card, cx: &gpui::App) -> GroupId {
         let search = matches!(card.kind, CardKind::Search(_));
         let layer = search.then(|| self.search_of(card.id, cx)).flatten();
         let joins = layer.and_then(|layer| self.stander(layer)?.row);

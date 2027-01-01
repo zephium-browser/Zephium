@@ -34,7 +34,21 @@ pub(super) enum Also {
     },
     WorkspaceOrder(WorkspaceId, usize),
     MadeApp(ResourceId, CardId),
+    /// A workspace made of what was in others. Without that it isn't there.
+    Gathered(WorkspaceId),
 }
+
+impl Also {
+    fn gathered(also: &Option<Self>) -> Option<WorkspaceId> {
+        match also {
+            Some(Self::Gathered(made)) => Some(*made),
+            _ => None,
+        }
+    }
+}
+
+/// What `removed` is for a workspace whose making was taken back.
+const NEVER_MADE: i64 = -1;
 
 const PERSON: &str = "who IN ('person','chat')";
 
@@ -72,6 +86,7 @@ impl CanvasEdit {
                 | Self::Undo
                 | Self::Redo
                 | Self::AsItWas(..)
+                | Self::Used(_)
                 | Self::Intent(
                     Intent::PageChanged { .. }
                         | Intent::SearchFinished { .. }
@@ -104,6 +119,28 @@ impl Edit<'_> {
 
     fn end_step(&self) -> Result<()> {
         self.db.execute("DELETE FROM step_now", [])?;
+        // Whoever did something in a row was at it.
+        self.db
+            .prepare_cached(
+                "INSERT INTO rows_used SELECT s.workspace,p.grouping,max(s.at) FROM steps s
+                JOIN step_changes c ON c.step=s.id
+                JOIN placements p ON p.workspace=s.workspace AND p.card=c.thing
+                WHERE s.revision=?1 AND s.who<>'app' GROUP BY s.workspace,p.grouping
+                ON CONFLICT DO UPDATE SET at=max(at,excluded.at)",
+            )?
+            .execute([self.next])?;
+        Ok(())
+    }
+
+    /// Somebody looks at this card. An hour more or less says nothing.
+    pub(super) fn looks_at(&self, w: WorkspaceId, card: CardId) -> Result<()> {
+        self.db
+            .prepare_cached(
+                "INSERT INTO rows_used SELECT workspace,grouping,?3 FROM placements
+                WHERE workspace=?1 AND card=?2
+                ON CONFLICT DO UPDATE SET at=excluded.at WHERE excluded.at>at+3600000",
+            )?
+            .execute(params![w.to_string(), card.to_string(), self.now])?;
         Ok(())
     }
 
@@ -185,11 +222,16 @@ impl Edit<'_> {
                 return Ok(());
             };
             self.begin_step(Author::Person, "undid", true)?;
-            let elsewhere = match also {
-                Some(also) => self.undo_also(w, decode(&also)?)?,
+            let also = also.map(|also| decode(&also)).transpose()?;
+            let made = Also::gathered(&also);
+            let elsewhere = match also.filter(|_| made.is_none()) {
+                Some(also) => self.undo_also(w, also)?,
                 None => false,
             };
             let played = self.play(revision, true)?;
+            if let Some(made) = made {
+                self.unmake(made, true)?;
+            }
             self.end_step()?;
             self.mark(revision, self.next)?;
             if played || elsewhere {
@@ -202,10 +244,10 @@ impl Edit<'_> {
     /// else since.
     pub(super) fn redo(&mut self, w: WorkspaceId) -> Result<()> {
         loop {
-            let last: Option<(Revision, bool)> = self
+            let last: Option<(Revision, Option<String>)> = self
                 .db
                 .prepare_cached(&format!(
-                    "SELECT revision,also IS NULL FROM steps
+                    "SELECT revision,also FROM steps
                      WHERE workspace=?1 AND {PERSON} AND kind='did'
                      AND undone>coalesce((SELECT max(revision) FROM steps
                         WHERE workspace=?1 AND {PERSON} AND kind='did'),0)
@@ -215,10 +257,18 @@ impl Edit<'_> {
                 .optional()?;
             // An app or the order of the workspaces doesn't come again, and
             // nothing before it does without it.
-            let Some((revision, true)) = last else {
+            let Some((revision, also)) = last else {
                 return Ok(());
             };
+            let also = also.map(|also| decode(&also)).transpose()?;
+            let made = Also::gathered(&also);
+            if also.is_some() && made.is_none() {
+                return Ok(());
+            }
             self.begin_step(Author::Person, "redid", true)?;
+            if let Some(made) = made {
+                self.unmake(made, false)?;
+            }
             let played = self.play(revision, false)?;
             self.end_step()?;
             self.mark(revision, 0)?;
@@ -226,6 +276,22 @@ impl Edit<'_> {
                 return Ok(());
             }
         }
+    }
+
+    /// Takes the workspace away that a step had made, once nothing is left in
+    /// it, or brings it back. It was not removed: that is another thing to
+    /// take back.
+    fn unmake(&mut self, made: WorkspaceId, undone: bool) -> Result<()> {
+        let to = if undone { NEVER_MADE } else { 0 };
+        let changed = self.db.execute(
+            "UPDATE workspaces SET removed=?2,changed=?3 WHERE id=?1 AND removed=?4
+             AND NOT EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND removed=0)",
+            params![made.to_string(), to, self.next, NEVER_MADE - to],
+        )?;
+        if changed == 1 {
+            self.changes.push(Change::Workspace(made));
+        }
+        Ok(())
     }
 
     fn mark(&self, revision: Revision, undone: Revision) -> Result<()> {
@@ -264,6 +330,7 @@ impl Edit<'_> {
             }
             Also::AppOrder(app, at) => self.app(w, AppAction::Reorder(app, at)),
             Also::MadeApp(app, card) => self.undo_app(w, app, card),
+            Also::Gathered(_) => Ok(()),
             Also::RemovedApp {
                 app,
                 title,
@@ -596,6 +663,76 @@ pub(super) fn as_it_was(edit: &mut Edit<'_>, w: WorkspaceId, at: Option<i64>) ->
         at,
         left,
     })
+}
+
+/// So long every step is kept for itself.
+const SINGLE: i64 = 90 * 24 * 3_600_000;
+
+/// Makes one step of everything that was done on one old day in one workspace,
+/// so that the canvas can still be seen as it was when that day ended. Says
+/// when there is more of it to do, which is now while old days are left.
+pub(super) fn fold(db: &Connection, now: i64) -> Result<Option<i64>> {
+    let oldest = || -> Result<Option<(String, i64, i64)>> {
+        db.prepare_cached(
+            "SELECT workspace,1000*CAST(strftime('%s',at/1000,'unixepoch','localtime','start of day','utc') AS INTEGER),
+                1000*CAST(strftime('%s',at/1000,'unixepoch','localtime','start of day','+1 day','utc') AS INTEGER)
+             FROM steps WHERE who<>'day' ORDER BY at LIMIT 1",
+        )?
+        .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .optional()
+    };
+    // A day is over before it is old.
+    let due = |end: i64| (end + SINGLE).max(now);
+    let Some((workspace, from, to)) = oldest()? else {
+        return Ok(None);
+    };
+    if due(to) > now {
+        return Ok(Some(due(to)));
+    }
+    let w: WorkspaceId = parse(workspace)?;
+    let ends: (i64, Revision, Revision, i64) = db.query_row(
+        "SELECT id,revision,(SELECT min(revision) FROM steps WHERE workspace=?1 AND at>=?2 AND at<?3),
+            (SELECT max(at) FROM steps WHERE workspace=?1 AND at>=?2 AND at<?3)
+         FROM steps WHERE workspace=?1 AND at>=?2 AND at<?3 ORDER BY revision DESC LIMIT 1",
+        params![w.to_string(), from, to],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let (kept, last, first, at) = ends;
+    let all = since(
+        db,
+        w,
+        "s.at>=?2 ->> 0 AND s.at<?2 ->> 1",
+        &json(&[from, to])?,
+    )?;
+    db.execute(
+        "DELETE FROM step_changes WHERE step IN
+         (SELECT id FROM steps WHERE workspace=?1 AND at>=?2 AND at<?3)",
+        params![w.to_string(), from, to],
+    )?;
+    db.execute(
+        "DELETE FROM steps WHERE workspace=?1 AND at>=?2 AND at<?3 AND id<>?4",
+        params![w.to_string(), from, to, kept],
+    )?;
+    db.execute(
+        "UPDATE steps SET at=?2,who='day',kind='did',undone=0,also=NULL WHERE id=?1",
+        params![kept, at],
+    )?;
+    for change in all.iter().filter(|change| change.then != change.now) {
+        db.prepare_cached("INSERT INTO step_changes VALUES(?1,?2,?3,?4,?5)")?
+            .execute(params![
+                kept,
+                change.thing,
+                change.field,
+                change.then,
+                change.now
+            ])?;
+    }
+    // What was closed on that day is still found by the step it was closed in.
+    db.execute(
+        "UPDATE placements SET changed=?4 WHERE workspace=?1 AND changed>=?2 AND changed<?3",
+        params![w.to_string(), first, last, last],
+    )?;
+    Ok(oldest()?.map(|(_, _, to)| due(to)))
 }
 
 /// A run that is still going stays where it is.

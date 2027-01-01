@@ -328,6 +328,12 @@ impl Media {
         let clear = self.clear.contains(&id);
         self.small.get(&id).filter(|_| clear).cloned()
     }
+    /// A picture, or what was seen of a page when nothing lay over it.
+    pub fn plain_picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
+        let image = self.pictures.get(&id).map(|(image, _)| image.clone());
+        let clear = self.clear.contains(&id);
+        image.or_else(|| self.picture(id).filter(|_| clear))
+    }
     pub fn picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
         self.pictures
             .get(&id)
