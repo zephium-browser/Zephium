@@ -494,28 +494,40 @@ impl Shell {
         let open = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             let _ = shell.update(cx, |this, cx| this.show_downloads(cx));
         };
-        // One held back is asked about here, ahead of what still comes.
-        let mut asked = self.downloads_place.asked.iter();
-        let held = asked.find_map(|id| {
-            let row = self.downloads.iter().find(|d| d.id == *id);
-            row.filter(|d| d.got == Got::Held)
-        });
-        if let Some(d) = held {
+        // One held back is asked about here, ahead of what still comes, and
+        // those of one site at once.
+        let asked = &self.downloads_place.asked;
+        let held = |d: &&Downloading| d.got == Got::Held && asked.contains(&d.id);
+        let mut held: Vec<_> = self.downloads.iter().filter(held).collect();
+        if let Some(d) = held.first().copied() {
             let (sign, tone) = look_of(&d.got);
-            let answer = |id: &'static str, name: &'static str, intent| {
+            held.retain(|other| other.site == d.site);
+            let ids: Vec<_> = held.iter().map(|d| d.id.clone()).collect();
+            let answer = |id: &'static str, name: &'static str, intent: Answer| {
+                let (shell, ids) = (cx.entity().downgrade(), ids.clone());
                 Button::new(id, name)
                     .size(ButtonSize::Small)
-                    .on_press(self.download_press(intent, cx))
+                    .on_press(move |_, cx| {
+                        let _ = shell.update(cx, |this, cx| {
+                            for id in &ids {
+                                this.download_intent(intent(id.clone()), cx);
+                            }
+                        });
+                    })
             };
-            let keep = DownloadIntent::Keep(d.id.clone());
-            let delete = DownloadIntent::Delete(d.id.clone());
-            let line = Notice::new("held-download", sign, d.name.clone())
+            let words = match held.len() {
+                1 => d.name.clone(),
+                n => format!("{n} files").into(),
+            };
+            let line = Notice::new("held-download", sign, words)
                 .tone(tone)
                 // The sidebar has no room for more than the site beside the
                 // two answers; the sign says that it warns.
                 .detail(d.site.clone())
-                .action(answer("download-keep", "Keep", keep).kind(ButtonKind::Bare))
-                .action(answer("download-delete", "Delete", delete))
+                .action(
+                    answer("download-keep", "Keep", DownloadIntent::Keep).kind(ButtonKind::Bare),
+                )
+                .action(answer("download-delete", "Delete", DownloadIntent::Delete))
                 .on_press(open);
             return Some(line);
         }
@@ -572,6 +584,9 @@ impl Shell {
         }
     }
 }
+
+/// What is said of one that was held back.
+type Answer = fn(SharedString) -> DownloadIntent;
 
 fn look_of(got: &Got) -> (Sign, Tone) {
     match got {
