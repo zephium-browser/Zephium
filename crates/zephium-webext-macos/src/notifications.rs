@@ -44,15 +44,37 @@ impl<T> Shown<T> {
     }
 }
 
+fn for_extension<'a, T>(
+    shown: &'a HashMap<String, Shown<T>>,
+    shared: &'a T,
+    extension: &'a str,
+) -> impl Iterator<Item = (&'a String, &'a Shown<T>)> {
+    shown
+        .iter()
+        .filter(move |(_, entry)| entry.belongs_to(shared, extension))
+}
+
+fn remove_shown<T>(
+    shown: &mut HashMap<String, Shown<T>>,
+    shared: &T,
+    extension: &str,
+    id: Option<&str>,
+) -> Vec<String> {
+    shown
+        .extract_if(|_, entry| {
+            entry.belongs_to(shared, extension) && id.is_none_or(|id| entry.id == id)
+        })
+        .map(|(key, _)| key)
+        .collect()
+}
+
 fn evict_at_limit<T>(
     shown: &mut HashMap<String, Shown<T>>,
     shared: &T,
     extension: &str,
 ) -> Option<String> {
     let mut count = 0;
-    let (_, oldest) = shown
-        .iter()
-        .filter(|(_, entry)| entry.belongs_to(shared, extension))
+    let (_, oldest) = for_extension(shown, shared, extension)
         .filter_map(|(key, _)| {
             let number = key.strip_prefix(PREFIX)?.parse::<u64>().ok()?;
             count += 1;
@@ -136,10 +158,8 @@ pub(crate) fn create(
         .collect();
     let identifier = CENTER.with(|center| -> Result<String, String> {
         let mut center = center.borrow_mut();
-        let existing = center
-            .shown
-            .iter()
-            .find(|(_, shown)| shown.id == id && shown.belongs_to(shared, extension))
+        let existing = for_extension(&center.shown, shared, extension)
+            .find(|(_, shown)| shown.id == id)
             .map(|(key, _)| key.clone());
         if let Some(key) = existing {
             if let Some(shown) = center.shown.get_mut(&key) {
@@ -211,10 +231,8 @@ pub(crate) fn update(
         .unwrap_or_default();
     let merged = CENTER.with(|center| {
         let center = center.borrow();
-        let shown = center
-            .shown
-            .values()
-            .find(|shown| shown.id == id && shown.belongs_to(shared, extension))?;
+        let (_, shown) =
+            for_extension(&center.shown, shared, extension).find(|(_, shown)| shown.id == id)?;
         let mut merged = shown.options.as_object().cloned().unwrap_or_default();
         if let Some(changes) = message.get("options").and_then(Value::as_object) {
             merged.extend(
@@ -281,51 +299,26 @@ fn category(buttons: &[String]) -> String {
 }
 
 pub(crate) fn clear(shared: &Shared, extension: &str, id: &str) -> bool {
-    let removed = CENTER.with(|center| {
-        let mut center = center.borrow_mut();
-        let keys: Vec<String> = center
-            .shown
-            .iter()
-            .filter(|(_, shown)| shown.id == id && shown.belongs_to(shared, extension))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &keys {
-            center.shown.remove(key);
-        }
-        keys
-    });
+    let removed = CENTER
+        .with(|center| remove_shown(&mut center.borrow_mut().shown, shared, extension, Some(id)));
     withdraw(&removed);
     !removed.is_empty()
 }
 
 pub(crate) fn all(shared: &Shared, extension: &str) -> Value {
     CENTER.with(|center| {
-        let ids: serde_json::Map<String, Value> = center
-            .borrow()
-            .shown
-            .values()
-            .filter(|shown| shown.belongs_to(shared, extension))
-            .map(|shown| (shown.id.clone(), Value::Bool(true)))
-            .collect();
+        let ids: serde_json::Map<String, Value> =
+            for_extension(&center.borrow().shown, shared, extension)
+                .map(|(_, shown)| (shown.id.clone(), Value::Bool(true)))
+                .collect();
         Value::Object(ids)
     })
 }
 
 /// The extension was unloaded; its notifications go with it.
 pub(crate) fn forget(shared: &Shared, extension: &str) {
-    let removed = CENTER.with(|center| {
-        let mut center = center.borrow_mut();
-        let keys: Vec<String> = center
-            .shown
-            .iter()
-            .filter(|(_, shown)| shown.belongs_to(shared, extension))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &keys {
-            center.shown.remove(key);
-        }
-        keys
-    });
+    let removed =
+        CENTER.with(|center| remove_shown(&mut center.borrow_mut().shown, shared, extension, None));
     withdraw(&removed);
 }
 
@@ -561,17 +554,45 @@ impl Drop for SystemNotice {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_the_oldest_notification_of_the_full_profile_and_extension_is_evicted() {
-        let first = Rc::new(0u8);
-        let other = Rc::new(0u8);
-        let entry = |owner: &Rc<u8>, extension: &str, number: usize| Shown {
+    fn entry(owner: &Rc<u8>, extension: &str, number: usize) -> Shown<u8> {
+        Shown {
             shared: Rc::downgrade(owner),
             extension: extension.into(),
             id: number.to_string(),
             options: Value::Null,
-        };
-        let key = |number: usize| format!("{PREFIX}{number}");
+        }
+    }
+
+    fn key(number: usize) -> String {
+        format!("{PREFIX}{number}")
+    }
+
+    #[test]
+    fn clearing_and_unloading_leave_identical_ids_in_other_profiles_and_extensions_alone() {
+        let first = Rc::new(0u8);
+        let other = Rc::new(0u8);
+        let mut shown = HashMap::from([
+            (key(1), entry(&other, "mail", 1)),
+            (key(2), entry(&first, "calendar", 1)),
+            (key(3), entry(&first, "mail", 1)),
+            (key(4), entry(&first, "mail", 2)),
+        ]);
+        assert_eq!(for_extension(&shown, &first, "mail").count(), 2);
+        assert_eq!(
+            remove_shown(&mut shown, &first, "mail", Some("1")),
+            [key(3)]
+        );
+        assert!(remove_shown(&mut shown, &first, "mail", Some("1")).is_empty());
+        assert!(for_extension(&shown, &first, "mail").all(|(_, entry)| entry.id != "1"));
+        assert_eq!(remove_shown(&mut shown, &first, "mail", None), [key(4)]);
+        assert!(shown.contains_key(&key(1)));
+        assert!(shown.contains_key(&key(2)));
+    }
+
+    #[test]
+    fn only_the_oldest_notification_of_the_full_profile_and_extension_is_evicted() {
+        let first = Rc::new(0u8);
+        let other = Rc::new(0u8);
         let mut shown = HashMap::from([
             (key(1), entry(&other, "mail", 1)),
             (key(2), entry(&first, "calendar", 2)),
