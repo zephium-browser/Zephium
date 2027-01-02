@@ -479,6 +479,27 @@ impl Runtime {
                     .map(|(_, d)| d.clone())
             })
     }
+    pub fn note(&self, id: &SessionId, turn: TurnId, body: ItemBody) {
+        let Ok(entry) = self.entry(id) else { return };
+        let item = Item {
+            id: ItemId("zephium-note".into()),
+            turn,
+            seq: 0,
+            rev: 0,
+            status: ItemStatus::Done,
+            body,
+            parent: None,
+        };
+        let Ok(item) = entry.view.lock().expect("view").history.upsert(item) else {
+            return;
+        };
+        let event = SessionEvent::Item(item);
+        // A full queue loses the line from the screen's news, not from the talk.
+        let _ = self.events.stage(HostEvent::Session {
+            id: id.clone(),
+            event,
+        });
+    }
     pub fn items(&self, id: &SessionId, before: Option<u64>, limit: usize) -> Vec<Item> {
         self.entry(id)
             .map(|e| e.view.lock().expect("view").history.page(before, limit))

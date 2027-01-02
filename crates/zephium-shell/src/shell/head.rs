@@ -191,7 +191,9 @@ impl Shell {
                 }
             });
             let name_is_seen = name.is_some();
-            head = head.child(ground::top(&cx.look()).opacity(beside));
+            // Nothing slides under it while the sky is there.
+            let veil = beside * (1. - self.sky_part());
+            head = head.child(ground::top(&cx.look()).opacity(veil));
             // What stands beside the name takes of its room, not of the field's.
             let mut names = div().flex().items_center().min_w_0().max_w(room);
             names = names.children(name.map(|name| {

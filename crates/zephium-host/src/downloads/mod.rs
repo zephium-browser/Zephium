@@ -59,7 +59,11 @@ impl Library {
         let settled = self.task.await.is_ok();
         self.owner.drain().await && settled
     }
-    pub(crate) fn new(native: crate::profiles::Native, partition: Partition) -> Self {
+    pub(crate) fn new(
+        native: crate::profiles::Native,
+        partition: Partition,
+        store: std::sync::Arc<zephium_store::SqliteStore>,
+    ) -> Self {
         let own = native.clone();
         let owner = Owner::new(Downloads::default(), move |req: Request, old| {
             let (engine, events) = native.get().ok_or("Downloads aren’t ready.")?;
@@ -151,6 +155,9 @@ impl Library {
             };
             if let Some(done) = req.done {
                 done.finish(reply)
+            }
+            if clear_since.is_some() {
+                crate::history::erased(&store)?;
             }
             Ok(next)
         });

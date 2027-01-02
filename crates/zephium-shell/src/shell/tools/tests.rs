@@ -368,34 +368,19 @@ fn the_card_is_as_wide_as_it_was_pulled_for_every_tool_and_the_next_time() -> an
 }
 
 #[test]
-fn what_hangs_from_the_field_comes_for_who_stays_at_it() -> anyhow::Result<()> {
+fn what_hangs_from_the_field_comes_only_with_a_press() -> anyhow::Result<()> {
     run(|b| {
         let line = size::field_bar();
         let hangs = |b: &mut Bench| b.read(|s| s.field_bounds.size.height > line);
-        point_at(b, 700., 500.)?;
-        pass(b, 600)?;
-        assert!(hangs(b), "an empty workspace invites");
-        crate::shell::tests::pages(b)?;
-        b.update(|s, w, cx| s.leave_card(false, w, cx))?;
-        b.settle(|_| true, |s| s.place == crate::shell::Place::Canvas)?;
-        pass(b, 600)?;
-        assert!(!hangs(b), "it covers nothing that stands here");
         let at = b.read(|s| s.field_bounds.center());
         let (x, y) = (f32::from(at.x), f32::from(at.y));
-        // On the way past it nothing comes.
-        point_at(b, x, y)?;
-        pass(b, 32)?;
-        point_at(b, x, 500.)?;
-        pass(b, 600)?;
-        assert!(!hangs(b));
         point_at(b, x, y)?;
         pass(b, 600)?;
-        assert!(hangs(b));
-        // From the line down to what came out, it stays.
-        point_at(b, x, y + f32::from(line))?;
+        assert!(!hangs(b), "an empty workspace is quiet too");
+        b.update(|s, w, cx| s.new_field(w, cx))?;
         pass(b, 600)?;
         assert!(hangs(b));
-        point_at(b, x, 500.)?;
+        b.update(|s, w, cx| s.field.close(w, cx))?;
         pass(b, 600)?;
         assert!(!hangs(b));
         Ok(())

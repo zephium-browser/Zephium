@@ -29,6 +29,12 @@ pub(crate) fn cap(s: &str, max: usize) -> String {
     out.push_str(MARK);
     out
 }
+/// Words as a name: on one line, and no longer than `max`.
+pub(crate) fn line(s: &str, max: usize) -> String {
+    let words = s.split(|c: char| c.is_whitespace() || c.is_control());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    cap(&words.join(" "), max)
+}
 pub(crate) fn tail(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.into();

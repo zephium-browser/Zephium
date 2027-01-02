@@ -16,6 +16,8 @@ use std::{
 use zeroize::{Zeroize, Zeroizing};
 
 pub use kind::{colour, link, of as kind_of, secret_site, Kind};
+#[cfg(target_os = "macos")]
+pub(crate) use safe::replace;
 pub use safe::{Closed, Key, Opened, SystemVault, Vault};
 use safe::{OwnVault, Part, Passing, Place};
 use zephium_system::Big;

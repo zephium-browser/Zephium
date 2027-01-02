@@ -562,7 +562,7 @@ pub(crate) fn signatures(
         let key = Key::new(6)
             .size(&p.bounds)
             .tile(&p.tile)
-            .u((p.grayscale == true.into()) as u64)
+            .u(p.grayscale.raw() as u64)
             .f(p.opacity)
             .corners(&p.corner_radii)
             .done();

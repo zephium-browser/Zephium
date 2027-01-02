@@ -6,6 +6,8 @@ The crates.io archive `gpui-fast-apple-0.1.24.crate` has SHA-256
 
 - The dot lattice in `src/shaders.metal` uses background tag 4. Keep it
   in sync with GPUI's `color.rs` and the D3D11 shader.
+- `polychrome_sprite_fragment` draws round dots where `grayscale` is 2, one
+  for each texel. Keep it in sync with `Window::paint_dots` and D3D11.
 - `src/fast/rounded_clip_shader.rs` hollows corners with negative radii
   for material openings, matching GPUI hit testing and D3D11.
 - `src/metal_renderer.rs` erases nothing for a native view that leaves the

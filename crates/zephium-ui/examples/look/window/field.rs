@@ -21,7 +21,7 @@ pub const ASKED: &str = "quiet headphones for long flights with glasses under $4
 pub const ROWS: usize = 5;
 /// How far down it comes with every row there can be.
 pub fn open_height() -> gpui::Pixels {
-    size::field_bar() + size::field_piece().1 + space::s8() + Hits::height(&[ROWS]) + space::s12()
+    size::field_bar() + size::field_row() + space::s8() + Hits::height(&[ROWS]) + space::s12()
 }
 
 /// Where a row leads.

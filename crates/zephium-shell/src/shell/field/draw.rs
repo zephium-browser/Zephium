@@ -43,7 +43,7 @@ const WHO: [&str; 2] = ["Search", "Agent"];
 /// How wide the two are, with the air around them on their piece.
 fn who_wide(cx: &gpui::App) -> Pixels {
     let words = WHO.map(|name| Name::seen(&name.into(), text::label(), Pixels::MAX, cx).1);
-    let around = size::field_piece().1 - size::control_m();
+    let around = size::field_row() - size::control_m();
     (words[0] + words[1] + size::segment_pad().1 * 4. + around).ceil()
 }
 
@@ -147,34 +147,17 @@ impl Shell {
         let whole = opens || open > 0.;
         let (over, gliding) = self.over_side(well.size.width, beside, now);
         moving |= gliding;
-        let grown = match opens && self.agent_first() {
+        let grown = match opens {
             true => f32::from(self.field.grown.get()),
             false => 0.,
         };
         self.field.tall.aim(grown, motion::lead(), reduce);
         moving |= self.field.tall.step(now);
-        // The two one can turn to stand under it from the start, but not over
-        // a page, nor over work that is open in full.
-        let covered = over_page || self.whole_talk(well.size.width, cx).is_some();
-        let offers = !covered && !self.store.link.private;
-        let invites = offers && self.field_invites(cx);
-        // Where it is seen first it is already there, or not.
-        let out = self.field.out.get_or_insert_with(|| {
-            let mut out = Opening::field();
-            out.jump(invites);
-            out
-        });
-        out.turn(invites, reduce);
-        moving |= out.step(now);
-        let part = out.part();
-        let tab = offers.then(|| (who_wide(cx), part));
-        let hangs = offers && part > 0.;
         let hang = Hang {
             well: self.seen(),
             whole: well,
             open,
-            piece: Some(self.piece_wide()),
-            tab,
+            row: true,
             grown: gpui::px(self.field.tall.value()),
             beside,
             corners: self.cut_corners(),
@@ -197,10 +180,8 @@ impl Shell {
         if whole || typed {
             field = field.lead(self.writing_lead(cx));
         }
-        if whole || hangs {
-            let wide = settled
-                .piece()
-                .map_or(Pixels::ZERO, |piece| piece.size.width);
+        if whole {
+            let wide = settled.sheet().size.width;
             field = field.piece(self.field_piece(wide, open, cx).draw());
         }
         if whole {
@@ -225,11 +206,7 @@ impl Shell {
             window.request_animation_frame();
         }
         let light = self.page_coming(window, cx);
-        let covers = if opens || hangs {
-            hang.sheet()
-        } else {
-            hang.bounds()
-        };
+        let covers = if opens { hang.sheet() } else { hang.bounds() };
         let on = self.lies_on(&hang, window, cx);
         #[cfg(windows)]
         let field = match &on {
@@ -317,26 +294,19 @@ impl Shell {
         }
         let veil = self.field.veil.get_or_insert_with(|| Veil::new(window, cx));
         let dark = cx.look().is_dark();
-        let line = hang.bounds();
-        let piece = hang.piece().map(|piece| zephium_page_surface::Piece {
-            wide: piece.size.width.into(),
-            high: piece.size.height.into(),
-            round: f32::from(radius::window()).into(),
-            turn: f32::from(radius::field_turn()).into(),
-        });
+        let sheet = hang.sheet();
         let shape = zephium_page_surface::Hung {
-            wide: line.size.width.into(),
-            high: line.size.height.into(),
+            wide: sheet.size.width.into(),
+            high: sheet.size.height.into(),
             shoulder: f32::from(radius::well()).into(),
             round: f32::from(radius::window()).into(),
-            piece,
         };
         veil.as_ref().map(|veil| veil.element(&shape, dark))
     }
 
     #[cfg(windows)]
     fn lies_on(&mut self, hang: &Hang, window: &mut Window, cx: &mut Context<Self>) -> Under {
-        let (at, piece) = (hang.bounds(), hang.piece());
+        let at = hang.sheet();
         // The base and native pages are separate visuals. An opening in just
         // the base would show the document instead of the window's acrylic.
         let caption = self.cut_corners().1.map(|left| {
@@ -348,7 +318,7 @@ impl Shell {
                 ),
             )
         });
-        let needed = self.pages_reach(hang.sheet()) || caption.is_some_and(|c| self.pages_reach(c));
+        let needed = self.pages_reach(at) || caption.is_some_and(|c| self.pages_reach(c));
         if !needed || cx.look().sidebar_cover >= 1. {
             if let Some(frame) = &self.field.frame
                 && frame.hide().is_err()
@@ -362,7 +332,7 @@ impl Shell {
         }
         if let Some(frame) = &self.field.frame
             && frame
-                .cut_frame(window, at, piece, caption, radius::window())
+                .cut_frame(window, at, caption, radius::window())
                 .is_ok()
         {
             return Under::Own;
@@ -653,23 +623,13 @@ impl Shell {
         }
     }
 
-    /// How wide the piece is: where there is nobody to turn to and nothing to
-    /// add, only as wide as the one thing on it.
-    fn piece_wide(&self) -> Pixels {
-        if self.store.link.private {
-            size::field_alone()
-        } else {
-            size::field_piece().0
-        }
-    }
-
     /// Where the words go, or who answers, on the left; who is asked in the
     /// middle; what is added on the right.
     fn field_piece(&self, wide: Pixels, open: f32, cx: &mut Context<Self>) -> Piece {
         let asks = self.agent_first();
         // In a private window there is no agent to turn to.
         if self.store.link.private {
-            return Piece::new().middle(self.where_choice(false, cx));
+            return Piece::new().left(self.where_choice(false, cx));
         }
         let short = wide < size::field_narrow();
         let shell = cx.weak_entity();
@@ -691,7 +651,6 @@ impl Shell {
             usize::from(asks),
         )
         .bare()
-        .stands(open)
         .on_change(move |choice, window, cx| {
             let _ = shell.update(cx, |this, cx| {
                 if !this.field.open {

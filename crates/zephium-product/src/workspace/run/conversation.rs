@@ -285,7 +285,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             let seen: Vec<_> = seen
                 .map(|(title, url)| json!({"title":title,"address":url}))
                 .collect();
-            if self.host.has_hands() && self.state.request.typed && !seen.is_empty() {
+            if self.host.has_hands() && self.state.request.own() && !seen.is_empty() {
                 let seen = json!({ "seen_before": seen });
                 parts.push(Text(boundary.evidence(seen.to_string())));
             }

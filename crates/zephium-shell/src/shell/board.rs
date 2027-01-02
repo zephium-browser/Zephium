@@ -205,6 +205,8 @@ pub struct Board {
     pub clear: Vec<Rect>,
     /// Its only card is still on its way here and drawn by somebody else.
     pub waits: bool,
+    /// What stands over it while nothing lies on it.
+    pub(super) sky: Option<super::sky::Laid>,
     /// Live pages that reach beyond the canvas, from back to front.
     beyond: Vec<AnyElement>,
 }
@@ -299,6 +301,7 @@ impl Board {
             staged: false,
             first_laid: None,
             clear: Vec::new(),
+            sky: None,
             beyond: Vec::new(),
         }
     }
@@ -460,6 +463,9 @@ impl Cards for Painter {
         }
         window.paint_quad(gpui::fill(area, look.tone.well).corner_radii(corner));
         paint_dots(area, pan, zoom, window, cx);
+        if let Some(sky) = &self.board.borrow().sky {
+            sky.paint(area, window);
+        }
         for clear in &self.board.borrow().clear {
             let at = Rect {
                 origin: clear.origin.scaled(zoom) + origin,

@@ -713,6 +713,16 @@ impl ContentRules {
         self
     }
 
+    /// Puts `provider` in the place of the lists' styles, also where the
+    /// lists are off: questions about cookies are refused without them.
+    pub fn with_page_styles(
+        mut self: Arc<Self>,
+        provider: Arc<dyn DocumentStyleProvider>,
+    ) -> Arc<Self> {
+        Arc::make_mut(&mut self).cosmetics = Some(provider);
+        self
+    }
+
     pub fn cosmetics(&self) -> Option<&Arc<dyn DocumentStyleProvider>> {
         self.cosmetics.as_ref()
     }

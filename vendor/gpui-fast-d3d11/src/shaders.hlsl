@@ -1444,6 +1444,20 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     }
 
     PolychromeSprite sprite = poly_sprites[input.sprite_id];
+    if (sprite.grayscale == 2u) {
+        // A screen of dots: each texel is one, its alpha is the dot's size.
+        float2 tile_origin = float2(sprite.tile.bounds.origin);
+        float2 tile_size = float2(sprite.tile.bounds.size);
+        float2 pitch = sprite.bounds.size / tile_size;
+        float2 place = (input.position.xy - sprite.bounds.origin) / pitch;
+        float2 cell = clamp(floor(place), 0.0, tile_size - 1.0);
+        float4 dot_color = t_sprite.Load(int3(int2(tile_origin + cell), 0));
+        float radius = dot_color.a * 0.5 * min(pitch.x, pitch.y);
+        float coverage = min(
+            saturate(radius + 0.5 - length((place - cell - 0.5) * pitch)),
+            saturate(2.0 * radius));
+        return float4(dot_color.rgb, coverage * input.opacity);
+    }
     if (sprite.grayscale != 0u) {
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }

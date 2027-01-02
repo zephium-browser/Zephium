@@ -487,6 +487,7 @@ pub(crate) fn check(repository: &Path) -> Result<(), String> {
         repository.join(ENGINE_MACOS_SEMANTIC_SCREENSHOT),
     )?)?;
     let macos_module = read(repository.join(ENGINE_MACOS_MODULE))?;
+    validate_durable_store_source(&macos_module)?;
     validate_engine_platform_module(&macos_module, "macOS")?;
     validate_macos_semantic_probe(
         &macos_module,
@@ -1018,6 +1019,29 @@ fn validate_engine_agent_lifetime_boundary(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// An agent's page lives in the store of the profile it was given. The store
+/// comes from one place, which adds nothing but the key WebKit asks for.
+fn validate_durable_store_source(macos_module: &str) -> Result<(), String> {
+    let module = compact(macos_module);
+    let body = module
+        .split("pub(crate)fndurable_data_store(")
+        .nth(1)
+        .and_then(|rest| rest.split("}store}").next())
+        .ok_or("the one source of durable website data stores is gone")?;
+    let made = "letstore=unsafe{WKWebsiteDataStore::dataStoreForIdentifier(identifier,mtm)};";
+    if !body.contains(made) || body.matches("letstore=").count() != 1 {
+        return Err("durable website data stores must come from the identifier given".to_owned());
+    }
+    if module
+        .matches("WKWebsiteDataStore::dataStoreForIdentifier(")
+        .count()
+        != 1
+    {
+        return Err("a second way to a durable website data store".to_owned());
+    }
+    Ok(())
+}
+
 fn validate_engine_agent_context_boundary(
     engine_root: &str,
     host_root: &str,
@@ -1117,7 +1141,9 @@ fn validate_engine_agent_context_boundary(
         "with_focused(false)",
         "configuration.webExtensionController()",
         "semantic.attest_configuration(&configuration)",
-        "WKWebsiteDataStore::dataStoreForIdentifier(&identifier,mtm)",
+        "NSUUID::from_bytes(profile.bytes())",
+        "super::durable_data_store(&identifier,mtm)",
+        "if!store.isPersistent()||store.identifier().map(|value|value.as_bytes())!=Some(profile.bytes())",
         "Retained::as_ptr(&actual_store)==Retained::as_ptr(expected)",
         "semantic:Option<AgentSemanticRuntimeRegistration>",
         "pub(crate)fndispatch_screenshot(",
@@ -14201,7 +14227,9 @@ mod tests {
             with_visible(false).with_focused(false);
             configuration.webExtensionController();
             semantic.attest_configuration(&configuration);
-            WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm);
+            let identifier = NSUUID::from_bytes(profile.bytes());
+            let store = super::durable_data_store(&identifier, mtm);
+            if !store.isPersistent() || store.identifier().map(|value| value.as_bytes()) != Some(profile.bytes()) {}
             Retained::as_ptr(&actual_store) == Retained::as_ptr(expected);
             semantic: Option<AgentSemanticRuntimeRegistration>,
             pub(crate) fn dispatch_screenshot() {}
@@ -14301,6 +14329,23 @@ mod tests {
             ),
         ] {
             assert!(validate_engine_agent_context_panic_boundary(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn a_durable_store_has_one_source_and_is_the_one_asked_for() {
+        let module = include_str!("../../crates/zephium-engine/src/platform/macos/mod.rs");
+        validate_durable_store_source(module).expect("the repository's own");
+        let made = "WKWebsiteDataStore::dataStoreForIdentifier(identifier, mtm)";
+        for other in [
+            module.replace(made, "WKWebsiteDataStore::defaultDataStore(mtm)"),
+            module.replace(
+                made,
+                "WKWebsiteDataStore::dataStoreForIdentifier(&other, mtm)",
+            ),
+            format!("{module}\nfn second() {{ {made}; }}"),
+        ] {
+            assert!(validate_durable_store_source(&other).is_err());
         }
     }
 

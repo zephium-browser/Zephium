@@ -24,7 +24,8 @@ pub type DrawOrder = u32;
 /// A boolean stored as a `u32` so that GPU-facing structs contain no
 /// compiler-inserted padding bytes, which would be undefined behavior to
 /// reinterpret as `&[u8]` when writing instance buffers. Guaranteed to be
-/// `0` or `1` by construction; shaders read it as a `u32`/`uint`.
+/// `0` or `1` by construction; shaders read it as a `u32`/`uint`. An image
+/// drawn as a screen of dots carries [`PaddedBool32::DOTS`] in its place.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct PaddedBool32(u32);
@@ -36,6 +37,20 @@ impl From<bool> for PaddedBool32 {
 }
 
 impl PaddedBool32 {
+    /// Each pixel of the image is one round dot: its colour, and its alpha
+    /// as the dot's size. Keep in sync with both shaders.
+    pub const DOTS: Self = Self(2);
+
+    /// Whether the image is drawn as a screen of dots.
+    pub fn is_dots(self) -> bool {
+        self == Self::DOTS
+    }
+
+    /// What the shaders read.
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+
     /// The wrapped boolean.
     pub fn as_bool(self) -> bool {
         self.0 != 0

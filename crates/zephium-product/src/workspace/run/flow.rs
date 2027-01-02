@@ -1185,7 +1185,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 memories: !self.state.chat.memories.is_empty(),
                 own_skills: !self.state.chat.closed.is_empty(),
                 others: !self.state.chat.others.is_empty(),
-                hands: self.host.has_hands() && self.state.request.typed,
+                hands: self.host.has_hands() && self.state.request.own(),
                 acts: !self.actions.is_empty(),
                 last,
                 stronger: self.state.chat.stronger,
