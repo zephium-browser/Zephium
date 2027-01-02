@@ -294,6 +294,14 @@ impl NamespaceLease {
         match result {
             Ok(value) => Ok(value),
             Err(_) => {
+                #[cfg(test)]
+                assert!(
+                    matches!(
+                        self.operation.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ),
+                    "the operation lock must still be held when quarantining a failed commit"
+                );
                 self.quarantined.store(true, Ordering::Release);
                 Err(PrivateFsError::SettlementUnknown)
             }
