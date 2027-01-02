@@ -23,12 +23,42 @@ class Element {
   querySelector(){return null;}
 }
 const asset=readFileSync(process.argv[2]||new URL('../crates/zephium-agentic/assets/semantic-record-media-v1.js',import.meta.url),'utf8');
-assert.equal(asset.split('Object.freeze({evidence,invoke})').length,2);
-// Expose only the private revalidation predicate in this synthetic process.
-const program=asset.replace('Object.freeze({evidence,invoke})','Object.freeze({evidence,invoke,target})');
+const install='Object.defineProperty(globalThis,NAME,';
+assert.equal(asset.split(install).length,2);
+// Keep the public API intact. Only the test context gets the revalidation predicate.
+const program=asset.replace(install,`globalThis.testTarget=target;\n  ${install}`);
 const page='https://catalog.example.test/product?id=7&variant=blue';
-function fixture({other=false, metadata=true, duplicate=false, changedUrl=false, responsive=false, pageImage=false, brand=null, declaredBrand=brand, largeDoc=false, negotiated=false}={}) {
-  const document={nodeType:9,baseURI:page,URL:page};
+
+class Document {
+  nodeType=9;
+  baseURI=page;
+  address=page;
+  get URL(){return this.address;}
+  set URL(value){this.address=value;}
+}
+
+class PerformanceEntry {
+  get name(){return this.url;}
+}
+class PerformanceResourceTiming extends PerformanceEntry {
+  get responseStatus(){return this.status;}
+}
+class Performance {
+  getEntriesByType(type){return type==='navigation'?this.entries:[];}
+}
+
+function load(context, entries=[]) {
+  const performance=Object.assign(new Performance(),{entries});
+  Object.assign(context,{Document,Performance,PerformanceEntry,PerformanceResourceTiming,performance});
+  runInNewContext(program,context);
+  const api=context.__zephiumRecordMediaV1;
+  assert(Object.isFrozen(api));
+  assert(!('target' in api));
+  return {...api,target:context.testTarget};
+}
+
+function fixture({other=false, metadata=true, duplicate=false, changedUrl=false, responsive=false, pageImage=false, brand=null, declaredBrand=brand, largeDoc=false, negotiated=false, entries=[]}={}) {
+  const document=new Document();
   const html=new Element('html');html.parentNode=document;document.documentElement=html;
   document.querySelectorAll=selector=>{assert.equal(selector,'[id]');const found=[],stack=[html];while(stack.length){const n=stack.pop();if(n.nodeType===1&&n.id)found.push(n);stack.push(...(n.childNodes||[]));}return found;};
   const head=html.append(new Element('head'));
@@ -75,8 +105,7 @@ function fixture({other=false, metadata=true, duplicate=false, changedUrl=false,
       return {ok:true,headers:new Map([['content-type',supported?'image/png':'image/avif']]),body:{getReader:()=>({read:async()=>sent?{done:true}:(sent=true,{done:false,value:png})})}};
     };
   }
-  runInNewContext(program,context);
-  const api=context.__zephiumRecordMediaV1;
+  const api=load(context,entries);
   const helpers={apply:Reflect.apply,read:(get,node)=>get.call(node),nodeContains:Element.prototype.contains,
     elementRect:node=>node.getBoundingClientRect(),tagName:node=>node.localName,nodeType:node=>node.nodeType,
     nodeParentGetter:function(){return this.parentNode;},imageCompleteGetter:function(){return this.complete;},
@@ -84,6 +113,16 @@ function fixture({other=false, metadata=true, duplicate=false, changedUrl=false,
   const rows=api.evidence(records,1,1,helpers);
   return {api,rows,heading,photo,script,document,head,item};
 }
+const navigation=Object.assign(new PerformanceResourceTiming(),{url:page,status:200});
+const current=fixture({entries:[navigation]});
+assert.equal(current.api.navigationStatus(),',"hs":200');
+navigation.status=0;
+assert.equal(current.api.navigationStatus(),'');
+navigation.status=404;
+assert.equal(current.api.navigationStatus(),',"hs":404');
+current.document.URL=page.replace('blue','red');
+assert.equal(current.api.navigationStatus(),'','a previous navigation supplied the status of another page');
+
 const large=fixture({brand:'Acme',pageImage:true,largeDoc:true});
 assert(large.rows.find(row=>row.k===2)?.r.includes(1),'an unrelated ARIA scan starved the declared page-entity image');
 assert(large.api.target({i:1,g:1,k:2,n:1}),'the bounded entity proof did not survive optional association exhaustion');
@@ -95,6 +134,7 @@ assert.equal(branded.api.target({i:1,g:1,k:2,n:1}),null,'changed brand reused th
 const wrongBrand=fixture({brand:'Acme',declaredBrand:'Other',pageImage:true});
 assert(!wrongBrand.rows.find(row=>row.k===2)?.r.includes(1),'unproven heading prefix acquired a page image');
 const good=fixture();
+assert.equal(good.api.navigationStatus(),'','no navigation entry should give no status');
 assert(good.rows.find(row=>row.k===2)?.r.includes(1),'a title panel and gallery of the declared page entity lost their association');
 assert(good.api.target({i:1,g:1,k:2,n:1}),'fresh exact entity proof was not retained');
 good.script.textContent=JSON.stringify({'@type':'Product',name:'Another product',url:page,image:good.photo.currentSrc});
@@ -152,7 +192,7 @@ console.log('record image CORS fallback and exact-source revalidation fixtures p
 // links to that same record, small icon buttons, and transparent grid wrappers.
 Object.defineProperty(Element.prototype,'href',{get(){return new URL(this.attrs.href||'',page).href;}});
 function cardFixture({mixed=false,wrapped=true,duplicateId=false,extraVisual=false,deep=false}={}) {
-  const document={nodeType:9,baseURI:page,URL:page};
+  const document=new Document();
   const html=new Element('html');html.parentNode=document;document.documentElement=html;
   document.querySelectorAll=selector=>{assert.equal(selector,'[id]');const found=[],stack=[html];while(stack.length){const n=stack.pop();if(n.nodeType===1&&n.id)found.push(n);stack.push(...(n.childNodes||[]));}return found;};
   const body=html.append(new Element('body')),main=body.append(new Element('main'));
@@ -191,8 +231,7 @@ function cardFixture({mixed=false,wrapped=true,duplicateId=false,extraVisual=fal
   const context={Element,document,WeakRef,WeakMap,Map,Set,URL,JSON,AbortController,innerWidth:1000,innerHeight:800,
     location:{origin:new URL(page).origin},setTimeout,clearTimeout,addEventListener(){},fetch(){throw Error('no network');},btoa(){throw Error('no pixels');},
     getComputedStyle(node,pseudo){return {display:'block',visibility:'visible',backgroundImage:pseudo?'none':node.attrs.background||'none',content:''};}};
-  runInNewContext(program,context);
-  const api=context.__zephiumRecordMediaV1;
+  const api=load(context);
   const helpers={apply:Reflect.apply,read:(get,node)=>get.call(node),nodeContains:Element.prototype.contains,elementRect:node=>node.getBoundingClientRect(),tagName:node=>node.localName,nodeType:node=>node.nodeType,nodeParentGetter:function(){return this.parentNode;},imageCompleteGetter:function(){return this.complete;},imageNaturalWidthGetter:function(){return this.naturalWidth;},pageTitleText:()=>null};
   const rows=api.evidence(records,1,1,helpers);
   return {api,rows,cards};
