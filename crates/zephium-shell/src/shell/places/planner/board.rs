@@ -362,7 +362,8 @@ impl Shell {
         let before = carried.over.and_then(|(_, before)| before);
         let ordered = !matches!(list, List::All | List::Done | List::Trash);
         // Its place first: one step back then takes back what was meant.
-        if ordered && before != Some(id) && (before.is_some() || !moves) {
+        // Before nothing is the end, also of a column it was not in.
+        if ordered && carried.over.is_some() && before != Some(id) {
             self.drop_task(id, Change::Before(list, before), cx);
         }
         if moves {
@@ -820,6 +821,48 @@ mod tests {
                 b.read(|s| s.places.planner.columns.each_ref().map(Vec::len)),
                 [2, 1, 0, 0]
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn one_let_go_at_the_end_of_another_column_stands_last_there() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Tasks), cx))?;
+            for name in ["One", "Two"] {
+                b.update(|s, w, cx| {
+                    s.focus_line(At::Tasks, w, cx);
+                    s.write_in_place(name, w, cx);
+                    s.submit_plan(w, cx);
+                })?;
+                b.settle(|_| true, |s| s.settled_tasks())?;
+            }
+            b.settle(|_| true, |s| s.places.planner.rows().len() == 2)?;
+            b.update(|s, _, cx| s.tasks_on_board(cx))?;
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+            let column = |s: &Shell, n: usize| {
+                let plan = &s.places.planner;
+                let rows = plan.columns[n].iter().map(|i| plan.rows()[*i].id);
+                rows.collect::<Vec<_>>()
+            };
+            let ids = b.read(|s| column(s, 0));
+            let (first, second) = (ids[0], ids[1]);
+            // The one that stands first in the list goes there last.
+            for id in [second, first] {
+                b.update(|s, _, cx| {
+                    let mark = draw::stand(p::TaskState::Ready, false);
+                    let held = cx.new(|_| Held::line("It".into(), mark, Default::default()));
+                    s.carry_task(id, held, Default::default(), cx);
+                    s.places.planner.carried.over = Some((1, None));
+                    s.land_task(id, 1, cx);
+                })?;
+                b.settle(|_| true, |s| s.places.planner.carried.id.is_none())?;
+                b.settle(
+                    |_| true,
+                    |s| column(s, 1).contains(&id) && s.settled_tasks(),
+                )?;
+            }
+            assert_eq!(b.read(|s| column(s, 1)), [second, first]);
             Ok(())
         })
     }

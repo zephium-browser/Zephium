@@ -404,6 +404,11 @@ impl Request {
         !self.beside && !self.aside
     }
 
+    /// They typed these words or said them aloud, for this request.
+    pub(super) fn own(&self) -> bool {
+        self.typed || self.spoken
+    }
+
     // Only the person's own imperative counts. The usual effect policy and the
     // document-bound host token still decide each action.
     pub(super) fn asks_to_act(&self) -> bool {
@@ -412,7 +417,7 @@ impl Request {
             .iter()
             .find_map(|p| lower.strip_prefix(p))
             .unwrap_or(&lower);
-        (self.typed || self.spoken)
+        self.own()
             && matches!(
                 words.split_whitespace().next(),
                 Some(

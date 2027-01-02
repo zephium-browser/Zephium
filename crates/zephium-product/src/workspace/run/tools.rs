@@ -1044,7 +1044,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.state.road = Some(road);
             }
             Tool::AskPerson { question, answers } => {
-                let looks = self.host.has_hands() && self.state.request.typed;
+                let looks = self.host.has_hands() && self.state.request.own();
                 if looks && !self.state.chat.known.looked() {
                     return Err(why(
                         "They may have written that down. look_here first, in notes, tasks and pages, and ask only what that leaves open."

@@ -631,6 +631,49 @@ impl Shell {
         Status::Submitted
     }
 
+    /// Closes what they look at or name: a list, the panel beside, a page.
+    /// All of it comes back, by opening it again or by undoing.
+    fn close_spoken(
+        &mut self,
+        text: &str,
+        turn: &Turn,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Status {
+        let named = text.trim().to_lowercase();
+        if let Some(list) = self.places.open {
+            if named != "this" && named != format!("{list:?}").to_lowercase() {
+                return Status::Unavailable;
+            }
+            self.show_panel(None, cx);
+            return Status::Submitted;
+        }
+        if named == "chat" {
+            if !self.aside_out() {
+                return Status::Unavailable;
+            }
+            self.toggle_talk(w, cx);
+            return Status::Submitted;
+        }
+        let Some(id) = turn.view.get(self, text, &turn.selected) else {
+            return Status::Unavailable;
+        };
+        let Some(card) = self.card(id).filter(|c| !self.store.unsaved(c)) else {
+            return Status::Unavailable;
+        };
+        let page = matches!(card.kind, CardKind::Page(_));
+        // In front, it goes as it does by the keys. On the canvas only a page
+        // is closed. Anything else there would be taken away.
+        if self.front_card() == Some(id) {
+            self.close_card(w, cx)
+        } else if page {
+            self.remove(vec![id], w, cx)
+        } else {
+            return Status::Unavailable;
+        }
+        Status::Submitted
+    }
+
     /// The cards of these numbers, where they point at each or have chosen it.
     fn cards_named(&self, refs: &[&str], turn: &Turn) -> Option<Vec<Selection>> {
         let each = refs.iter().map(|reference| {
@@ -667,7 +710,7 @@ impl Shell {
                 .live
                 .as_ref()
                 .is_some_and(|a| a.proposal.is_some())
-            || self.places.open.is_some()
+            || (self.places.open.is_some() && action != Action::Close)
             || zephium_host::voice::contains_recognized_secret(text)
             || (action != Action::Status && text.is_empty())
             || (turn.also && !stays(action))
@@ -682,24 +725,18 @@ impl Shell {
             Action::Save | Action::Coding | Action::Assign => {
                 return self.propose_voice(action, text, w, cx)
             }
-            Action::Find | Action::Close => {
+            Action::Close => return self.close_spoken(text, &turn, w, cx),
+            Action::Find => {
                 let Some(id) = turn.view.get(self, text, &turn.selected) else {
                     return Status::Unavailable;
                 };
-                let Some(c) = self.card(id) else {
+                if self.card(id).is_none() {
                     return Status::Unavailable;
-                };
-                if action == Action::Close {
-                    if !matches!(c.kind, CardKind::Page(_)) || !c.open || self.store.unsaved(c) {
-                        return Status::Unavailable;
-                    }
-                    self.remove(vec![id], w, cx)
-                } else {
-                    if self.place != Place::Canvas {
-                        self.go_back(w, cx)
-                    }
-                    self.bring_into_view(id, cx);
                 }
+                if self.place != Place::Canvas {
+                    self.go_back(w, cx)
+                }
+                self.bring_into_view(id, cx);
             }
             Action::Search => {
                 if crate::shell::watch::request(text).is_some() {
@@ -771,10 +808,7 @@ impl Shell {
                 if !pieces.is_empty() {
                     // They mean these, whatever is selected.
                     turn.quote = None;
-                } else if action == Action::Agent && cards.is_empty() {
-                    turn.quote = None;
-                    turn.selected.clear();
-                } else if cards.is_empty() && turn.selected.is_empty() {
+                } else if action == Action::Read && cards.is_empty() && turn.selected.is_empty() {
                     cards.push("this");
                 }
                 if !cards.is_empty() {
@@ -790,6 +824,8 @@ impl Shell {
                     match quote.try_recv() {
                         Ok(Some(value)) if value.len() <= 4096 => item.quote = Some(value),
                         Ok(None) => {}
+                        // Only a question about it cannot do without.
+                        _ if action == Action::Agent => {}
                         _ => return Status::Unavailable,
                     }
                 }
@@ -800,7 +836,7 @@ impl Shell {
                         return Status::Unavailable;
                     }
                     self.voice.meant = meant;
-                    self.converse(Some((text.to_owned(), Whose::Put)), w, cx);
+                    self.converse(Some((text.to_owned(), Whose::Told)), w, cx);
                     self.voice.meant = Default::default();
                 } else if !self.replies(text, w, cx) {
                     if let (Some(quote), Some(first)) = (meant.quote, turn.selected.first_mut()) {
@@ -808,6 +844,7 @@ impl Shell {
                     }
                     let about = With {
                         selected: turn.selected,
+                        whose: Whose::Told,
                         aside: self.aside_out(),
                         picked: meant.picked,
                         ..Default::default()

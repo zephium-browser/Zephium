@@ -97,10 +97,11 @@ def mac(build, release, dev=False):
         shutil.copyfile(PACK / "icons/icon.icns", assets / "icon.icns")
         # All blocker modes re-exec the signed main binary.
         shutil.copy(build / EXE, binaries)
+        # Agents reach the app's tools through the program beside it, in every copy.
+        shutil.copy(build / "zephium-cli", binaries)
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", binaries / "zephium-cli")
         if not dev:
             resources(assets)
-            shutil.copy(build / "zephium-cli", binaries)
-            run("codesign", "--force", "--sign", "-", "--timestamp=none", binaries / "zephium-cli")
         run("codesign", "--force", "--sign", "-", "--timestamp=none",
             "--entitlements", PACK / "Entitlements.plist", app)
         run("codesign", "--verify", "--deep", "--strict", app)
@@ -186,14 +187,14 @@ def main():
     args = parser.parse_args()
     release = version()
     build = target_dir()
-    command = ["cargo", "build", "--locked", "-j", "4", "-p", EXE]
+    command = ["cargo", "build", "--locked", "-j", "4", "-p", EXE, "-p", "zephium-cli"]
     if args.target:
         command.extend(["--target", args.target])
         build /= args.target
     if args.dev:
         command.extend(["--profile", "app"])
     else:
-        command.extend(["--release", "-p", "zephium-cli"])
+        command.append("--release")
     build /= "app" if args.dev else "release"
     binary = build / (f"{EXE}.exe" if sys.platform == "win32" else EXE)
     env = dict(os.environ, ZEPHIUM_CLI_VERSION=release, ZEPHIUM_CHANNEL="stable",

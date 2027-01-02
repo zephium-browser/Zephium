@@ -23,6 +23,7 @@ struct Web {
     turns: Mutex<Option<Shown>>,
     /// Sites the person lets be opened as them when they name them.
     enters: Mutex<Vec<String>>,
+    hands: std::sync::atomic::AtomicBool,
     /// Pages a browser may open, and what they say in it.
     opens: Mutex<Vec<(String, &'static str)>>,
     /// What else goes on here, and what was said to it.
@@ -64,6 +65,9 @@ impl Host for Web {
         works.remove(at.ok_or(Error::Stale)?);
         self.told.lock().unwrap().push(words);
         Ok(())
+    }
+    fn has_hands(&self) -> bool {
+        self.hands.load(Ordering::SeqCst)
     }
     fn enters(&self, site: &str) -> bool {
         self.enters.lock().unwrap().iter().any(|s| s == site)
@@ -304,6 +308,7 @@ async fn run(
             stands: Mutex::default(),
             turns: Mutex::default(),
             enters: Mutex::default(),
+            hands: Default::default(),
             opens: Mutex::default(),
             works: Mutex::default(),
             told: Mutex::default(),
@@ -2355,6 +2360,24 @@ async fn nothing_is_opened_as_the_person_before_their_yes() {
         of: None,
     };
     assert!(run.execute(told).await.is_err());
+    service.product.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_was_said_aloud_has_the_same_hands_in_the_window_as_what_was_typed() {
+    let (_dir, service, mut run, lead, _) = run(vec![]).await;
+    run.host.hands.store(true, Ordering::SeqCst);
+    for (typed, spoken, hands) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        run.state.request.typed = typed;
+        run.state.request.spoken = spoken;
+        let (_, request) = run.request(&lead, false);
+        let does = request.tools.iter().any(|tool| tool.name == "do_here");
+        assert_eq!(does, hands, "typed {typed}, spoken {spoken}");
+    }
     service.product.close().await.unwrap();
 }
 
