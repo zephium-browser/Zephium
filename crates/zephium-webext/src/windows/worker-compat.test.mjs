@@ -174,6 +174,33 @@ test('a delayed callback cannot pass an expired event to a later create', async 
   assert.equal((await next).id, 11);
 });
 
+test('a URL-less event waits for a known URL to disambiguate concurrent requests', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url: 'https://example.org/'});
+  chrome.tabs.onCreated.emit({id: 12});
+  calls[0].callback();
+  calls[1].callback();
+  assert.equal(timers.size, 2);
+  chrome.tabs.onCreated.emit({id: 11, pendingUrl: url});
+  assert.equal(timers.size, 0);
+  assert.equal((await first).id, 11);
+  assert.equal((await second).id, 12);
+});
+
+test('different URLs fall back to FIFO when neither event has an address', async () => {
+  const {chrome, calls, timers} = fixture();
+  const first = chrome.tabs.create({url: 'https://example.com/'});
+  const second = chrome.tabs.create({url: 'https://example.org/'});
+  calls.forEach(call => call.callback());
+  chrome.tabs.onCreated.emit({id: 11});
+  chrome.tabs.onCreated.emit({id: 12});
+  assert.equal(timers.size, 0);
+  assert.equal((await first).id, 11);
+  assert.equal((await second).id, 12);
+});
+
 test('a user-created tab is ignored and different URLs settle out of order', async () => {
   const {chrome, calls, timers} = fixture();
   const first = chrome.tabs.create({url: 'https://EXAMPLE.com:443'});

@@ -19,8 +19,15 @@
   const settle = () => {
     if (!events.size) return;
     const available = pending.slice();
-    for (const [id, {tab, url, lastRequest}] of events) {
+    const mixed = available.some(r => r.url !== available[0].url);
+    const queue = [...events.values()];
+    if (mixed) queue.sort((a, b) => Number(!a.url) - Number(!b.url));
+    for (const [index, {tab, url, lastRequest}] of queue.entries()) {
       const matches = r => r.order <= lastRequest && (!url || !r.url || r.url === url);
+      if (mixed && !url) {
+        const choices = available.filter(matches);
+        if (choices.length > queue.length - index && choices.some(r => r.url !== choices[0].url)) return;
+      }
       const request = (url && available.find(r => r.order <= lastRequest && r.url === url)) ||
         available.find(matches);
       if (request) {
@@ -28,7 +35,7 @@
         if (pending.some(r => !r.nativeDone && matches(r))) continue;
         request.finish(tab);
       }
-      events.delete(id);
+      events.delete(tab.id);
     }
   };
   const onCreated = tab => {
