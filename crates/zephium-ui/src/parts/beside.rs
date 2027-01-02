@@ -16,6 +16,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 
+use super::name::with_ending;
 use super::slide::slide;
 use super::{Changed, Dot, Handler, Held, Pointer, Tone, Touch, Typed as _};
 use crate::material::{edge_layer, focus_ring, Branch, Edge, Lit as _, Outline, Reach, Relief};
@@ -336,6 +337,7 @@ pub struct Row {
     below: Option<AnyElement>,
     editor: Option<AnyElement>,
     lines: usize,
+    keeps_ending: bool,
     cursor: bool,
     ring: bool,
     quiet: bool,
@@ -360,6 +362,7 @@ impl Row {
             below: None,
             editor: None,
             lines: 1,
+            keeps_ending: false,
             cursor: false,
             ring: false,
             quiet: false,
@@ -422,6 +425,11 @@ impl Row {
     /// Its name may run on over so many lines.
     pub fn lines(mut self, lines: usize) -> Self {
         self.lines = lines;
+        self
+    }
+    /// Its name is a file's, and its ending stays in sight.
+    pub fn keeps_ending(mut self) -> Self {
+        self.keeps_ending = true;
         self
     }
     /// The list's place is here, and `ring` when the keyboard brought it.
@@ -512,13 +520,14 @@ impl RenderOnce for Row {
                     .min_w_0()
                     .items_center()
                     .gap(space::s6())
-                    .child(
-                        div()
+                    .child(match self.keeps_ending {
+                        true => with_ending(self.name.clone()).text_color(ink),
+                        false => div()
                             .min_w_0()
                             .lines(self.lines)
                             .text_color(ink)
                             .child(words),
-                    )
+                    })
                     .when(self.fresh, |el| el.child(Dot(Tone::Good)))
             }
         };

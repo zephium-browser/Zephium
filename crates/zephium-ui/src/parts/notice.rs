@@ -9,6 +9,7 @@ use gpui::{
     Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 
+use super::name::with_ending;
 use super::{Handler, Held, Progress, Tone, Touch, Typed};
 use crate::material::{focus_ring, Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
@@ -20,6 +21,7 @@ pub struct Notice {
     sign: Sign,
     tone: Tone,
     words: SharedString,
+    keeps_ending: bool,
     detail: Option<SharedString>,
     /// From 0 to 1, for something under way.
     part: Option<f32>,
@@ -36,6 +38,7 @@ impl Notice {
             sign,
             tone: Tone::Plain,
             words: words.into(),
+            keeps_ending: false,
             detail: None,
             part: None,
             width: None,
@@ -43,6 +46,11 @@ impl Notice {
             actions: Vec::new(),
             press: None,
         }
+    }
+    /// The words are a file's name, and its ending stays in sight.
+    pub fn keeps_ending(mut self) -> Self {
+        self.keeps_ending = true;
+        self
     }
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = tone;
@@ -139,13 +147,13 @@ impl RenderOnce for Notice {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .one_line()
-                            .step(text::body())
-                            .text_color(look.ink.primary)
-                            .child(self.words),
-                    )
+                    .child({
+                        let words = div().step(text::body()).text_color(look.ink.primary);
+                        match self.keeps_ending {
+                            true => words.child(with_ending(self.words)),
+                            false => words.one_line().child(self.words),
+                        }
+                    })
                     .when_some(self.detail, |el, detail| {
                         el.child(
                             div()
