@@ -1248,6 +1248,13 @@ impl Asking {
     }
 }
 
+/// Says why a chosen result wasn't opened, and never which: its address is
+/// what the person looked for.
+fn unfollowed(why: &str) -> Option<url::Url> {
+    eprintln!("A search result wasn’t followed: {why}.");
+    None
+}
+
 #[derive(Clone)]
 pub struct WorkspaceSearch {
     search: Search,
@@ -1339,28 +1346,35 @@ impl WorkspaceSearch {
             }
         };
         let read = tokio::time::timeout(Duration::from_secs(20), turn).await;
-        let (_lease, _send, recv) = read.ok()??;
+        let Some((_lease, _send, recv)) = read.ok().flatten() else {
+            return unfollowed("no hidden page for it");
+        };
         let follow = async {
             while let Ok(event) = recv.recv().await {
                 if !active() {
-                    return None;
+                    return Err("the search was left");
                 }
                 match event {
                     EngineEvent::PresentationPending { url, .. } => {
                         if url != link.as_str() {
-                            return zephium_search::result_destination(&url);
+                            return zephium_search::result_destination(&url)
+                                .ok_or("it led somewhere that is no page");
                         }
                     }
                     EngineEvent::LoadingChanged { .. } => (),
-                    _ => return None,
+                    EngineEvent::NavigationBlocked { .. } => return Err("blocked"),
+                    EngineEvent::NavigationFailureReported { .. } => return Err("it didn’t load"),
+                    EngineEvent::Crashed { .. } => return Err("its page stopped"),
+                    _ => return Err("no page could be made"),
                 }
             }
-            None
+            Err("closed for another read")
         };
-        tokio::time::timeout(Duration::from_secs(5), follow)
-            .await
-            .ok()
-            .flatten()
+        match tokio::time::timeout(Duration::from_secs(5), follow).await {
+            Ok(Ok(destination)) => Some(destination),
+            Ok(Err(why)) => unfollowed(why),
+            Err(_) => unfollowed("no address within five seconds"),
+        }
     }
 
     /// All pictures or videos of what was found, read once when they are asked
