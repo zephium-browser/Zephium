@@ -30,26 +30,133 @@ const MAX_PER_EXTENSION: usize = 32;
 const MAX_CATEGORIES: usize = 32;
 const MAX_TEXT: usize = 400;
 
-struct Shown {
-    shared: RcWeak<Shared>,
+struct Shown<T> {
+    shared: RcWeak<T>,
     extension: String,
     id: String,
     /// What the notification shows now, for `update` to merge into.
     options: Value,
 }
 
-#[derive(Default)]
-struct Center {
+impl<T> Shown<T> {
+    fn belongs_to(&self, shared: &T, extension: &str) -> bool {
+        self.extension == extension && std::ptr::eq(self.shared.as_ptr(), shared)
+    }
+}
+
+struct Center<T = Shared> {
     pages: HashMap<String, Box<dyn Fn(bool)>>,
-    shown: HashMap<String, Shown>,
+    shown: HashMap<String, Shown<T>>,
     categories: BTreeMap<Vec<String>, String>,
     next: Cell<u64>,
     delegate: Option<Retained<Delegate>>,
     authorized: Option<bool>,
 }
 
+impl<T> Center<T> {
+    fn new() -> Self {
+        Self {
+            pages: HashMap::new(),
+            shown: HashMap::new(),
+            categories: BTreeMap::new(),
+            next: Cell::new(0),
+            delegate: None,
+            authorized: None,
+        }
+    }
+
+    fn create(
+        &mut self,
+        shared: &Rc<T>,
+        extension: &str,
+        id: &str,
+        options: &Value,
+    ) -> (String, Option<String>) {
+        let mut count = 0;
+        let mut oldest: Option<(u64, &String)> = None;
+        for (key, entry) in &mut self.shown {
+            if !entry.belongs_to(shared, extension) {
+                continue;
+            }
+            if entry.id == id {
+                entry.options.clone_from(options);
+                return (key.clone(), None);
+            }
+            let Some(number) = key.strip_prefix(PREFIX).and_then(|n| n.parse::<u64>().ok()) else {
+                continue;
+            };
+            count += 1;
+            if oldest.is_none_or(|(previous, _)| number < previous) {
+                oldest = Some((number, key));
+            }
+        }
+        // Banners that time out into Notification Center are never reported
+        // back, so at the cap the extension's oldest one makes room.
+        let evicted = oldest
+            .filter(|_| count >= MAX_PER_EXTENSION)
+            .map(|(_, key)| key.clone());
+        if let Some(key) = &evicted {
+            self.shown.remove(key);
+        }
+        let number = self.next.get() + 1;
+        self.next.set(number);
+        let key = format!("{PREFIX}{number}");
+        self.shown.insert(
+            key.clone(),
+            Shown {
+                shared: Rc::downgrade(shared),
+                extension: extension.to_owned(),
+                id: id.to_owned(),
+                options: options.clone(),
+            },
+        );
+        (key, evicted)
+    }
+
+    fn updated_options(
+        &self,
+        shared: &T,
+        extension: &str,
+        id: &str,
+        message: &Value,
+    ) -> Option<Value> {
+        let shown = self
+            .shown
+            .values()
+            .find(|entry| entry.id == id && entry.belongs_to(shared, extension))?;
+        let mut merged = shown.options.as_object().cloned().unwrap_or_default();
+        if let Some(changes) = message.get("options").and_then(Value::as_object) {
+            merged.extend(
+                changes
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        Some(Value::Object(merged))
+    }
+
+    fn all(&self, shared: &T, extension: &str) -> Value {
+        Value::Object(
+            self.shown
+                .values()
+                .filter(|entry| entry.belongs_to(shared, extension))
+                .map(|entry| (entry.id.clone(), Value::Bool(true)))
+                .collect(),
+        )
+    }
+
+    fn remove(&mut self, shared: &T, extension: &str, id: Option<&str>) -> Vec<String> {
+        self.shown
+            .extract_if(|_, entry| {
+                entry.belongs_to(shared, extension) && id.is_none_or(|id| entry.id == id)
+            })
+            .map(|(key, _)| key)
+            .collect()
+    }
+}
+
 thread_local! {
-    static CENTER: RefCell<Center> = RefCell::new(Center::default());
+    static CENTER: RefCell<Center> = RefCell::new(Center::new());
 }
 
 /// The center exists only for a bundled app; an unbundled development binary
@@ -105,53 +212,11 @@ pub(crate) fn create(
         .map(|button| text(button, "title"))
         .filter(|title| !title.is_empty())
         .collect();
-    let identifier = CENTER.with(|center| -> Result<String, String> {
-        let mut center = center.borrow_mut();
-        let existing = center
-            .shown
-            .iter()
-            .find(|(_, shown)| {
-                shown.extension == extension
-                    && shown.id == id
-                    && std::ptr::eq(shown.shared.as_ptr(), Rc::as_ptr(shared))
-            })
-            .map(|(key, _)| key.clone());
-        if let Some(key) = existing {
-            if let Some(shown) = center.shown.get_mut(&key) {
-                shown.options = options.clone();
-            }
-            return Ok(key);
-        }
-        // Banners that time out into Notification Center are never reported
-        // back, so at the cap the extension's oldest one makes room.
-        let mut mine: Vec<(u64, String)> = center
-            .shown
-            .iter()
-            .filter(|(_, shown)| shown.extension == extension)
-            .filter_map(|(key, _)| Some((key.strip_prefix(PREFIX)?.parse().ok()?, key.clone())))
-            .collect();
-        if mine.len() >= MAX_PER_EXTENSION {
-            mine.sort_unstable();
-            let oldest: Vec<String> = mine.into_iter().take(1).map(|(_, key)| key).collect();
-            for key in &oldest {
-                center.shown.remove(key);
-            }
-            withdraw(&oldest);
-        }
-        let number = center.next.get() + 1;
-        center.next.set(number);
-        let key = format!("{PREFIX}{number}");
-        center.shown.insert(
-            key.clone(),
-            Shown {
-                shared: Rc::downgrade(shared),
-                extension: extension.to_owned(),
-                id: id.clone(),
-                options: options.clone(),
-            },
-        );
-        Ok(key)
-    })?;
+    let (identifier, evicted) =
+        CENTER.with(|center| center.borrow_mut().create(shared, extension, &id, &options));
+    if let Some(oldest) = evicted {
+        withdraw(&[oldest]);
+    }
     install_delegate();
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&text(&options, "title")));
@@ -196,21 +261,9 @@ pub(crate) fn update(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let merged = CENTER.with(|center| {
-        let center = center.borrow();
-        let shown = center.shown.values().find(|shown| {
-            shown.extension == extension
-                && shown.id == id
-                && std::ptr::eq(shown.shared.as_ptr(), Rc::as_ptr(shared))
-        })?;
-        let mut merged = shown.options.as_object().cloned().unwrap_or_default();
-        if let Some(changes) = message.get("options").and_then(Value::as_object) {
-            merged.extend(
-                changes
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            );
-        }
-        Some(Value::Object(merged))
+        center
+            .borrow()
+            .updated_options(shared, extension, id, message)
     });
     let Some(options) = merged else {
         return Ok(Value::Bool(false));
@@ -268,59 +321,18 @@ fn category(buttons: &[String]) -> String {
 }
 
 pub(crate) fn clear(shared: &Shared, extension: &str, id: &str) -> bool {
-    let removed = CENTER.with(|center| {
-        let mut center = center.borrow_mut();
-        let keys: Vec<String> = center
-            .shown
-            .iter()
-            .filter(|(_, shown)| {
-                shown.extension == extension
-                    && shown.id == id
-                    && std::ptr::eq(shown.shared.as_ptr(), shared)
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &keys {
-            center.shown.remove(key);
-        }
-        keys
-    });
+    let removed = CENTER.with(|center| center.borrow_mut().remove(shared, extension, Some(id)));
     withdraw(&removed);
     !removed.is_empty()
 }
 
 pub(crate) fn all(shared: &Shared, extension: &str) -> Value {
-    CENTER.with(|center| {
-        let ids: serde_json::Map<String, Value> = center
-            .borrow()
-            .shown
-            .values()
-            .filter(|shown| {
-                shown.extension == extension && std::ptr::eq(shown.shared.as_ptr(), shared)
-            })
-            .map(|shown| (shown.id.clone(), Value::Bool(true)))
-            .collect();
-        Value::Object(ids)
-    })
+    CENTER.with(|center| center.borrow().all(shared, extension))
 }
 
 /// The extension was unloaded; its notifications go with it.
 pub(crate) fn forget(shared: &Shared, extension: &str) {
-    let removed = CENTER.with(|center| {
-        let mut center = center.borrow_mut();
-        let keys: Vec<String> = center
-            .shown
-            .iter()
-            .filter(|(_, shown)| {
-                shown.extension == extension && std::ptr::eq(shown.shared.as_ptr(), shared)
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in &keys {
-            center.shown.remove(key);
-        }
-        keys
-    });
+    let removed = CENTER.with(|center| center.borrow_mut().remove(shared, extension, None));
     withdraw(&removed);
 }
 
@@ -549,5 +561,85 @@ impl Drop for SystemNotice {
     fn drop(&mut self) {
         let _ = CENTER.try_with(|c| c.borrow_mut().pages.remove(&self.0));
         withdraw(std::slice::from_ref(&self.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_and_update_use_only_the_callers_options() {
+        let first = Rc::new(0u8);
+        let other = Rc::new(0u8);
+        let mut center = Center::new();
+        let private = json!({"title": "first"});
+        let (mail, _) = center.create(&first, "mail", "n1", &private);
+        let change = json!({"options": {"message": "changed"}});
+        assert!(center
+            .updated_options(&other, "mail", "n1", &change)
+            .is_none());
+        assert!(center
+            .updated_options(&first, "calendar", "n1", &change)
+            .is_none());
+
+        let (parallel, _) = center.create(&other, "mail", "n1", &json!({"title": "other"}));
+        let (calendar, _) = center.create(&first, "calendar", "n1", &Value::Null);
+        assert_ne!(mail, parallel);
+        assert_ne!(mail, calendar);
+        assert_eq!(
+            center.create(&first, "mail", "n1", &json!({"title": "new"})),
+            (mail, None)
+        );
+        assert_eq!(
+            center.updated_options(&first, "mail", "n1", &change),
+            Some(json!({"title": "new", "message": "changed"}))
+        );
+        assert_eq!(
+            center.updated_options(&other, "mail", "n1", &change),
+            Some(json!({"title": "other", "message": "changed"}))
+        );
+    }
+
+    #[test]
+    fn clearing_and_unloading_leave_identical_ids_in_other_profiles_and_extensions_alone() {
+        let first = Rc::new(0u8);
+        let other = Rc::new(0u8);
+        let mut center = Center::new();
+        center.create(&other, "mail", "n1", &Value::Null);
+        center.create(&first, "calendar", "n1", &Value::Null);
+        let (one, _) = center.create(&first, "mail", "n1", &Value::Null);
+        let (two, _) = center.create(&first, "mail", "n2", &Value::Null);
+        assert_eq!(center.all(&other, "mail"), json!({"n1": true}));
+        assert_eq!(center.remove(&first, "mail", Some("n1")), [one]);
+        assert!(center.remove(&first, "mail", Some("n1")).is_empty());
+        assert_eq!(center.all(&first, "mail"), json!({"n2": true}));
+        assert_eq!(center.remove(&first, "mail", None), [two]);
+        assert_eq!(center.all(&first, "mail"), json!({}));
+        assert_eq!(center.all(&other, "mail"), json!({"n1": true}));
+        assert_eq!(center.all(&first, "calendar"), json!({"n1": true}));
+    }
+
+    #[test]
+    fn only_the_oldest_notification_of_the_full_profile_and_extension_is_evicted() {
+        let first = Rc::new(0u8);
+        let other = Rc::new(0u8);
+        let mut center = Center::new();
+        center.create(&other, "mail", "first", &Value::Null);
+        center.create(&first, "calendar", "first", &Value::Null);
+        let (oldest, _) = center.create(&first, "mail", "first", &Value::Null);
+        for n in 1..MAX_PER_EXTENSION {
+            let (_, evicted) = center.create(&first, "mail", &n.to_string(), &Value::Null);
+            assert!(evicted.is_none());
+        }
+        let replacement = center.create(&first, "mail", "first", &json!({"title": "new"}));
+        assert_eq!(replacement, (oldest.clone(), None));
+        let (_, evicted) = center.create(&first, "mail", "extra", &Value::Null);
+        assert_eq!(evicted, Some(oldest));
+        assert_eq!(center.all(&other, "mail"), json!({"first": true}));
+        assert_eq!(center.all(&first, "calendar"), json!({"first": true}));
+        let left = center.all(&first, "mail");
+        assert!(left.get("first").is_none());
+        assert_eq!(left.as_object().unwrap().len(), MAX_PER_EXTENSION);
     }
 }
