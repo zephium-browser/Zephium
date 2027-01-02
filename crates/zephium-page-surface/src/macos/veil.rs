@@ -11,33 +11,20 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-/// The outline of what hangs from the window's upper edge: a line with hollow
-/// shoulders, and a smaller piece beneath it.
+/// The outline of what hangs from the window's upper edge: one shape with
+/// hollow shoulders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hung {
-    /// The line, without its shoulders.
+    /// Without its shoulders.
     pub wide: f64,
     pub high: f64,
     pub shoulder: f64,
     pub round: f64,
-    pub piece: Option<Piece>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Piece {
-    pub wide: f64,
-    pub high: f64,
-    pub round: f64,
-    /// How round it is where it leaves the line.
-    pub turn: f64,
 }
 
 impl Hung {
     fn size(&self) -> NSSize {
-        NSSize::new(
-            self.wide + self.shoulder * 2.,
-            self.high + self.piece.map_or(0., |piece| piece.high),
-        )
+        NSSize::new(self.wide + self.shoulder * 2., self.high)
     }
 
     /// Counted from the upper left corner, down.
@@ -58,22 +45,6 @@ impl Hung {
         turn((left, 0.), (left, s), s);
         to(left, foot - r);
         turn((left, foot), (left + r, foot), r);
-        if let Some(piece) = self.piece.filter(|piece| piece.high > 1.) {
-            // One that has hardly come out has as much of its turns as there
-            // is room for.
-            let part = (piece.high / (piece.round + piece.turn)).min(1.);
-            let (r, t) = (piece.round * part, piece.turn * part);
-            let a = left + (self.wide - piece.wide) / 2.;
-            let (b, end) = (a + piece.wide, foot + piece.high);
-            to(a - t, foot);
-            turn((a, foot), (a, foot + t), t);
-            to(a, end - r);
-            turn((a, end), (a + r, end), r);
-            to(b - r, end);
-            turn((b, end), (b, end - r), r);
-            to(b, foot + t);
-            turn((b, foot), (b + t, foot), t);
-        }
         to(right - r, foot);
         turn((right, foot), (right, foot - r), r);
         to(right, s);
@@ -155,18 +126,12 @@ mod tests {
 
     /// Draws the mask and looks where it covers.
     #[test]
-    fn the_mask_is_the_line_its_shoulders_and_the_piece() {
+    fn the_mask_is_one_shape_with_its_shoulders() {
         let shape = Hung {
             wide: 640.,
-            high: 40.,
+            high: 82.,
             shoulder: 10.,
             round: 18.,
-            piece: Some(Piece {
-                wide: 560.,
-                high: 42.,
-                round: 18.,
-                turn: 12.,
-            }),
         };
         let data = shape.image().TIFFRepresentation().unwrap();
         let drawn = NSBitmapImageRep::imageRepWithData(&data).unwrap();
@@ -175,13 +140,10 @@ mod tests {
             let (x, y) = ((x * scale) as isize, (y * scale) as isize);
             drawn.colorAtX_y(x, y).unwrap().alphaComponent() > 0.5
         };
-        // The line, its shoulders at the window's edge and its round foot.
+        // Its shoulders at the window's edge, and all of it down to its foot.
         assert!(covers(330., 20.) && covers(8., 0.5) && covers(652., 0.5));
         assert!(!covers(3., 8.) && !covers(657., 8.));
-        assert!(!covers(11., 39.) && !covers(648., 39.));
-        // The piece, hollow where it leaves the line and round at its foot.
-        assert!(covers(330., 78.) && covers(49., 41.) && covers(611., 41.));
-        assert!(!covers(41., 50.) && !covers(30., 60.));
-        assert!(!covers(51., 81.) && !covers(608., 81.));
+        assert!(covers(12., 40.) && covers(648., 40.) && covers(330., 80.));
+        assert!(!covers(11., 81.) && !covers(648., 81.));
     }
 }

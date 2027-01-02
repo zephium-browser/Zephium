@@ -582,8 +582,13 @@ fn same_tab(a: &url::Url, b: &url::Url) -> bool {
     tab(a) == tab(b)
 }
 
-fn configured() -> Option<ConfiguredServer> {
-    ConfiguredServer::new(&std::env::var("ZEPHIUM_SEARCH_ORIGIN").ok()?).ok()
+fn configured(partition: Partition) -> Option<ConfiguredServer> {
+    let address = std::env::var("ZEPHIUM_SEARCH_ORIGIN").ok()?;
+    // A development copy that keeps things asks the local service or none.
+    if crate::launch::development() && !matches!(partition, Partition::Ephemeral(_)) {
+        runs::local_address(&address)?;
+    }
+    ConfiguredServer::new(&address).ok()
 }
 
 /// Zephium's own service: the configured one, else that of the signed-in
@@ -730,6 +735,7 @@ pub struct Search {
     settings: crate::owner::Feed<crate::settings::Settings>,
     /// The profile's way to the network, its proxy included.
     pub(super) routes: RouteSource,
+    asking: Asking,
     /// Open sources that know of a thing by its name, for no private window.
     pub(super) known: Option<Arc<zephium_known::Known>>,
     atlas: Option<Arc<zephium_atlas::Atlas>>,
@@ -769,6 +775,7 @@ impl Search {
             known: runs::known::of(&profile.dir.path, routes.clone(), profile.private),
             atlas: runs::known::atlas(&profile.dir.path, routes.clone(), profile.private),
             routes,
+            asking: Asking::default(),
         }
     }
     /// Who draws maps. In a private window nobody is told which part of the
@@ -894,14 +901,14 @@ impl Search {
     }
 
     pub fn offers_deeper(&self) -> bool {
-        !self.private && configured().is_some()
+        !self.private && configured(self.partition).is_some()
     }
 
     async fn service(&self) -> Option<Service> {
         if self.private {
             return None;
         }
-        if let Some(server) = configured() {
+        if let Some(server) = configured(self.partition) {
             return Some(Service::Configured(server.by(self.routes.clone())));
         }
         if !self.account {
@@ -1026,7 +1033,7 @@ impl Search {
             } else {
                 Access::Ordinary
             },
-            || configured().map(|server| server.by(self.routes.clone())),
+            || configured(self.partition).map(|server| server.by(self.routes.clone())),
             update,
         )
         .await
@@ -1185,14 +1192,7 @@ impl Search {
     /// What the person's search engine goes on with, as it answers.
     async fn completions(&self, url: url::Url) -> zephium_search::Result<Vec<u8>> {
         use zephium_search::Error;
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(2));
-        let mut response = self
-            .routes
-            .client(client)
-            .await
+        let mut response = (self.asking.client(&self.routes).await)
             .map_err(|_| Error::Unavailable)?
             .get(url)
             .header("Accept", "application/json")
@@ -1211,6 +1211,53 @@ impl Search {
         }
         Ok(bytes)
     }
+}
+
+/// The client suggestions are asked with, kept while the way out is the
+/// same, so that each word typed is not a connection set up again.
+#[derive(Clone, Default)]
+struct Asking {
+    kept: Arc<Mutex<Option<Way>>>,
+    #[cfg(test)]
+    made: Arc<AtomicU64>,
+}
+/// A client, and whether the way it was made for has changed since.
+type Way = (
+    tokio::sync::watch::Receiver<zephium_public_fetch::PublicRoute>,
+    reqwest::Client,
+);
+
+impl Asking {
+    async fn client(
+        &self,
+        routes: &RouteSource,
+    ) -> std::result::Result<reqwest::Client, zephium_public_fetch::ReadRefusal> {
+        routes.settled().await;
+        let kept = || self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((way, client)) = &*kept()
+            && !way.has_changed().unwrap_or(true)
+        {
+            return Ok(client.clone());
+        }
+        // Taken before it is made, so a change during the making is seen.
+        let way = routes.changed();
+        let builder = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2));
+        let client = routes.client(builder).await?;
+        #[cfg(test)]
+        self.made.fetch_add(1, Ordering::Relaxed);
+        *kept() = Some((way, client.clone()));
+        Ok(client)
+    }
+}
+
+/// Says why a chosen result wasn't opened, and never which: its address is
+/// what the person looked for.
+fn unfollowed(why: &str) -> Option<url::Url> {
+    eprintln!("A search result wasn’t followed: {why}.");
+    None
 }
 
 #[derive(Clone)]
@@ -1304,28 +1351,35 @@ impl WorkspaceSearch {
             }
         };
         let read = tokio::time::timeout(Duration::from_secs(20), turn).await;
-        let (_lease, _send, recv) = read.ok()??;
+        let Some((_lease, _send, recv)) = read.ok().flatten() else {
+            return unfollowed("no hidden page for it");
+        };
         let follow = async {
             while let Ok(event) = recv.recv().await {
                 if !active() {
-                    return None;
+                    return Err("the search was left");
                 }
                 match event {
                     EngineEvent::PresentationPending { url, .. } => {
                         if url != link.as_str() {
-                            return zephium_search::result_destination(&url);
+                            return zephium_search::result_destination(&url)
+                                .ok_or("it led somewhere that is no page");
                         }
                     }
                     EngineEvent::LoadingChanged { .. } => (),
-                    _ => return None,
+                    EngineEvent::NavigationBlocked { .. } => return Err("blocked"),
+                    EngineEvent::NavigationFailureReported { .. } => return Err("it didn’t load"),
+                    EngineEvent::Crashed { .. } => return Err("its page stopped"),
+                    _ => return Err("no page could be made"),
                 }
             }
-            None
+            Err("closed for another read")
         };
-        tokio::time::timeout(Duration::from_secs(5), follow)
-            .await
-            .ok()
-            .flatten()
+        match tokio::time::timeout(Duration::from_secs(5), follow).await {
+            Ok(Ok(destination)) => Some(destination),
+            Ok(Err(why)) => unfollowed(why),
+            Err(_) => unfollowed("no address within five seconds"),
+        }
     }
 
     /// All pictures or videos of what was found, read once when they are asked
@@ -1591,6 +1645,24 @@ mod tests {
     use super::*;
     use zephium_search::{Error, Mode};
 
+    #[tokio::test]
+    async fn suggestions_are_asked_with_one_client_while_the_way_out_stands() {
+        let routes = RouteSource::new(&tokio::runtime::Handle::current());
+        let through = |port: &str| {
+            let address = format!("proxy.example.com:{port}");
+            zephium_core::proxy::from_settings("http", &address)
+        };
+        routes.set_app_proxy(through("3128"));
+        let asking = Asking::default();
+        for _ in 0..3 {
+            asking.client(&routes).await.unwrap();
+        }
+        assert_eq!(asking.made.load(Ordering::Relaxed), 1);
+        routes.set_app_proxy(through("3129"));
+        asking.client(&routes).await.unwrap();
+        assert_eq!(asking.made.load(Ordering::Relaxed), 2);
+    }
+
     /// An engine that wants its cookie question answered first.
     struct AskingPage;
     impl ResultsSource for AskingPage {
@@ -1694,7 +1766,7 @@ mod tests {
         assert!(std::env::var("ZEPHIUM_SEARCH_ORIGIN")
             .unwrap()
             .starts_with("http://127.0.0.1:"));
-        let server = configured().unwrap();
+        let server = configured(Partition::Ephemeral(1.into())).unwrap();
         let map = Request::new("rust async runtime", Mode::Everything);
         let agent = runs::agent_search(
             "Look deeper: model text".into(),
@@ -1711,7 +1783,13 @@ mod tests {
             };
             let (subject, reader) = tokio::time::timeout(
                 Duration::from_secs(2),
-                dispatch(page, request, Access::Ordinary, configured, |_| {}),
+                dispatch(
+                    page,
+                    request,
+                    Access::Ordinary,
+                    || configured(Partition::Ephemeral(1.into())),
+                    |_| {},
+                ),
             )
             .await
             .unwrap()
@@ -1865,7 +1943,13 @@ mod tests {
             reader: &engine,
             engine: SearchEngine::Google,
         };
-        let private = dispatch(page, request, Access::Private, configured, |_| panic!());
+        let private = dispatch(
+            page,
+            request,
+            Access::Private,
+            || configured(Partition::Ephemeral(1.into())),
+            |_| panic!(),
+        );
         assert!(matches!(private.await, Err(Error::Refused)));
     }
 }

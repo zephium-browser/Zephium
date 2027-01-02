@@ -26,7 +26,7 @@ pub(super) fn clear(stage: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn free(root: &Path) -> Result<u64> {
+pub(crate) fn free(root: &Path) -> Result<u64> {
     use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
     let path = CString::new(root.as_os_str().as_bytes()).map_err(|_| FAILED)?;
     let mut stat = MaybeUninit::<libc::statfs>::uninit();
@@ -40,7 +40,7 @@ fn free(root: &Path) -> Result<u64> {
     Ok(stat.f_bavail.saturating_mul(u64::from(stat.f_bsize)))
 }
 #[cfg(windows)]
-fn free(root: &Path) -> Result<u64> {
+pub(crate) fn free(root: &Path) -> Result<u64> {
     use windows::{core::HSTRING, Win32::Storage::FileSystem::GetDiskFreeSpaceExW};
     let mut available = 0;
     // SAFETY: valid directory and caller-owned output for this call.

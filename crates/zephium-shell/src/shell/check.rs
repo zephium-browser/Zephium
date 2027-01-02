@@ -13,6 +13,7 @@ mod front;
 #[cfg(target_os = "macos")]
 mod hand;
 mod home;
+mod lasts;
 mod left;
 mod live;
 mod look;
@@ -1276,6 +1277,11 @@ pub async fn run<H: Capture>(
         .context("no workspace")?;
     #[cfg(feature = "measure")]
     println!("MEASURE scenes");
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("lasts") {
+        check.lasts().await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("documents") {
         check.documents().await?;
         println!("PASS journey complete");

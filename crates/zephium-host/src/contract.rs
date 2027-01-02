@@ -1223,8 +1223,11 @@ impl Window {
                 if private {
                     return Err(Failure::Service);
                 }
-                if temporary {
-                    runs::local_service().ok_or(Failure::Service)?;
+                let local = runs::local_service().is_some();
+                if temporary && !local {
+                    return Err(Failure::Service);
+                }
+                if local {
                     return Service::local(8787, &ResourceId::generate().to_string());
                 }
                 keys::read_before(

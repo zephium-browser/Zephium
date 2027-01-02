@@ -833,10 +833,33 @@ impl Shell {
         true
     }
 
+    /// No key acts on a row that cannot be seen. It is brought back into
+    /// sight instead, and the next press acts on it.
+    fn brings_back(&mut self, of: Of, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.listed(of).at else {
+            return false;
+        };
+        let line = match of {
+            Of::Bookmarks => self.bookmark_line(at),
+            _ => self.listed(of).drawn_by(at),
+        };
+        let list = &self.listed(of).list;
+        let view = list.viewport_bounds();
+        let seen = list.bounds_for_item(line);
+        if seen.is_some_and(|row| view.contains(&row.center())) {
+            return false;
+        }
+        list.scroll_to_reveal_item(line);
+        cx.notify();
+        true
+    }
+
     /// Return on the search line opens the first thing found.
     fn open_first(&mut self, of: Of, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.listed(of).at.is_none() {
             self.listed_mut(of).at = self.rows_to_choose(of).first().copied();
+        } else if self.brings_back(of, cx) {
+            return;
         }
         self.open_chosen(of, new, window, cx);
     }
@@ -903,8 +926,18 @@ impl Shell {
         } else {
             1
         };
+        let shifts = k.modifiers.alt && of == Of::Bookmarks;
+        let acts = match k.key.as_str() {
+            "enter" | "backspace" | "delete" => true,
+            "up" | "down" => shifts,
+            _ => false,
+        };
+        if acts && self.brings_back(of, cx) {
+            cx.stop_propagation();
+            return;
+        }
         match k.key.as_str() {
-            "up" | "down" if k.modifiers.alt && of == Of::Bookmarks => {
+            "up" | "down" if shifts => {
                 self.shift_bookmark(if k.key == "up" { -1 } else { 1 }, cx);
             }
             "left" if several || across > 1 => self.step(of, -1, cx),
@@ -977,7 +1010,12 @@ impl Shell {
         };
         let state = self.listed(of).list.clone();
         let body = match none {
-            Some(none) => div().w(wide).mx_auto().child(none).into_any_element(),
+            Some(none) => div()
+                .w(wide)
+                .h_full()
+                .mx_auto()
+                .child(none)
+                .into_any_element(),
             None => gpui::list(
                 state,
                 cx.processor(move |this, n, window, cx| {
@@ -1126,5 +1164,63 @@ impl Listed {
             self.to_top();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::bench::Bench;
+    use zephium_core::ports::store::ImportedVisit;
+
+    fn draw(b: &mut Bench) -> anyhow::Result<()> {
+        for _ in 0..3 {
+            b.cx.run_until_parked();
+            b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_brings_a_row_out_of_sight_back_before_it_acts_on_it() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            let now = jiff::Timestamp::now().as_second();
+            let visits = (0..80_i64).map(|n| {
+                let visit = ImportedVisit {
+                    url: format!("https://site{n}.example/"),
+                    title: format!("Page {n}"),
+                    visited_at: now - n,
+                };
+                (visit, None, String::new())
+            });
+            let visits = visits.collect();
+            b.update(|s, _, _| s.store.link.seed_visits(visits))?;
+            b.update(|s, _, cx| s.show_panel(Some(Panel::History), cx))?;
+            b.settle(|_| true, |s| s.rows_to_choose(Of::History).len() >= 40)?;
+            draw(b)?;
+            let press = |b: &mut Bench| -> anyhow::Result<()> {
+                let key = gpui::Keystroke::parse("delete")?;
+                b.update(|s, w, cx| {
+                    let focus = &s.places.hands.at(At::List(Of::History)).focus;
+                    focus.clone().expect("the list takes keys").focus(w, cx);
+                })?;
+                draw(b)?;
+                b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+                draw(b)
+            };
+            let rows = b.read(|s| s.rows_to_choose(Of::History).len());
+            b.update(|s, _, cx| {
+                s.step(Of::History, 1, cx);
+                let last = *s.rows_to_choose(Of::History).last().expect("rows");
+                s.listed(Of::History).list.scroll_to_reveal_item(last);
+                cx.notify();
+            })?;
+            draw(b)?;
+            press(b)?;
+            assert_eq!(b.read(|s| s.rows_to_choose(Of::History).len()), rows);
+            // It is there to be seen now, and the key takes it.
+            press(b)?;
+            b.settle(|_| true, |s| s.rows_to_choose(Of::History).len() < rows)
+        })
     }
 }

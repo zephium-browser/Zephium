@@ -18,7 +18,7 @@ pub(super) use guest::Guests;
 pub use pages::public_page;
 pub(super) use real::Sites;
 mod model;
-pub(crate) use model::local_service;
+pub(crate) use model::{local_address, local_service};
 #[cfg(debug_assertions)]
 pub mod replay;
 

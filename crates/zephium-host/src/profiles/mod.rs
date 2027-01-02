@@ -173,6 +173,7 @@ fn settle(
     }
     // Its passwords, and the key to them.
     if !forget(target)
+        || !store.forget_copies()
         || !cleaned
         || store.finalize_profile_deletion(target, Instant::now() + Duration::from_secs(8))
             != ProfileDeletionFinalizeOutcome::Completed

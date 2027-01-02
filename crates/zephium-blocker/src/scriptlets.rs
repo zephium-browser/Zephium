@@ -21,6 +21,7 @@ use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
 use adblock::Engine;
 use base64::Engine as _;
 
+mod answers;
 mod object_query;
 
 /// The permission `trusted-*` scriptlets need and only uBO's lists grant.
@@ -354,11 +355,31 @@ const ZEPHIUM_SCRIPTLETS: &[Scriptlet] = &[
     },
 ];
 
+/// What a set of rules can call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Library {
+    /// The ad and tracker lists.
+    Lists,
+    /// The rules against questions about cookies: what answers them too.
+    Answers,
+}
+
+impl Library {
+    fn more(self, all: &'static [Scriptlet]) -> &'static [Scriptlet] {
+        match self {
+            Self::Lists => &[],
+            Self::Answers => all,
+        }
+    }
+}
+
 /// Every library function, with the permission a rule needs to call it.
-fn library() -> impl Iterator<Item = (&'static Scriptlet, PermissionMask)> {
+fn library(which: Library) -> impl Iterator<Item = (&'static Scriptlet, PermissionMask)> {
     HELPERS
         .iter()
+        .chain(which.more(answers::HELPERS))
         .chain(SCRIPTLETS)
+        .chain(which.more(answers::SCRIPTLETS))
         .map(|scriptlet| {
             let permission = if scriptlet.trusted {
                 TRUSTED
@@ -392,8 +413,8 @@ fn declaration(text: &str) -> std::borrow::Cow<'_, str> {
     text.into()
 }
 
-fn resources(source: &mut String) -> Vec<Resource> {
-    library()
+fn resources(which: Library, source: &mut String) -> Vec<Resource> {
+    library(which)
         .map(|(scriptlet, permission)| Resource {
             name: scriptlet.name.to_owned(),
             aliases: scriptlet
@@ -425,12 +446,58 @@ fn resources(source: &mut String) -> Vec<Resource> {
         .collect()
 }
 
+/// The functions in `names`, each with what it needs, in library order. Every
+/// page reads them, so none is there that no rule calls.
+fn called(which: Library, names: &[String]) -> String {
+    let all: Vec<_> = library(which)
+        .map(|(one, _)| (one, function_text(one.source)))
+        .collect();
+    let mut wanted: BTreeSet<&str> = all
+        .iter()
+        .filter(|(_, text)| {
+            let name = text
+                .strip_prefix("function ")
+                .and_then(|s| s.split_once('('));
+            name.is_some_and(|(name, _)| names.iter().any(|one| one == name))
+        })
+        .map(|(one, _)| one.name)
+        .collect();
+    loop {
+        let more: Vec<&str> = all
+            .iter()
+            .filter(|(one, _)| wanted.contains(one.name))
+            .flat_map(|(one, _)| one.dependencies.iter().copied())
+            .filter(|name| !wanted.contains(name))
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        wanted.extend(more);
+    }
+    let texts = all
+        .iter()
+        .filter(|(one, _)| wanted.contains(one.name))
+        .map(|(_, text)| text.as_str());
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+/// The program for a question no list knows, which runs in every frame.
+pub(crate) fn question() -> String {
+    format!(
+        "(() => {{\n{}\n{}\n{}\nzephiumRefuseQuestion();\n}})();\n",
+        function_text(answers::CHOICE),
+        function_text(answers::NOTICE),
+        function_text(answers::QUESTION),
+    )
+}
+
 /// Whether the library has a scriptlet by this rule name.
-fn known(name: &str) -> bool {
+fn known(which: Library, name: &str) -> bool {
     let name = name.strip_suffix(".js").unwrap_or(name);
     SCRIPTLETS
         .iter()
         .chain(ZEPHIUM_SCRIPTLETS)
+        .chain(which.more(answers::SCRIPTLETS))
         .any(|scriptlet| {
             std::iter::once(scriptlet.name)
                 .chain(scriptlet.aliases.iter().copied())
@@ -506,10 +573,14 @@ fn split(line: &str) -> Option<(bool, &str, &str)> {
 }
 
 pub(crate) fn classify(line: &str) -> Kind {
-    classify_with_keys(line, |_| {})
+    classify_for(Library::Lists, line)
 }
 
-fn classify_with_keys(line: &str, admit: impl FnOnce(Vec<String>)) -> Kind {
+pub(crate) fn classify_for(which: Library, line: &str) -> Kind {
+    classify_with_keys(which, line, |_| {})
+}
+
+fn classify_with_keys(which: Library, line: &str, admit: impl FnOnce(Vec<String>)) -> Kind {
     let Some((exception, domains, body)) = split(line) else {
         return Kind::None;
     };
@@ -558,7 +629,7 @@ fn classify_with_keys(line: &str, admit: impl FnOnce(Vec<String>)) -> Kind {
     }
     admit(keys);
     Kind::Rule {
-        unknown: !exception && !known(name),
+        unknown: !exception && !known(which, name),
         substituted: !exception
             && matches!(
                 bare,
@@ -1034,6 +1105,97 @@ fn entity_keys(labels: &[&str]) -> Vec<String> {
 /// The same hash, in the page.
 const PAGE_HASH: &str = "const fnv = (key, offset) => { let hash = offset; for (let i = 0; i < key.length; i++) { hash = Math.imul(hash ^ key.charCodeAt(i), 16777619); } return hash >>> 0; };\nconst hash = (key) => fnv(key, 2166136261) * 2097152 + (fnv(key, 0x84222325) >>> 11);";
 
+/// The program around the library. Hosts and calls are text that is searched,
+/// not objects and functions: a page reads them in every frame, and almost
+/// every page has none. What is filled in last may hold anything.
+const PROGRAM: &str = r#"(() => {
+$HASH
+const host = location.hostname.replace(/\.$/, '');
+if (host === '') { return; }
+const keys = '$KEYS';
+const find = (key) => {
+const at = keys.indexOf(`;${hash(key).toString(36)}:`);
+if (at < 0) { return undefined; }
+const from = keys.indexOf(':', at) + 1;
+return keys.slice(from, keys.indexOf(';', from));
+};
+const labels = host.split('.');
+let entry;
+for (let i = 0; i < labels.length && entry === undefined; i++) { entry = find(labels.slice(i).join('.')); }
+const second = new Set($SECOND);
+const suffix = (rest) => rest.length === 1 || (rest.length === 2 && second.has(rest[0]));
+for (let i = 0; i < labels.length - 1 && entry === undefined; i++) { if (suffix(labels.slice(i + 1))) { entry = find(labels[i] + '.*'); } }
+if (entry === undefined) { return; }
+(function () {
+$LIBRARY
+const functions = [$NAMES];
+const runs = String.raw`$RUNS`;
+const from = runs.indexOf(`\n${entry}=`) + entry.length + 2;
+for (const [name, ...parts] of JSON.parse(runs.slice(from, runs.indexOf('\n', from)))) { try { functions[name](...parts); } catch (e) { } }
+})();
+})();
+"#;
+
+fn base36(mut number: u64) -> String {
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit((number % 36) as u32, 36).unwrap_or('0'));
+        number /= 36;
+        if number == 0 {
+            return digits.into_iter().rev().collect();
+        }
+    }
+}
+
+/// A host's calls as adblock-rust writes them, as one line of data: each the
+/// place of its function in `names` and its arguments.
+fn as_data(invocations: &str, names: &mut Vec<String>) -> Option<String> {
+    let mut calls = Vec::new();
+    for block in invocations.split_inclusive(CALL_END).map(str::trim) {
+        let call = block
+            .strip_suffix(CALL_END)?
+            .trim_end()
+            .strip_prefix("try {")?
+            .trim_start();
+        let (name, arguments) = call.strip_suffix(')')?.split_once('(')?;
+        let mut parts: Vec<serde_json::Value> =
+            serde_json::from_str(&format!("[{arguments}]")).ok()?;
+        let at = names.iter().position(|one| one == name);
+        let at = at.unwrap_or_else(|| {
+            names.push(name.to_owned());
+            names.len() - 1
+        });
+        parts.insert(0, at.into());
+        calls.push(serde_json::Value::from(parts));
+    }
+    let line = serde_json::to_string(&calls).ok()?;
+    // Inside a template nothing else has a meaning.
+    Some(line.replace('`', "\\u0060").replace("${", "\\u0024{"))
+}
+
+/// The calls in a program, written as calls, for tests and review.
+#[doc(hidden)]
+pub fn scriptlet_calls(program: &str) -> String {
+    let between = |from: &str, to: &str| {
+        let (_, rest) = program.split_once(from)?;
+        rest.split_once(to).map(|(text, _)| text)
+    };
+    let names = between("const functions = [", "];").unwrap_or_default();
+    let names: Vec<&str> = names.split(',').collect();
+    let runs = between("const runs = String.raw`", "`;").unwrap_or_default();
+    let mut all = String::new();
+    for (_, line) in runs.lines().filter_map(|line| line.split_once('=')) {
+        let calls: Vec<Vec<serde_json::Value>> = serde_json::from_str(line).unwrap_or_default();
+        for call in calls {
+            let at = call.first().and_then(serde_json::Value::as_u64);
+            let name = at.and_then(|at| names.get(at as usize)).unwrap_or(&"?");
+            let parts: Vec<String> = call[1..].iter().map(ToString::to_string).collect();
+            writeln!(all, "{name}({})", parts.join(", ")).unwrap();
+        }
+    }
+    all
+}
+
 /// The program every frame runs, built from the admitted rules.
 pub(crate) struct Program {
     pub(crate) script: Arc<str>,
@@ -1046,6 +1208,13 @@ pub(crate) struct Program {
 }
 
 pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::CosmeticError> {
+    build_for(Library::Lists, rules)
+}
+
+pub(crate) fn build_for(
+    which: Library,
+    rules: &[ScriptletRule],
+) -> Result<Option<Program>, crate::CosmeticError> {
     if rules.len() > MAX_RULES {
         return Err(crate::CosmeticError::ResourceLimit);
     }
@@ -1057,7 +1226,7 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
         }
         // A stored policy is admitted again, so it cannot run what compiling
         // it would have left out.
-        let kind = classify_with_keys(&rule.line, |domains| keys.extend(domains));
+        let kind = classify_with_keys(which, &rule.line, |domains| keys.extend(domains));
         if !matches!(kind, Kind::Rule { .. }) {
             return Err(crate::CosmeticError::InvalidPolicy);
         }
@@ -1085,7 +1254,7 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     }
     let mut engine = Engine::new_with_filter_set(filters);
     let mut source = String::new();
-    engine.use_resources(resources(&mut source));
+    engine.use_resources(resources(which, &mut source));
     // A key's entry is what adblock-rust injects on that host; an entity is
     // asked about under a suffix no rule names.
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
@@ -1153,28 +1322,28 @@ pub(crate) fn build(rules: &[ScriptletRule]) -> Result<Option<Program>, crate::C
     for (invocations, index) in calls {
         ordered[index] = invocations;
     }
-    let mut entries = String::new();
+    let mut keys = String::from(";");
     for (hash, index) in &table {
-        if !entries.is_empty() {
-            entries.push(',');
-        }
-        write!(entries, "[{hash},{index}]").unwrap();
+        write!(keys, "{}:{};", base36(*hash), base36(*index as u64)).unwrap();
     }
-    let mut runs = String::new();
-    for invocations in &ordered {
-        if !runs.is_empty() {
-            runs.push_str(",\n");
-        }
-        write!(runs, "function () {{\n{invocations}\n}}").unwrap();
+    let mut names = Vec::new();
+    let mut runs = String::from("\n");
+    for (index, invocations) in ordered.iter().enumerate() {
+        let calls = as_data(invocations, &mut names).ok_or(crate::CosmeticError::InvalidPolicy)?;
+        writeln!(runs, "{}={calls}", base36(index as u64)).unwrap();
+    }
+    if which == Library::Answers {
+        source = called(which, &names);
     }
     let second = serde_json::to_string(SUFFIX_SECOND_LABELS)
         .map_err(|_| crate::CosmeticError::InvalidPolicy)?;
-    let script = format!(
-        "(() => {{\n{PAGE_HASH}\nconst table = new Map([{}]);\nconst host = location.hostname.replace(/\\.$/, '');\nif (host === '') {{ return; }}\nconst labels = host.split('.');\nlet entry;\nfor (let i = 0; i < labels.length && entry === undefined; i++) {{ entry = table.get(hash(labels.slice(i).join('.'))); }}\nconst second = new Set({second});\nconst suffix = (rest) => rest.length === 1 || (rest.length === 2 && second.has(rest[0]));\nfor (let i = 0; i < labels.length - 1 && entry === undefined; i++) {{ if (suffix(labels.slice(i + 1))) {{ entry = table.get(hash(labels[i] + '.*')); }} }}\nif (entry === undefined) {{ return; }}\n(function () {{\n{}\nconst runs = [{}];\nruns[entry]();\n}})();\n}})();\n",
-        entries,
-        source,
-        runs,
-    );
+    let script = PROGRAM
+        .replace("$HASH", PAGE_HASH)
+        .replace("$SECOND", &second)
+        .replace("$NAMES", &names.join(","))
+        .replace("$LIBRARY", &source)
+        .replace("$KEYS", &keys)
+        .replace("$RUNS", &runs);
     if script.len() > MAX_PROGRAM_BYTES {
         return Err(crate::CosmeticError::ResourceLimit);
     }
@@ -1209,10 +1378,10 @@ mod tests {
         use adblock::resources::{InMemoryResourceStorage, ResourceStorage};
 
         let mut source = String::new();
-        let compact = resources(&mut source);
+        let compact = resources(Library::Lists, &mut source);
         let mut full = compact.clone();
         let mut bodies = Vec::new();
-        for (resource, (scriptlet, _)) in full.iter_mut().zip(library()) {
+        for (resource, (scriptlet, _)) in full.iter_mut().zip(library(Library::Lists)) {
             let body = function_text(scriptlet.source);
             resource.content = base64::engine::general_purpose::STANDARD.encode(&body);
             bodies.push(body);
@@ -1223,7 +1392,7 @@ mod tests {
         };
         let full = storage(full);
         let compact = storage(compact);
-        for (scriptlet, _) in library() {
+        for (scriptlet, _) in library(Library::Lists) {
             for name in std::iter::once(scriptlet.name).chain(scriptlet.aliases.iter().copied()) {
                 let call = format!("{name}, foo.bar, 'one, two'");
                 for permission in [PermissionMask::default(), TRUSTED, ZEPHIUM] {
@@ -1295,7 +1464,7 @@ mod tests {
                 "{helper}"
             );
         }
-        assert!(program.script.contains(r#"zephiumJsonPruneFetchResponse("adPlacements adSlots playerResponse.adPlacements", "", "propsToMatch", "/\\/player(\\?|$)/")"#));
+        assert!(scriptlet_calls(&program.script).contains(r#"zephiumJsonPruneFetchResponse("adPlacements adSlots playerResponse.adPlacements", "", "propsToMatch", "/\\/player(\\?|$)/")"#));
     }
 
     #[test]
@@ -1317,9 +1486,7 @@ mod tests {
         assert_eq!(program.hosts, 2);
         assert_eq!(program.calls, 2);
         assert!(program.script.contains("function zephiumSetConstant("));
-        assert!(program
-            .script
-            .contains("ytInitialPlayerResponse.adPlacements"));
+        assert!(scriptlet_calls(&program.script).contains("ytInitialPlayerResponse.adPlacements"));
         assert_eq!(
             program
                 .script
@@ -1355,7 +1522,7 @@ mod tests {
         assert_eq!(program.hosts, 1);
         assert!(program
             .script
-            .contains(&format!("[{},0]", key_hash("youtube.*"))));
+            .contains(&format!(";{}:0;", base36(key_hash("youtube.*")))));
     }
 
     #[test]
@@ -1572,8 +1739,8 @@ mod tests {
         ])
         .unwrap()
         .unwrap();
-        assert!(program.script.contains(r#"zephiumTrustedReplaceXhrResponse("/\"adPlacements.*?(\"adSlots\"|\"adBreakHeartbeatParams\")/gms", "$1", "/\\/player(?:\\?.+)?$/")"#));
-        assert!(program.script.contains(
+        assert!(scriptlet_calls(&program.script).contains(r#"zephiumTrustedReplaceXhrResponse("/\"adPlacements.*?(\"adSlots\"|\"adBreakHeartbeatParams\")/gms", "$1", "/\\/player(?:\\?.+)?$/")"#));
+        assert!(scriptlet_calls(&program.script).contains(
             r#"zephiumTrustedReplaceFetchResponse("\"adPlacements\"", "\"no_ads\"", "player?")"#
         ));
         assert_eq!(
@@ -1617,7 +1784,7 @@ mod tests {
                 "zephiumTrustedEditInboundObject(\"JSON.stringify\", \"0\", {})",
                 serde_json::to_string(query).unwrap()
             );
-            assert!(program.script.contains(&call), "{line}");
+            assert!(scriptlet_calls(&program.script).contains(&call), "{line}");
         }
     }
 
@@ -1633,9 +1800,9 @@ mod tests {
     #[test]
     fn only_zephium_s_own_rules_call_its_scriptlets_and_never_trusted_ones() {
         let marked = |rules: &[ScriptletRule]| {
-            build(rules)
-                .unwrap()
-                .is_some_and(|program| program.script.contains("zephiumPlayerMarker(\"channel"))
+            build(rules).unwrap().is_some_and(|program| {
+                scriptlet_calls(&program.script).contains("zephiumPlayerMarker(\"channel")
+            })
         };
         assert!(marked(&[marker_rule(ScriptletTrust::Zephium)]));
         assert!(!marked(&[marker_rule(ScriptletTrust::Trusted)]));
@@ -1685,7 +1852,7 @@ mod tests {
         assert_eq!(keep_edited_markers(&mut rules), 1);
         assert_eq!(markers(&rules).as_deref(), Some("channel lactmilli inline"));
         let program = build(&rules).unwrap().unwrap();
-        assert!(program.script.contains(
+        assert!(scriptlet_calls(&program.script).contains(
             r#"zephiumPlayerMarker("channel lactmilli inline", "buffer_health_seconds=0.00 s|resolution=0x0", "debug_info^=SSAP, AD", "1000""#
         ));
 
@@ -1865,15 +2032,12 @@ mod tests {
         let untrusted = build(&[rule(bypass, false), rule(xhr, false)])
             .unwrap()
             .unwrap();
-        assert!(!untrusted
-            .script
-            .contains("zephiumTrustedPreventDomBypass(\""));
-        assert!(untrusted.script.contains(
+        assert!(!scriptlet_calls(&untrusted.script).contains("zephiumTrustedPreventDomBypass(\""));
+        assert!(scriptlet_calls(&untrusted.script).contains(
             r#"zephiumNoXhrIf("/\\/api\\/stats\\/atr\\?.+?&fexp=v1%[-%0-9C]{300,}&/ method:POST")"#
         ));
         let trusted = build(&[rule(bypass, true)]).unwrap().unwrap();
-        assert!(trusted
-            .script
+        assert!(scriptlet_calls(&trusted.script)
             .contains(r#"zephiumTrustedPreventDomBypass("Node.prototype.appendChild", "fetch")"#));
     }
 

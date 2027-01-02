@@ -966,7 +966,7 @@ fn render(
                     let at = match (which, narrow) {
                         ("menu", false) => 1408.,
                         ("menu", true) => 728.,
-                        (_, false) => 1042.,
+                        (_, false) => 1083.,
                         (_, true) => 486.,
                     };
                     let press = |cx: &mut HeadlessAppContext, at: f32, y: f32| {

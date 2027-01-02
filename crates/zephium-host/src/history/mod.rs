@@ -102,6 +102,8 @@ impl HistoryLine {
 }
 const WRITE: &str = "Couldn’t save the change to history.";
 const READ: &str = "Couldn’t refresh history. Try again.";
+pub const COPY_LEFT: &str = "It’s cleared, but an older copy of it is still on this computer. \
+    Clear again to remove that too.";
 const CHOOSE: &str = "Choose a visit, a site or a valid time range.";
 /// What is read first fills any window; what follows is read ahead of it.
 const PAGE: usize = 100;
@@ -340,6 +342,7 @@ impl History {
                     forget(Forgotten::All)?;
                     closed.clear();
                     page.removed = store.clear_history_checked(id, None).ok_or(WRITE)?;
+                    erased(&store)?;
                     page.visits = Visits::default();
                     page.more = false;
                 }
@@ -415,6 +418,7 @@ impl History {
                     page.kept = 0;
                     closed = forget(which.clone())?;
                     page.removed = store.edit_visit(id, edit).ok_or(WRITE)? as u32;
+                    erased(&store)?;
                     page.visits.keep(|v| match &which {
                         Forgotten::Site(site) => !of_site(site, &v.url),
                         Forgotten::Between(start, end) => {
@@ -443,6 +447,14 @@ impl History {
             }
             Ok(page)
         }))
+    }
+}
+
+/// What was copied before an upgrade goes with what the person clears.
+pub(crate) fn erased(store: &SqliteStore) -> Result<()> {
+    match store.forget_copies() {
+        true => Ok(()),
+        false => Err(COPY_LEFT),
     }
 }
 

@@ -320,7 +320,7 @@ impl WebextHost {
                 None => {
                     let identifier = profile_uuid(profile);
                     (
-                        unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm) },
+                        crate::platform::imp::durable_data_store(&identifier, mtm),
                         Some(identifier),
                     )
                 }
