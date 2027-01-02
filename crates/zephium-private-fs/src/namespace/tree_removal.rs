@@ -207,7 +207,6 @@ fn remove_tree_bounded_platform(
     match removal {
         Ok(report) => {
             let settled = verify_parent_authority(parent).and_then(|()| lease.verify_authority());
-            drop(operation);
             if settled.is_err() {
                 return Err(PrivateFsTransitionError::terminal(
                     terminal_settlement_error(lease),
@@ -224,7 +223,6 @@ fn remove_tree_bounded_platform(
         }
         Err(failure) if failure.mutation_started => {
             let _ = failure.error;
-            drop(operation);
             Err(PrivateFsTransitionError::terminal(
                 terminal_settlement_error(lease),
             ))
@@ -240,8 +238,8 @@ fn remove_tree_bounded_platform(
             }
             let unchanged =
                 verify_core_boundary(core, mode).and_then(|()| lease.verify_authority());
-            drop(operation);
             if unchanged.is_ok() {
+                drop(operation);
                 Err(PrivateFsTransitionError::recoverable(
                     failure.error,
                     directory,
