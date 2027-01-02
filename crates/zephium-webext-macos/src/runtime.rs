@@ -80,6 +80,7 @@ pub(crate) struct Shared {
     pub(crate) offscreen: crate::offscreen::Documents,
     pub(crate) workers: crate::lifetime::Workers,
     pub(crate) access: crate::access::Batches,
+    pub(crate) permission_requests: crate::api::Requests,
     pub(crate) events: crate::events::Hub,
     pub(crate) privacy: crate::privacy::Overrides,
     pub(crate) cookies: crate::cookies::Watch,
@@ -175,6 +176,7 @@ impl Runtime {
             offscreen: Default::default(),
             workers: Default::default(),
             access: Default::default(),
+            permission_requests: Default::default(),
             events: Default::default(),
             privacy: Default::default(),
             cookies: Default::default(),
@@ -849,6 +851,7 @@ fn unload(shared: &Rc<Shared>, controller: &WKWebExtensionController, id: &str) 
     let Some(loaded) = shared.loaded.borrow_mut().remove(id) else {
         return false;
     };
+    shared.permission_requests.forget(id);
     crate::offscreen::close(shared, id);
     crate::worker_gone(shared, id);
     crate::lifetime::forget(shared, id);
@@ -861,7 +864,6 @@ fn unload(shared: &Rc<Shared>, controller: &WKWebExtensionController, id: &str) 
     if let Some(owned) = shared.popouts.borrow_mut().get_mut(id) {
         owned.clear();
     }
-    crate::api::forget(id);
     crate::cookies::refresh(shared);
     let result = unsafe { controller.unloadExtensionContext_error(&loaded.context) }.is_ok();
     // Unloading closes the native background view before settling its waiters.

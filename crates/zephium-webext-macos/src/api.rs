@@ -2,9 +2,11 @@
 //! permissions it doesn't know from the manifest and never grants them, so
 //! these grants live here.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
+use objc2::Message;
 use objc2_web_kit::{WKWebExtension, WKWebExtensionContext};
 use serde_json::{json, Value};
 
@@ -138,14 +140,36 @@ pub(crate) fn state(shared: &Shared, context: &WKWebExtensionContext) -> Value {
     json!({ "granted": granted, "declared": required.into_iter().chain(optional).collect::<Vec<_>>() })
 }
 
-thread_local! {
-    /// Extensions with a permission prompt waiting on the person.
-    static ASKING: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
-}
+#[derive(Default)]
+pub(crate) struct Requests(RefCell<HashMap<String, Rc<()>>>);
 
-/// Lets an unloaded extension ask again once it is back.
-pub(crate) fn forget(extension: &str) {
-    ASKING.with(|asking| asking.borrow_mut().remove(extension));
+impl Requests {
+    fn begin(&self, extension: &str) -> Option<Rc<()>> {
+        let mut pending = self.0.borrow_mut();
+        if pending.contains_key(extension) {
+            return None;
+        }
+        let ticket = Rc::new(());
+        pending.insert(extension.to_owned(), ticket.clone());
+        Some(ticket)
+    }
+
+    fn finish(&self, extension: &str, ticket: &Rc<()>) -> bool {
+        let mut pending = self.0.borrow_mut();
+        if pending
+            .get(extension)
+            .is_some_and(|current| Rc::ptr_eq(current, ticket))
+        {
+            pending.remove(extension);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn forget(&self, extension: &str) {
+        self.0.borrow_mut().remove(extension);
+    }
 }
 
 /// `permissions.request` for browser permissions: only ones the manifest
@@ -157,6 +181,14 @@ pub(crate) fn request(
     done: Box<dyn FnOnce(Result<Value, String>)>,
 ) {
     let id = extension_id(context);
+    if !shared
+        .loaded
+        .borrow()
+        .get(&id)
+        .is_some_and(|loaded| std::ptr::eq(&*loaded.context, context))
+    {
+        return done(Ok(Value::Bool(false)));
+    }
     let wanted = requested(message);
     let (required, optional) = declared(&*unsafe { context.webExtension() });
     if let Some(name) = wanted
@@ -185,23 +217,34 @@ pub(crate) fn request(
     }
     // One question at a time: an extension can't stack prompts behind the
     // one the person is answering.
-    if !ASKING.with(|asking| asking.borrow_mut().insert(id.clone())) {
+    let Some(ticket) = shared.permission_requests.begin(&id) else {
         return done(Err(
             "A permission request is already waiting for an answer.".into(),
         ));
-    }
+    };
     let weak = Rc::downgrade(shared);
     let extension = id.clone();
+    let context = context.retain();
     crate::access::request(
         shared,
         &id,
         missing.clone(),
         Vec::new(),
         Box::new(move |allowed| {
-            ASKING.with(|asking| asking.borrow_mut().remove(&extension));
-            if allowed && let Some(shared) = weak.upgrade() {
-                grant(&shared, &extension, &missing);
-            }
+            let allowed = weak.upgrade().is_some_and(|shared| {
+                let current = shared.permission_requests.finish(&extension, &ticket);
+                let same_context = shared
+                    .loaded
+                    .borrow()
+                    .get(&extension)
+                    .is_some_and(|loaded| std::ptr::eq(&*loaded.context, &*context));
+                if allowed && current && same_context {
+                    grant(&shared, &extension, &missing);
+                    true
+                } else {
+                    false
+                }
+            });
             done(Ok(Value::Bool(allowed)));
         }),
     );
@@ -294,6 +337,29 @@ pub(crate) fn remove(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_access_is_per_profile_and_old_answers_do_not_release_replacements() {
+        let first = super::Requests::default();
+        let other = super::Requests::default();
+        let extension = "same-extension";
+        let original = first.begin(extension).unwrap();
+        let parallel = other.begin(extension).unwrap();
+        assert!(first.begin(extension).is_none());
+        assert!(other.begin(extension).is_none());
+
+        first.forget(extension);
+        let replacement = first.begin(extension).unwrap();
+        assert!(!first.finish(extension, &original));
+        assert!(first.begin(extension).is_none());
+        assert!(other.begin(extension).is_none());
+
+        assert!(first.finish(extension, &replacement));
+        assert!(other.finish(extension, &parallel));
+        assert!(!other.finish(extension, &parallel));
+        assert!(first.begin(extension).is_some());
+        assert!(other.begin(extension).is_some());
+    }
+
     #[test]
     fn the_compatibility_layer_lists_the_same_permissions() {
         let names: Vec<String> = super::BROWSER_PERMISSIONS
