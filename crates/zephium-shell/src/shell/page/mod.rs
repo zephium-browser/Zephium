@@ -372,6 +372,7 @@ impl Shell {
             })
         };
         let can_fill = zephium_host::passwords::FORMS
+            && !self.keeps_no_passwords()
             && self
                 .open_page_id()
                 .is_some_and(|id| self.store.link.sign_in_site(id).is_some());

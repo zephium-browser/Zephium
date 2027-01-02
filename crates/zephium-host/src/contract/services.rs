@@ -167,6 +167,10 @@ impl Window {
             && !cfg!(test)
             && crate::door::window_scope(self.queue.id, self.issued.window, true)
     }
+    /// Whether a key or a sign-in of the person's own can be kept from here.
+    pub fn keeps_secrets(&self) -> bool {
+        self.persistent() && crate::launch::keeps_secrets()
+    }
 
     pub fn account(
         &self,
@@ -175,13 +179,13 @@ impl Window {
     {
         use crate::settings::account::{self, Reply};
         let store = self
-            .persistent()
+            .keeps_secrets()
             .then(|| self.export_store.upgrade())
             .flatten();
         let private = self.private;
         let window = self.issued.window;
         // A service that answers without an account says what it offers.
-        let local = (self.temporary && matches!(request, account::Request::Models))
+        let local = matches!(request, account::Request::Models)
             .then(crate::cards::runs::local_service)
             .flatten();
         async move {
@@ -253,7 +257,7 @@ impl Window {
     pub fn servers_here(
         &self,
     ) -> impl Future<Output = Vec<crate::settings::provider::Here>> + Send + 'static + use<> {
-        let allowed = self.persistent();
+        let allowed = self.keeps_secrets();
         async move {
             if allowed {
                 crate::settings::provider::here().await
@@ -268,7 +272,7 @@ impl Window {
         ask: crate::settings::services::Ask,
     ) -> impl Future<Output = owner::Result<crate::settings::services::Reply>> + Send + 'static + use<>
     {
-        let allowed = self.persistent();
+        let allowed = self.keeps_secrets();
         let profile = self.issued.canvas.scope.profile;
         async move {
             if !allowed {
@@ -281,7 +285,7 @@ impl Window {
         &self,
         edit: crate::settings::provider::Edit,
     ) -> impl Future<Output = owner::Result<Option<String>>> + Send + 'static + use<> {
-        let allowed = self.persistent();
+        let allowed = self.keeps_secrets();
         let profile = self.issued.canvas.scope.profile;
         async move {
             if !allowed {

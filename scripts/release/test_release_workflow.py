@@ -281,6 +281,8 @@ class NativePackagingTests(unittest.TestCase):
         self.assertNotIn('CFBundleURLTypes', dev)
         self.assertEqual(stable['CFBundleShortVersionString'], '2.0.1')
         self.assertEqual(stable['LSEnvironment']['MallocLargeCache'], '0')
+        self.assertEqual(dev['LSEnvironment'], stable['LSEnvironment'] | bundle.LOCAL)
+        self.assertFalse(stable['LSEnvironment'].keys() & bundle.LOCAL)
         for capability in ['Microphone', 'Camera', 'Location', 'LocalNetwork', 'DownloadsFolder']:
             self.assertTrue(stable['NS' + capability + 'UsageDescription'])
 

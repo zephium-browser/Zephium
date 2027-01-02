@@ -33,6 +33,10 @@ pub trait Keys: Send + Sync {
     fn read(&self, profile: ProfileId) -> Result<Option<Key>, Fault>;
     fn write(&self, profile: ProfileId, key: &Key) -> Result<(), Fault>;
     fn remove(&self, profile: ProfileId) -> Result<(), Fault>;
+    /// Whether there is no place for any, now or later.
+    fn off(&self) -> bool {
+        false
+    }
 }
 
 /// The Keychain on macOS and Credential Manager on Windows.
@@ -86,6 +90,22 @@ impl Keys for MadeUpKeys {
         let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         keys.remove(&profile);
         Ok(())
+    }
+}
+
+pub(super) struct NoKeys;
+impl Keys for NoKeys {
+    fn read(&self, _: ProfileId) -> Result<Option<Key>, Fault> {
+        Err(Fault::Closed)
+    }
+    fn write(&self, _: ProfileId, _: &Key) -> Result<(), Fault> {
+        Err(Fault::Closed)
+    }
+    fn remove(&self, _: ProfileId) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn off(&self) -> bool {
+        true
     }
 }
 

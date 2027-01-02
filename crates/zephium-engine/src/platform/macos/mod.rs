@@ -413,6 +413,35 @@ pub(crate) fn new_ephemeral_data_store() -> Result<WebsiteDataStore, &'static st
     Ok(store)
 }
 
+static KEPT_PAGE_KEY: std::sync::OnceLock<[u8; 16]> = std::sync::OnceLock::new();
+
+/// From here on pages that keep things get `key` from us, and WebKit never
+/// asks the Keychain for one. Said before the first page is made. False where
+/// this WebKit can't be told, and would ask.
+pub fn keep_page_keys(key: [u8; 16]) -> bool {
+    use objc2::{sel, ClassType as _};
+    WKWebsiteDataStore::class()
+        .instance_method(sel!(set_delegate:))
+        .is_some()
+        && KEPT_PAGE_KEY.set(key).is_ok()
+}
+
+/// The only way to a store that stays on disk. While anything holds it, WebKit
+/// gives the same one out again, so a view that is made from its identifier
+/// has the answer too.
+pub(crate) fn durable_data_store(
+    identifier: &objc2_foundation::NSUUID,
+    mtm: objc2_foundation::MainThreadMarker,
+) -> WebsiteDataStore {
+    // SAFETY: main thread (`mtm`), and the identifier outlives the call.
+    let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(identifier, mtm) };
+    if let Some(key) = KEPT_PAGE_KEY.get() {
+        // `keep_page_keys` has seen that it can be told.
+        let _ = page_keys::answer_with(&store, *key);
+    }
+    store
+}
+
 /// Build a fresh mutable configuration for one WKWebView while binding it to
 /// the profile-owned store. Configurations themselves must never be shared:
 /// Wry installs per-view scripts, delegates and scheme handlers into them.

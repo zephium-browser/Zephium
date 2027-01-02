@@ -209,8 +209,13 @@ impl Shell {
     }
 
     pub(super) fn settle_cleared(&mut self, cx: &mut Context<Self>) {
-        for id in std::mem::take(&mut self.everyday.cleared) {
+        let cleared = std::mem::take(&mut self.everyday.cleared);
+        let many = cleared.len() > 1;
+        for id in cleared {
             self.download_intent(DownloadIntent::Dismiss(id), cx);
+        }
+        if many {
+            self.forget_copies(cx);
         }
     }
 

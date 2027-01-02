@@ -47,6 +47,9 @@ pub enum Lock {
     Open,
     /// They are there and cannot be opened on this computer.
     Lost,
+    /// This copy of the program keeps none, see
+    /// [`keeps_secrets`](crate::launch::keeps_secrets).
+    Off,
 }
 
 #[derive(Clone, Default)]
@@ -145,7 +148,8 @@ pub type PasswordOwner = Owner<PasswordAsk, Passwords>;
 
 /// Where the keys are and who answers for the person. Only the real app, which
 /// names itself to the system when it starts, uses the system's. A throwaway
-/// profile, a test or a tool gets made-up ones and can never reach them.
+/// profile, a test or a tool gets made-up ones and can never reach them. A
+/// copy that keeps no secrets has none, and never asks who is here.
 #[derive(Clone)]
 pub(crate) struct System {
     pub keys: Arc<dyn Keys>,
@@ -153,7 +157,12 @@ pub(crate) struct System {
 }
 impl System {
     pub fn new(throwaway: bool) -> Self {
-        if throwaway || cfg!(test) || zephium_credentials::running_identity().is_none() {
+        if !throwaway && !cfg!(test) && !crate::launch::keeps_secrets() {
+            Self {
+                keys: Arc::new(sealed::NoKeys),
+                person: Arc::new(person::MadeUpPerson(false)),
+            }
+        } else if throwaway || cfg!(test) || zephium_credentials::running_identity().is_none() {
             Self {
                 keys: Arc::new(sealed::MadeUpKeys::default()),
                 person: Arc::new(person::MadeUpPerson(true)),
@@ -172,6 +181,7 @@ impl System {
 }
 
 struct Service {
+    off: bool,
     file: sealed::File,
     kept: Option<Kept>,
     removed: Option<(Login, sealed::Removed)>,
@@ -193,14 +203,18 @@ fn now() -> i64 {
 }
 
 pub(crate) fn new(root: &Path, profile: ProfileId, keys: Arc<dyn Keys>) -> PasswordOwner {
+    let off = keys.off();
     let file = sealed::File::new(root, profile, keys);
     // With no file there is nothing to open, and the list is known to be empty.
-    let lock = if file.exists() {
+    let lock = if off {
+        Lock::Off
+    } else if file.exists() {
         Lock::Unread
     } else {
         Lock::Open
     };
     let mut service = Service {
+        off,
         file,
         kept: None,
         removed: None,
@@ -292,6 +306,12 @@ impl Service {
     }
     fn apply(&mut self, ask: PasswordAsk, old: &Passwords) -> Result<Passwords> {
         use PasswordAsk as A;
+        if self.off {
+            return match ask {
+                A::FlushOrder => Ok(old.clone()),
+                _ => Err(crate::launch::NO_SECRETS),
+            };
+        }
         match ask {
             A::Review(path, to) => {
                 let _ = to.send(self.review(path)?);

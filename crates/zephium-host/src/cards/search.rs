@@ -582,8 +582,13 @@ fn same_tab(a: &url::Url, b: &url::Url) -> bool {
     tab(a) == tab(b)
 }
 
-fn configured() -> Option<ConfiguredServer> {
-    ConfiguredServer::new(&std::env::var("ZEPHIUM_SEARCH_ORIGIN").ok()?).ok()
+fn configured(partition: Partition) -> Option<ConfiguredServer> {
+    let address = std::env::var("ZEPHIUM_SEARCH_ORIGIN").ok()?;
+    // A development copy that keeps things asks the local service or none.
+    if crate::launch::development() && !matches!(partition, Partition::Ephemeral(_)) {
+        runs::local_address(&address)?;
+    }
+    ConfiguredServer::new(&address).ok()
 }
 
 /// Zephium's own service: the configured one, else that of the signed-in
@@ -894,14 +899,14 @@ impl Search {
     }
 
     pub fn offers_deeper(&self) -> bool {
-        !self.private && configured().is_some()
+        !self.private && configured(self.partition).is_some()
     }
 
     async fn service(&self) -> Option<Service> {
         if self.private {
             return None;
         }
-        if let Some(server) = configured() {
+        if let Some(server) = configured(self.partition) {
             return Some(Service::Configured(server.by(self.routes.clone())));
         }
         if !self.account {
@@ -1026,7 +1031,7 @@ impl Search {
             } else {
                 Access::Ordinary
             },
-            || configured().map(|server| server.by(self.routes.clone())),
+            || configured(self.partition).map(|server| server.by(self.routes.clone())),
             update,
         )
         .await
@@ -1694,7 +1699,7 @@ mod tests {
         assert!(std::env::var("ZEPHIUM_SEARCH_ORIGIN")
             .unwrap()
             .starts_with("http://127.0.0.1:"));
-        let server = configured().unwrap();
+        let server = configured(Partition::Ephemeral(1.into())).unwrap();
         let map = Request::new("rust async runtime", Mode::Everything);
         let agent = runs::agent_search(
             "Look deeper: model text".into(),
@@ -1711,7 +1716,13 @@ mod tests {
             };
             let (subject, reader) = tokio::time::timeout(
                 Duration::from_secs(2),
-                dispatch(page, request, Access::Ordinary, configured, |_| {}),
+                dispatch(
+                    page,
+                    request,
+                    Access::Ordinary,
+                    || configured(Partition::Ephemeral(1.into())),
+                    |_| {},
+                ),
             )
             .await
             .unwrap()
@@ -1865,7 +1876,13 @@ mod tests {
             reader: &engine,
             engine: SearchEngine::Google,
         };
-        let private = dispatch(page, request, Access::Private, configured, |_| panic!());
+        let private = dispatch(
+            page,
+            request,
+            Access::Private,
+            || configured(Partition::Ephemeral(1.into())),
+            |_| panic!(),
+        );
         assert!(matches!(private.await, Err(Error::Refused)));
     }
 }

@@ -114,7 +114,7 @@ impl Shell {
     /// Which services have a key. That reads no key.
     pub(in crate::shell) fn read_services(&mut self, cx: &mut Context<Self>) {
         // What the pictures pretend isn't asked for.
-        if !self.store.link.persistent() || self.everyday.settings.services.reading.is_some() {
+        if !self.store.link.keeps_secrets() || self.everyday.settings.services.reading.is_some() {
             return;
         }
         let asked = self.store.link.services(Ask::Look);

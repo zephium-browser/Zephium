@@ -684,6 +684,7 @@ impl Profile {
             downloads: Arc::new(crate::downloads::Library::new(
                 retirement.clone(),
                 partition,
+                store.clone(),
             )),
             updates: Default::default(),
             retirement,
