@@ -37,6 +37,7 @@ pub(super) mod search;
 mod sessions;
 mod settings;
 mod side;
+pub(super) mod sky;
 mod talk;
 mod tools;
 pub(in crate::shell) use tools::task;
@@ -171,6 +172,9 @@ const SCENES: &[(&str, Play)] = &[
     ("everywhere", settings::everywhere),
     ("allowed", settings::allowed),
     ("blank", blank::scenes),
+    ("sky", sky::scenes),
+    ("landing", sky::lands),
+    ("empties", sky::empties),
     ("side", side::scenes),
     ("asked", side::asked),
     ("voice", voice::scenes),
