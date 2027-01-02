@@ -108,6 +108,15 @@ class SecurityRevision(unittest.TestCase):
 
 @unittest.skipUnless(BASH and JQ, 'Bash and jq are required to exercise the CodeQL workflow step')
 class CodeQLRevision(unittest.TestCase):
+    def test_push_analysis_keeps_the_triggering_commit_without_a_lookup(self):
+        result, output, _, calls = run_revision(
+            'codeql.yml', 'Choose revisions', 'push', 'refs/heads/next')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.removeprefix('revisions=')), [
+            {'ref': 'refs/heads/next', 'sha': 'a' * 40},
+        ])
+        self.assertEqual(calls, '')
+
     def test_schedule_pins_each_branch_once(self):
         result, output, summary, calls = run_revision('codeql.yml', 'Choose revisions', 'schedule')
         self.assertEqual(result.returncode, 0, result.stderr)
