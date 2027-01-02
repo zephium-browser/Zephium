@@ -111,6 +111,17 @@ enum Bringing {
     Failed(&'static str),
 }
 
+/// Where bringing from a browser begins. What came over the last time is not
+/// asked for again, which would bring nothing new and be counted as none.
+fn begins(was: Option<&Bringing>) -> Bringing {
+    match was {
+        Some(Bringing::Partly { bookmarks, .. }) => Bringing::History {
+            bookmarks: *bookmarks,
+        },
+        _ => Bringing::Bookmarks,
+    }
+}
+
 /// What one browser is said to have brought. A part the profile has and that
 /// could not be read is never counted as done.
 fn brought_outcome(
@@ -368,7 +379,15 @@ impl Shell {
             })
             .and_then(|s| s.profiles.iter().find(|p| p.id == profile))
             .map_or((true, true), |p| (p.bookmarks, p.history));
-        self.brought(browser, Bringing::Bookmarks, cx);
+        let was = self.everyday.start.as_ref().and_then(|start| {
+            let found = start.brought.iter().find(|(b, _)| *b == browser);
+            found.map(|(_, was)| was)
+        });
+        let begins = begins(was);
+        self.brought(browser, begins.clone(), cx);
+        if let Bringing::History { bookmarks } = begins {
+            return self.bring_history(browser, profile, has, Ok(bookmarks), cx);
+        }
         let next = profile.clone();
         self.browse_then(
             Ask::Bookmarks(BookmarkAsk::Browser { browser, profile }),
@@ -387,26 +406,34 @@ impl Shell {
                     this.offer_sites(list.pinned.iter().map(|e| (e.title.clone(), e.url.clone())));
                 }
                 this.brought(browser, Bringing::History { bookmarks }, cx);
-                this.browse_then(
-                    Ask::History(HistoryAsk::Browser {
-                        browser,
-                        profile: next,
-                    }),
-                    move |this, read, cx| {
-                        // A refused read leaves the last browser's count behind.
-                        let visits = read.map(|()| {
-                            this.everyday
-                                .view
-                                .as_ref()
-                                .and_then(|v| v.history.value.imported)
-                                .unwrap_or(0)
-                        });
-                        let now = brought_outcome(has, done.map(|()| bookmarks), visits);
-                        this.brought(browser, now, cx);
-                        this.offer_often_seen(cx);
-                    },
-                    cx,
-                );
+                this.bring_history(browser, next, has, done.map(|()| bookmarks), cx);
+            },
+            cx,
+        );
+    }
+
+    fn bring_history(
+        &mut self,
+        browser: Browser,
+        profile: String,
+        has: (bool, bool),
+        bookmarks: Result<u32, &'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.browse_then(
+            Ask::History(HistoryAsk::Browser { browser, profile }),
+            move |this, read, cx| {
+                // A refused read leaves the last browser's count behind.
+                let visits = read.map(|()| {
+                    this.everyday
+                        .view
+                        .as_ref()
+                        .and_then(|v| v.history.value.imported)
+                        .unwrap_or(0)
+                });
+                let now = brought_outcome(has, bookmarks, visits);
+                this.brought(browser, now, cx);
+                this.offer_often_seen(cx);
             },
             cx,
         );
@@ -1664,6 +1691,19 @@ fn first_start_guidance_distinguishes_retry_from_a_completed_copy() {
         panic!("a stale view must say how to refresh it")
     };
     assert!(message.contains("Reopen"));
+}
+
+#[test]
+fn trying_again_asks_only_for_what_did_not_come_over() {
+    let why = "Close the other browser and try again.";
+    let partly = brought_outcome((true, true), Ok(5), Err(why));
+    assert!(matches!(
+        begins(Some(&partly)),
+        Bringing::History { bookmarks: 5 }
+    ));
+    for was in [None, Some(&Bringing::Failed(why))] {
+        assert!(matches!(begins(was), Bringing::Bookmarks));
+    }
 }
 
 #[test]
