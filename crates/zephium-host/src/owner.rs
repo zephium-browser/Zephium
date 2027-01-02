@@ -173,9 +173,8 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
                     };
                     // A newer change is read at once, and none after the
                     // last is sent.
-                    match tokio::time::timeout(wait, events.recv()).await {
-                        Ok(None) => return,
-                        Ok(Some(())) | Err(_) => {}
+                    if let Ok(None) = tokio::time::timeout(wait, events.recv()).await {
+                        return;
                     }
                 }
             }

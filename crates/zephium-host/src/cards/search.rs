@@ -1229,10 +1229,10 @@ impl Asking {
     ) -> std::result::Result<reqwest::Client, zephium_public_fetch::ReadRefusal> {
         routes.settled().await;
         let kept = || self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((way, client)) = &*kept() {
-            if !way.has_changed().unwrap_or(true) {
-                return Ok(client.clone());
-            }
+        if let Some((way, client)) = &*kept()
+            && !way.has_changed().unwrap_or(true)
+        {
+            return Ok(client.clone());
         }
         // Taken before it is made, so a change during the making is seen.
         let way = routes.changed();
