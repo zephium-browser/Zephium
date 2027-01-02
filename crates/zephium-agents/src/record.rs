@@ -40,7 +40,7 @@ impl Recorder {
         self.write(json!({"read":expected}))
     }
     pub fn received(&mut self, v: &Value) -> Result<(), Failure> {
-        self.write(json!({"emit":self.scrub("",v)}))
+        self.write(json!({"emit":self.scrub("", v, false)}))
     }
     fn write(&mut self, v: Value) -> Result<(), Failure> {
         let mut line = serde_json::to_vec(&v).map_err(|_| Failure::Protocol)?;
@@ -51,7 +51,8 @@ impl Recorder {
         }
         self.file.write_all(&line).map_err(|_| Failure::Spawn)
     }
-    fn scrub(&self, key: &str, v: &Value) -> Value {
+    fn scrub(&self, key: &str, v: &Value, private: bool) -> Value {
+        let private = private || matches!(key, "input" | "output" | "arguments");
         match v {
             Value::Object(obj) => Value::Object(
                 obj.iter()
@@ -59,12 +60,15 @@ impl Recorder {
                         KEYS.split_ascii_whitespace()
                             .any(|known| known == k.as_str())
                     })
-                    .map(|(k, v)| (k.clone(), self.scrub(k, v)))
+                    .map(|(k, v)| (k.clone(), self.scrub(k, v, private)))
                     .collect(),
             ),
-            Value::Array(a) => {
-                Value::Array(a.iter().take(256).map(|v| self.scrub(key, v)).collect())
-            }
+            Value::Array(a) => Value::Array(
+                a.iter()
+                    .take(256)
+                    .map(|v| self.scrub(key, v, private))
+                    .collect(),
+            ),
             Value::String(s)
                 if key == "request_id"
                     && s.strip_prefix('z')
@@ -95,6 +99,30 @@ impl Recorder {
             } else {
                 "fixture"
             }),
+            Value::Number(_) | Value::Bool(_)
+                if private
+                    || matches!(
+                        key,
+                        "text"
+                            | "markdown"
+                            | "summary"
+                            | "command"
+                            | "content"
+                            | "delta"
+                            | "thinking"
+                            | "ruleContent"
+                            | "title"
+                            | "question"
+                            | "label"
+                            | "description"
+                            | "diff"
+                            | "aggregatedOutput"
+                            | "preview"
+                            | "reason"
+                    ) =>
+            {
+                json!("fixture")
+            }
             _ => v.clone(),
         }
     }
@@ -131,5 +159,56 @@ mod tests {
         assert_eq!(rows[1], rows[2]);
         assert_eq!(rows[1]["emit"]["method"], "item/agentMessage/delta");
         assert!(Recorder::new(&path).is_err());
+    }
+
+    #[test]
+    fn captured_content_scrubs_numbers_and_flags_without_losing_protocol_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("capture.jsonl");
+        let mut record = Recorder::new(&path).unwrap();
+        record
+            .received(&json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "item/started",
+                "params": {
+                    "itemId": "private-item",
+                    "input": {"value": 734295, "isDefault": true},
+                    "output": {"data": [{"value": 987321, "isSecret": false}]},
+                    "arguments": [131313, true],
+                    "command": false,
+                    "content": [212121, false],
+                    "message": {
+                        "content": [{"type": "text", "text": 434343}],
+                        "usage": {"input_tokens": 3, "output_tokens": 4}
+                    },
+                    "success": true,
+                    "exitCode": 0
+                }
+            }))
+            .unwrap();
+        drop(record);
+        let captured = std::fs::read_to_string(path).unwrap();
+        assert!(!captured.contains("private-item"));
+        let row: Value = serde_json::from_str(captured.trim()).unwrap();
+        let emitted = &row["emit"];
+        let params = &emitted["params"];
+        assert_eq!(emitted["id"], 7);
+        assert_eq!(emitted["method"], "item/started");
+        assert_eq!(params["input"]["value"], "fixture");
+        assert_eq!(params["input"]["isDefault"], "fixture");
+        assert_eq!(params["output"]["data"][0]["value"], "fixture");
+        assert_eq!(params["output"]["data"][0]["isSecret"], "fixture");
+        assert_eq!(params["arguments"], json!(["fixture", "fixture"]));
+        assert_eq!(params["command"], "fixture");
+        assert_eq!(params["content"], json!(["fixture", "fixture"]));
+        assert_eq!(params["message"]["content"][0]["type"], "text");
+        assert_eq!(params["message"]["content"][0]["text"], "fixture");
+        assert_eq!(
+            params["message"]["usage"],
+            json!({"input_tokens": 3, "output_tokens": 4})
+        );
+        assert_eq!(params["success"], true);
+        assert_eq!(params["exitCode"], 0);
     }
 }
