@@ -730,6 +730,7 @@ pub struct Search {
     settings: crate::owner::Feed<crate::settings::Settings>,
     /// The profile's way to the network, its proxy included.
     pub(super) routes: RouteSource,
+    asking: Asking,
     /// Open sources that know of a thing by its name, for no private window.
     pub(super) known: Option<Arc<zephium_known::Known>>,
     atlas: Option<Arc<zephium_atlas::Atlas>>,
@@ -769,6 +770,7 @@ impl Search {
             known: runs::known::of(&profile.dir.path, routes.clone(), profile.private),
             atlas: runs::known::atlas(&profile.dir.path, routes.clone(), profile.private),
             routes,
+            asking: Asking::default(),
         }
     }
     /// Who draws maps. In a private window nobody is told which part of the
@@ -1185,14 +1187,7 @@ impl Search {
     /// What the person's search engine goes on with, as it answers.
     async fn completions(&self, url: url::Url) -> zephium_search::Result<Vec<u8>> {
         use zephium_search::Error;
-        let client = reqwest::Client::builder()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(2));
-        let mut response = self
-            .routes
-            .client(client)
-            .await
+        let mut response = (self.asking.client(&self.routes).await)
             .map_err(|_| Error::Unavailable)?
             .get(url)
             .header("Accept", "application/json")
@@ -1210,6 +1205,46 @@ impl Search {
             bytes.extend_from_slice(&chunk);
         }
         Ok(bytes)
+    }
+}
+
+/// The client suggestions are asked with, kept while the way out is the
+/// same, so that each word typed is not a connection set up again.
+#[derive(Clone, Default)]
+struct Asking {
+    kept: Arc<Mutex<Option<Way>>>,
+    #[cfg(test)]
+    made: Arc<AtomicU64>,
+}
+/// A client, and whether the way it was made for has changed since.
+type Way = (
+    tokio::sync::watch::Receiver<zephium_public_fetch::PublicRoute>,
+    reqwest::Client,
+);
+
+impl Asking {
+    async fn client(
+        &self,
+        routes: &RouteSource,
+    ) -> std::result::Result<reqwest::Client, zephium_public_fetch::ReadRefusal> {
+        routes.settled().await;
+        let kept = || self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((way, client)) = &*kept() {
+            if !way.has_changed().unwrap_or(true) {
+                return Ok(client.clone());
+            }
+        }
+        // Taken before it is made, so a change during the making is seen.
+        let way = routes.changed();
+        let builder = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(2));
+        let client = routes.client(builder).await?;
+        #[cfg(test)]
+        self.made.fetch_add(1, Ordering::Relaxed);
+        *kept() = Some((way, client.clone()));
+        Ok(client)
     }
 }
 
@@ -1590,6 +1625,24 @@ fn sights(piece: &zephium_search::Piece) -> Vec<Sight> {
 mod tests {
     use super::*;
     use zephium_search::{Error, Mode};
+
+    #[tokio::test]
+    async fn suggestions_are_asked_with_one_client_while_the_way_out_stands() {
+        let routes = RouteSource::new(&tokio::runtime::Handle::current());
+        let through = |port: &str| {
+            let address = format!("proxy.example.com:{port}");
+            zephium_core::proxy::from_settings("http", &address)
+        };
+        routes.set_app_proxy(through("3128"));
+        let asking = Asking::default();
+        for _ in 0..3 {
+            asking.client(&routes).await.unwrap();
+        }
+        assert_eq!(asking.made.load(Ordering::Relaxed), 1);
+        routes.set_app_proxy(through("3129"));
+        asking.client(&routes).await.unwrap();
+        assert_eq!(asking.made.load(Ordering::Relaxed), 2);
+    }
 
     /// An engine that wants its cookie question answered first.
     struct AskingPage;
