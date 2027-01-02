@@ -319,8 +319,8 @@ impl WebExtensions {
             {
                 match self.rebuild(profile, entry, &revision) {
                     Ok(()) => changed = true,
-                    Err(error) => {
-                        eprintln!("extensions: could not rebuild {}: {error}", entry.id);
+                    Err(_) => {
+                        eprintln!("extensions: could not rebuild {}", entry.id);
                         push_failure(&mut failures, entry, "The extension package could not be prepared. Retry, or reinstall it from its original source.".into());
                         continue;
                     }

@@ -507,8 +507,8 @@ impl WebextHost {
                     version: loaded.version,
                 }
             });
-            if let Err(error) = &result {
-                eprintln!("extensions: {} failed to load: {error}", install);
+            if result.is_err() {
+                eprintln!("extensions: {} failed to load", install);
             }
             sink.emit(EngineEvent::WebExtensionSettled {
                 profile,
@@ -673,10 +673,9 @@ impl WebextHost {
             let view = view_for(tab.id());
             if zephium_webext_macos::tracing() {
                 eprintln!(
-                    "webext-trace: publish tab {id} resident={} view={} url={:?}",
+                    "webext-trace: publish tab {id} resident={} view={}",
                     tab.resident(),
-                    view.is_some(),
-                    tab.url().map(|u| u.split('?').next().unwrap_or(u))
+                    view.is_some()
                 );
             }
             views.push((id, view));
