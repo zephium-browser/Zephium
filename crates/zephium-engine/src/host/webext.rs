@@ -1232,40 +1232,23 @@ fn presentation_revision(label: &str, badge: &str, icon: Option<&[u8]>) -> Exten
     ExtensionActionRevision::new(hasher.finish().max(1)).expect("nonzero")
 }
 
-/// Chrome shows a multi-line title as a tooltip; a button's name is its first
-/// line (Google Translate's title goes on to explain its clicks).
-/// An API-gap error's wording without addresses or quoted text, which may
-/// carry page content.
-fn redact(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(300));
-    let mut quote: Option<char> = None;
-    for word in text.split(' ') {
-        if !out.is_empty() && quote.is_none() {
-            out.push(' ');
-        }
-        if quote.is_none() && word.contains("://") {
-            out.push_str("<address>");
-            continue;
-        }
-        for c in word.chars() {
-            match quote {
-                Some(open) if c == open => {
-                    quote = None;
-                    out.push('\u{2026}');
-                    out.push(c);
-                }
-                Some(_) => {}
-                None if matches!(c, '"' | '`') => {
-                    quote = Some(c);
-                    out.push(c);
-                }
-                None => out.push(c),
-            }
-        }
-    }
-    out.chars().take(300).collect()
+fn extension_log_line(extension: &str, level: LogLevel, message: &str, repeated: u32) -> String {
+    let tag = match level {
+        LogLevel::Info => "info",
+        LogLevel::Warning => "warning",
+        LogLevel::Error => "error",
+    };
+    let length = message.chars().count();
+    let suffix = if repeated > 0 {
+        format!(" (repeated {repeated} more times)")
+    } else {
+        String::new()
+    };
+    format!("extension {extension} {tag}: {length} characters{suffix}")
 }
 
+/// Chrome shows a multi-line title as a tooltip; a button's name is its first
+/// line (Google Translate's title goes on to explain its clicks).
 fn first_line(text: &str) -> String {
     let line = text
         .lines()
@@ -1911,26 +1894,10 @@ impl Host for Bridge {
             *entry = (now, 1);
             repeated
         };
-        let suffix = if repeated > 0 {
-            format!(" (repeated {repeated} more times)")
-        } else {
-            String::new()
-        };
-        let tag = match level {
-            LogLevel::Info => "info",
-            LogLevel::Warning => "warning",
-            LogLevel::Error => "error",
-        };
-        // What extensions log is often page addresses, page text or tokens.
-        // The local log a person may attach to a report keeps only its size.
-        if cfg!(debug_assertions) {
-            eprintln!("extension {extension} {tag}: {message}{suffix}");
-        } else if let Some(gap) = message.strip_prefix("[gap] ") {
-            eprintln!("extension {extension} {tag}: gap {}{suffix}", redact(gap));
-        } else {
-            let length = message.chars().count();
-            eprintln!("extension {extension} {tag}: {length} characters{suffix}");
-        }
+        eprintln!(
+            "{}",
+            extension_log_line(extension, level, message, repeated)
+        );
     }
 
     fn tab_request(&self, request: TabRequest, done: TabRequestDone) {
@@ -2853,16 +2820,38 @@ mod tests {
     }
 
     #[test]
-    fn gap_errors_keep_their_wording_but_not_addresses_or_quoted_text() {
+    fn extension_log_lines_keep_the_level_and_count_without_the_message() {
+        let messages = [
+            "TypeError: chrome.idle.queryState is not a function @ chrome-extension://abc/w.js:1:2",
+            "Invalid call to x(\"secret token\") for `me@example.com`",
+            "[gap] [worker] private page title at https://example.test/private?key=fixture",
+            "First line\nSecond line\r\n\tprivate words",
+            "Private words: caf\u{e9} \u{1f512}",
+            "",
+        ];
+        for (level, tag) in [
+            (LogLevel::Info, "info"),
+            (LogLevel::Warning, "warning"),
+            (LogLevel::Error, "error"),
+        ] {
+            for message in messages {
+                let line = extension_log_line("abc", level, message, 0);
+                assert_eq!(
+                    line,
+                    format!(
+                        "extension abc {tag}: {} characters",
+                        message.chars().count()
+                    )
+                );
+                assert_eq!(
+                    extension_log_line("abc", level, message, 3),
+                    format!("{line} (repeated 3 more times)")
+                );
+            }
+        }
         assert_eq!(
-            super::redact(
-                "TypeError: chrome.idle.queryState is not a function @ chrome-extension://abc/w.js:1:2"
-            ),
-            "TypeError: chrome.idle.queryState is not a function @ <address>"
-        );
-        assert_eq!(
-            super::redact("Invalid call to x(\"secret token\") for `me@example.com`"),
-            "Invalid call to x(\"\u{2026}\") for `\u{2026}`"
+            extension_log_line("abc", LogLevel::Error, "caf\u{e9} \u{1f512}", 0),
+            "extension abc error: 6 characters"
         );
     }
 
