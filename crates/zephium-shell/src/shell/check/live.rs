@@ -240,7 +240,7 @@ impl<H: Capture> Check<'_, H> {
         // What was pressed, whether anything hidden stays so, and whether the
         // page moves.
         const SAID: &str = r##"(() => {
-            const asks = document.querySelector("#onetrust-consent-sdk, .fixture-consent-7");
+            const asks = document.querySelector("#onetrust-consent-sdk, .fixture-consent-7, .x1a");
             const title = frames.length ? frames[0].document.title || "no frame" : document.title;
             // A script can move a page that a person can't.
             const held = [document.documentElement, document.body].some((one) => /hidden|clip/.test(getComputedStyle(one).overflowY));
@@ -260,6 +260,7 @@ impl<H: Capture> Check<'_, H> {
         for kind in [
             "plain", "late", "unnamed", "framed", "floating", "product", "pay", "settings", "form",
             "other", "invited", "order", "friend", "mail", "terms", "app", "menu", "held",
+            "holding",
         ] {
             words(format!("location.href = '/asks/{kind}'; ''")).await;
             self.pause(3500).await;
@@ -269,8 +270,13 @@ impl<H: Capture> Check<'_, H> {
         }
         let is = |kind: &str, end: &str| said[kind] == format!("/asks/{kind} {end}");
         let refused = ["plain", "late", "unnamed", "framed"];
-        let others = is("floating", "Only necessary|false|true")
-            && is("product", "I do not agree|false|true");
+        // Without a plain refusal it is only out of sight, or left.
+        let others = is("product", "I do not agree|false|true")
+            && is("floating", "nothing|false|true")
+            && is("settings", "nothing|false|true")
+            && is("holding", "nothing|true|false")
+            && is("pay", "nothing|true|true")
+            && is("form", "nothing|true|true");
         let left = [
             "pay", "settings", "form", "other", "invited", "order", "friend", "mail", "terms",
         ];

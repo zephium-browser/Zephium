@@ -74,6 +74,8 @@ const NO: &[&str] = &[
     "mandatory",
     "required",
 ];
+/// Those of them for what a site calls necessary.
+const NEEDED: &[&str] = &["necessar", "essential", "mandatory", "required"];
 /// Words of a name that only says the question was seen or is away.
 const SEEN: &[&str] = &[
     "dismiss", "close", "hide", "hidden", "seen", "shown", "view", "display", "notif", "notice",
@@ -115,6 +117,13 @@ const REFUSALS: &[&str] = &[
 /// Pages our own rules answer, in `zephium_cookie_rules.txt`. Hidden by a
 /// list and not answered by it they would stay empty.
 const OURS: &[&str] = &["consent.google.", "consent.youtube.", "www.google."];
+
+/// The site's own way back to the question, in its footer. It asks nobody.
+const REOPENS: &[&str] = &[
+    "##.ot-sdk-show-settings",
+    "##.optanon-show-settings",
+    "###ot-sdk-btn:not(button)",
+];
 
 fn has(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
@@ -306,7 +315,12 @@ fn accepts(line: &str) -> bool {
         }
         "trusted-click-element" => {
             let pressed = at(1).to_ascii_lowercase();
-            has(&pressed, YES) && !has(&pressed, NO)
+            // "Only necessary" is a yes to something as well.
+            let (yes, needed) = (has(&pressed, YES), has(&pressed, NEEDED));
+            (yes || needed)
+                && !NO
+                    .iter()
+                    .any(|no| !NEEDED.contains(no) && pressed.contains(no))
         }
         "set" | "set-constant" | "trusted-set" | "trusted-set-constant" => {
             matches!(at(2), "true" | "1" | "trueFunc" | "yes") && !refuses(at(1), "true")
@@ -328,6 +342,8 @@ pub struct Refused {
     pub accepting: usize,
     /// Rules for a page our own rules answer.
     pub ours: usize,
+    /// Rules that hide the way back to the site's own settings.
+    pub reopening: usize,
     /// Rules that stop a request. A question is answered, not kept from
     /// loading: that cannot be turned on and off for one site.
     pub requests: usize,
@@ -355,6 +371,8 @@ pub fn refusing_rules(id: &str, text: &str) -> Refused {
         }
         if OURS.iter().any(|site| line.starts_with(site)) {
             all.ours += 1;
+        } else if REOPENS.contains(&line) {
+            all.reopening += 1;
         } else if !keeps {
             if accepts(line) {
                 all.accepting += 1;
@@ -501,6 +519,9 @@ mod tests {
             (r#"button[title="I do not agree"]"#, true),
             (r#"button[title="I agree"]"#, false),
             ("#reject-all", true),
+            ("#reject-non-essential", true),
+            ("#only-essential", false),
+            (r#"[data-test="cookie-necessary-button"]"#, false),
             (".accept", false),
         ] {
             taken(&format!("trusted-click-element, {button}"), yes);
@@ -551,6 +572,8 @@ a.example,b.example,c.example##+js(trusted-set-cookie, OptanonAlertBoxClosed, $c
             "\na.example##+js(trusted-set-cookie, OptanonAlertBoxClosed, $currentDate$, 1year)\n"
         ));
         assert_eq!((all.kept, all.marked, all.accepting), (2, 1, 1));
+        let all = refusing_rules(EASYLIST_COOKIES, "##.ot-sdk-show-settings\n##.ask\n");
+        assert_eq!((all.rules.as_str(), all.reopening), ("##.ask\n", 1));
         // EasyList's comments name what a rule hides, not what it does.
         let all = refusing_rules(EASYLIST_COOKIES, "!! .cookie-accept\n##.cookie-accept\n");
         assert_eq!(all.kept, 1);

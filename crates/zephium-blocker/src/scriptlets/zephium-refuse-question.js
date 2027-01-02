@@ -1,4 +1,4 @@
-// Zephium's own, for a site no list knows: where a page plainly asks about its cookies and offers a plain refusal beside an acceptance, that refusal is pressed, once. Anything less sure is left to the person: a question with fields to fill in, one that offers to pay instead, one where a refusal is only found behind settings. It never presses an acceptance and never opens settings. Where a list only hid the question, and the page waits for an answer with its scrolling held, the scrolling is given back. It looks at what is named as a notice, and at what floats over the page around a refusal. No observer: a few looks while the page settles, then nothing.
+// Zephium's own, for a site no list knows: where a page plainly asks about its cookies and offers a plain refusal beside an acceptance, that refusal is pressed, once. Anything less sure is left to the person: a question with fields to fill in, one that offers to pay instead, one where a refusal is only found behind settings. It never presses an acceptance and never opens settings. Where a list only hid the question, and the page waits for an answer with its scrolling held, the scrolling is given back. Where there is no plain refusal, a notice that only floats over the page is put out of sight and nothing is answered; "only necessary" is a yes to something, and is not pressed. No observer: a few looks while the page settles, then nothing.
 function zephiumRefuseQuestion() {
     const SPOTS = '[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i], [id*="gdpr" i], [class*="gdpr" i], [aria-label*="cookie" i], [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [id*="onetrust" i], #didomi-host, #usercentrics-root, #qc-cmp2-container, #cmpbox, [id^="sp_message_container"], #tarteaucitronRoot, .osano-cm-window, #axeptio_overlay';
     const BUTTONS = 'button, [role="button"], input[type="button"], input[type="submit"], a[href^="#"], a[href^="javascript:"], a:not([href])';
@@ -28,55 +28,77 @@ function zephiumRefuseQuestion() {
         }
         return text;
     };
-    const refusal = (spot) => {
+    // What a thing offers, if it can be a notice at all: it has to offer an acceptance, or it is no question.
+    const notice = (spot) => {
         const scope = spot.shadowRoot ?? spot;
         const text = written(scope);
         if (text.length > MOST || !TOPIC.test(text) || PAY.test(text)) return null;
         if (!framed && scope.querySelector(PAGE)) return null;
         if (scope.querySelector('input:is([type="text"], [type="email"], [type="password"], [type="search"], [type="tel"], [type="number"], :not([type])), textarea, [contenteditable="true"]')) return null;
         const buttons = [...scope.querySelectorAll(BUTTONS)].slice(0, 60);
-        const chosen = buttons.map((button) => [zephiumChoice(label(button)), button]);
-        const no = chosen.filter(([choice, button]) => choice === 'refuse' && !button.disabled && shown(button));
-        // Beside an acceptance, or it is no question; and only one way to refuse, or it is not plain.
-        if (no.length !== 1 || !chosen.some(([choice]) => choice === 'accept')) return null;
-        const button = no[0][1];
-        // In a frame the product is told by what it calls its buttons.
-        return zephiumPlainRefusal(called(framed ? button : spot), label(button), written(scope, button)) ? button : null;
+        const offers = (wanted) => buttons.filter((button) => zephiumChoice(label(button)) === wanted);
+        return offers('accept').length > 0 ? { scope, text, offers } : null;
     };
-    // Where the page calls it by no name we know: the thing around a refusal that floats over everything else.
+    const refusal = (spot) => {
+        const asks = notice(spot);
+        const no = asks?.offers('refuse').filter((button) => !button.disabled && shown(button)) ?? [];
+        // Only one way to refuse, or it is not plain.
+        if (no.length !== 1) return null;
+        // In a frame the product is told by what it calls its buttons.
+        return zephiumPlainRefusal(called(framed ? no[0] : spot), label(no[0]), written(asks.scope, no[0])) ? no[0] : null;
+    };
+    const fixed = (element) => {
+        let around = element;
+        while (around && !/fixed|sticky/.test(getComputedStyle(around).position)) around = around.parentElement;
+        return around === document.body || around === document.documentElement ? null : around;
+    };
+    // What floats over the page around the answers `wanted`, for where the page calls it by no name we know.
     const choices = new Map();
-    const floating = () => {
-        const all = [...document.querySelectorAll(BUTTONS)];
+    const floating = (wanted) => {
+        const all = [...document.querySelectorAll(BUTTONS)], found = new Set();
         for (const button of all.length > 800 ? [...all.slice(0, 400), ...all.slice(-400)] : all) {
             const name = label(button);
             if (!choices.has(name)) choices.set(name, zephiumChoice(name));
-            if (choices.get(name) !== 'refuse') continue;
-            let around = button.parentElement;
-            while (around && getComputedStyle(around).position !== 'fixed') around = around.parentElement;
-            const found = around && around !== document.body && refusal(around);
-            if (found) return found;
+            const around = choices.get(name) === wanted && fixed(button);
+            if (around) found.add(around);
         }
-        return null;
+        return [...found];
+    };
+    const holds = () => [document.documentElement, document.body].filter((one) => /hidden|clip/.test(getComputedStyle(one).overflowY));
+    // Nothing is pressed and nothing stored: it is only out of sight, and only where the page can be used without it.
+    const putAway = (spot) => {
+        const asks = notice(spot);
+        if (!asks || asks.offers('refuse').length > 0 || !zephiumSpeaksOfCookies(asks.text)) return;
+        if (!zephiumNamedNotice(called(spot)) && asks.offers('needed').length === 0) return;
+        const around = fixed(asks.offers('accept').find(shown));
+        const thing = around && spot.contains(around) ? spot : around;
+        if (!thing || thing !== spot && !notice(thing) || holds().length > 0 || getComputedStyle(document.body).position === 'fixed') return;
+        const before = [thing.style.getPropertyValue('display'), thing.style.getPropertyPriority('display')];
+        thing.style.setProperty('display', 'none', 'important');
+        // An empty sheet of its own may still lie over everything.
+        const over = fixed(document.elementFromPoint(innerWidth / 2, innerHeight / 3));
+        const box = over?.getBoundingClientRect();
+        if (box && box.width * box.height > innerWidth * innerHeight * 0.9 && written(over).trim() === '') thing.style.setProperty('display', ...before);
     };
     let done = false;
-    const look = () => {
+    const look = (after) => {
         if (done || !document.body) return;
-        const spots = framed ? [document.body] : [...document.querySelectorAll(SPOTS)].slice(0, 60);
-        for (const spot of spots) {
-            if (spot === document.body && !framed || spot === document.documentElement) continue;
+        const named = framed ? [document.body] : [...document.querySelectorAll(SPOTS)].slice(0, 60)
+            .filter((spot) => spot !== document.body && spot !== document.documentElement);
+        for (const spot of framed ? named : [...named, ...floating('refuse')]) {
             const button = refusal(spot);
             if (button) { done = true; button.click(); return; }
         }
-        const button = framed ? null : floating();
-        if (button) { done = true; button.click(); }
+        // Not at once, for a refusal may still come.
+        if (!framed && after >= 900) for (const spot of [...named, ...floating('needed')]) putAway(spot);
     };
     // Held behind a question that is out of sight, with more below and nothing else in front.
     const free = () => {
         const root = document.documentElement, body = document.body;
         if (framed || !body) return;
-        const held = [root, body].filter((one) => /hidden|clip/.test(getComputedStyle(one).overflowY));
-        const fixed = getComputedStyle(body).position === 'fixed';
-        if (held.length === 0 && !fixed) return;
+        const held = holds();
+        const still = getComputedStyle(body).position === 'fixed';
+        if (held.length === 0 && !still) return;
         // Asked last, for it has the page laid out.
         if (root.scrollHeight <= innerHeight * 1.2 && body.scrollHeight <= innerHeight * 1.2) return;
         const spots = [...document.querySelectorAll(SPOTS)].filter((spot) => spot !== root && spot !== body);
@@ -90,9 +112,9 @@ function zephiumRefuseQuestion() {
         for (const sheet of sheets) sheet.disabled = false;
         if (!ours) return;
         for (const one of held) one.style.setProperty('overflow', one === root ? 'auto' : 'visible', 'important');
-        if (fixed) body.style.setProperty('position', 'static', 'important');
+        if (still) body.style.setProperty('position', 'static', 'important');
     };
-    const start = () => { for (const after of [0, 300, 900, 2000, 4000, 8000]) setTimeout(() => { look(); free(); }, after); };
+    const start = () => { for (const after of [0, 300, 900, 2000, 4000, 8000]) setTimeout(() => { look(after); free(); }, after); };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
     else start();
 }

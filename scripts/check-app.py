@@ -125,6 +125,8 @@ def asks(kind):
     decline = button("Accept") + button("Decline")
     box = '<div {} style="position:fixed;top:20%;background:#ddd;padding:24px">{}</div>'.format
     frame = '<iframe src="/asks/{}" style="width:600px;height:300px;position:fixed;top:0"></iframe>'.format
+    # Called by no name; it only floats over the page.
+    improve = box('class="x1a"', "<h2>Help us improve</h2><p>We use cookies to measure ads.</p>" + yes + button("Only necessary"))
     baking = "<h2>Cookie baking on Friday</h2><p>Ann invites you and 4 others.</p>"
     held = '<style>html,body{overflow:hidden}</style><div id="onetrust-consent-sdk"><p>We use cookies.</p>' + yes + "</div>"
     body = {
@@ -136,8 +138,8 @@ def asks(kind):
         "form": notice(about + '<input type="email">' + yes + no),
         "other": '<div role="dialog" style="position:fixed;top:0">Delete this file?' + yes + no + "</div>",
         "unnamed": box('role="dialog"', "<p>We and our 12 partners store cookies on your device.</p>" + yes + no),
-        # Called by no name; it only floats over the page.
-        "floating": box('class="x1a"', "<h2>Help us improve</h2><p>We use cookies to measure ads.</p>" + yes + button("Only necessary")),
+        "floating": improve,
+        "holding": "<style>html,body{overflow:hidden}</style>" + improve,
         "product": frame("cmp/product"),
         "cmp/product": "<script>const price = '$1', words = 'subscribe';</script>" + about
                        + button("I do not agree").replace("<button", '<button class="message-button sp_choice_type_13"') + button("I agree"),

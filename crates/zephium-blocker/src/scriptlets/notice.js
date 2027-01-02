@@ -1,19 +1,28 @@
 // Whether pressing this refusal answers a question about cookies and nothing else. `name` is what the thing calls itself (its id, class and label), `label` the button's, `before` the text that leads up to the button. A cookie is also something to bake and to sell, so the word alone never is enough: the thing has to be named as a notice or the refusal has to say what it refuses, and the text has to speak of cookies as sites do.
 function zephiumPlainRefusal(name, label, before) {
-    const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-        .replace(/[łøđıß]/g, (ch) => ({ 'ł': 'l', 'ø': 'o', 'đ': 'd', 'ı': 'i', 'ß': 'ss' })[ch]).replace(/\s+/g, ' ');
-    const text = fold(before), refusal = fold(label);
-    const cookies = '(?:cookie|ciastecz|evaste|cerez|informasjonskapsler|sutik|kolacic|куки|クッキー|쿠키)';
-    const COOKIES = new RegExp(`${cookies}|クッキー`);
-    if (!COOKIES.test(text) && !/クッキー|쿠키/.test(before)) return false;
+    const refusal = zephiumFolded(label);
+    if (!zephiumSpeaksOfCookies(before)) return false;
     // A refusal that names another thing is the answer to another question.
     if (/\b(?:order|invit|request|offer|event|meeting|call|friend|quote|booking|payment|transfer|change|einladung|anfrage|bestell|termin|angebot|commande|demande|pedido|solicitud|convite|richiest|ordine|verzoek|bestelling|zamowien|zaprosz|objednav|pozvan)/.test(refusal)) return false;
-    const named = /cookie|consent|gdpr/i.test(name) || zephiumNoticeProduct(name);
     const ALL = /(?:^| )(?:all|alle|alles|tout|tous|toutes|todo|todos|todas|tutti|tutto|tudo|wszystk\p{L}*|vse|vsechn\p{L}*|alla|kaikki|mindet|osszes\p{L}*|toate|tot|tumunu|hepsini|ολ\p{L}*|все|всі|всички|sve)(?: |$)/u;
     const NEEDED = /necessar|essential|essentiel|essenziel|essencia|esencial|essenzial|notwendig|erforderlich|necesar|noodzakelijk|niezbed|koniecz|nezbytn|nutn|nodvand|nodvend|valttamat|szukseges|gerekli|zorunlu|необход|обязательн|необхідн|απαραιτητ/;
-    const told = ALL.test(refusal) || NEEDED.test(refusal) || COOKIES.test(refusal)
+    return zephiumNamedNotice(name) || ALL.test(refusal) || NEEDED.test(refusal) || zephiumCookieWord().test(refusal)
         || /すべて|全て|必須|必要|クッキー|全部|仅必要|모두|필수|쿠키/.test(label);
-    if (!named && !told) return false;
+}
+function zephiumFolded(text) {
+    return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+        .replace(/[łøđıß]/g, (ch) => ({ 'ł': 'l', 'ø': 'o', 'đ': 'd', 'ı': 'i', 'ß': 'ss' })[ch]).replace(/\s+/g, ' ');
+}
+function zephiumCookieWord() {
+    return /(?:cookie|ciastecz|evaste|cerez|informasjonskapsler|sutik|kolacic|куки|クッキー|쿠키)/;
+}
+function zephiumNamedNotice(name) {
+    return /cookie|consent|gdpr/i.test(name) || zephiumNoticeProduct(name);
+}
+// Whether a text speaks of cookies as sites do.
+function zephiumSpeaksOfCookies(before) {
+    const text = zephiumFolded(before), cookies = zephiumCookieWord().source;
+    if (!zephiumCookieWord().test(text) && !/クッキー|쿠키/.test(before)) return false;
     // A second word from the world of sites. What a bakery or a parcel could say as well, "personalised", "tracking number" or "our partner", is not among them.
     const use = 'usamos|utiliz|utilis|usiamo|verwend|nutzen|nutzt|gebruik|uzywa|korzysta|wykorzyst|pouziva|anvand|bruker|bruger|kaytta|kaytam|hasznal|folosi|kullan|koristi|χρησιμοποι|использ|використ|използва';
     return [

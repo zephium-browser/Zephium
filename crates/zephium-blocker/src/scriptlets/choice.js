@@ -1,4 +1,4 @@
-// What the label of one control in a cookie notice chooses: 'refuse', 'accept' or null for anything else. The words are those of zephium-page-assist's consent.rs, which reads the same labels for the agent.
+// What the label of one control in a cookie notice chooses: 'refuse', 'accept', 'needed' for only what the site calls necessary, which is a yes to something, or null for anything else. The words are those of zephium-page-assist's consent.rs, which reads the same labels for the agent.
 function zephiumChoice(raw) {
     const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
         .replace(/[łøđı]/g, (ch) => ({ 'ł': 'l', 'ø': 'o', 'đ': 'd', 'ı': 'i' })[ch])
@@ -7,8 +7,9 @@ function zephiumChoice(raw) {
     const name = fold(raw), words = name.split(' ');
     if (name === '') return null;
     const any = (stems) => words.some((word) => stems.some((stem) => word.startsWith(stem)));
-    const whole = ['拒否', 'すべて拒否', 'すべて拒否する', '拒否する', '必須のみ', '必要なcookieのみ', '必要なcookieのみ使用', '拒绝', '全部拒绝', '拒绝全部', '仅必要', '拒絕', '全部拒絕', '거부', '모두 거부', '필수만'];
+    const whole = ['拒否', 'すべて拒否', 'すべて拒否する', '拒否する', '拒绝', '全部拒绝', '拒绝全部', '拒絕', '全部拒絕', '거부', '모두 거부'];
     if (whole.some((one) => fold(one) === name)) return 'refuse';
+    if (['必須のみ', '必要なcookieのみ', '必要なcookieのみ使用', '仅必要', '필수만'].some((one) => fold(one) === name)) return 'needed';
     if (['同意', '許可', '允许', '允許', '接受', '受け入れ', '동의', '수락', '허용'].some((part) => name.includes(fold(part)))) return 'accept';
     const YES = ['accept', 'agree', 'allow', 'akcept', 'zaakcept', 'zgadzam', 'akzeptier', 'zustimm', 'acept', 'accett', 'akkoord', 'aanvaard', 'aceit', 'souhlas', 'godkann', 'tillat', 'tillad', 'erlaub', 'autorisi', 'permit', 'consentir', 'einwillig', 'hyvaksy', 'salli', 'elfogad', 'kabul', 'izin', 'αποδοχ', 'αποδεχ', 'приня', 'прииня', 'соглас', 'погодж', 'prihvat', 'sprejm', 'godta'];
     const NO = ['reject', 'declin', 'refus', 'deny', 'odrzuc', 'ablehn', 'rechaz', 'rifiut', 'weiger', 'recus', 'odmitn', 'avvis', 'neka', 'afvis', 'hylkaa', 'elutasit', 'resping', 'reddet', 'απορριψ', 'отклон', 'відхил', 'odbij', 'zavrn'];
@@ -29,7 +30,7 @@ function zephiumChoice(raw) {
     for (const only of words) {
         const needed = Object.hasOwn(ONLY, only) ? ONLY[only].split(' ') : [];
         if (!negated && needed.length > 0 && any(needed)
-            && words.every((word) => word === only || SMALL.includes(word) || needed.some((stem) => word.startsWith(stem)) || YES.some((stem) => word.startsWith(stem)))) return 'refuse';
+            && words.every((word) => word === only || SMALL.includes(word) || needed.some((stem) => word.startsWith(stem)) || YES.some((stem) => word.startsWith(stem)))) return 'needed';
     }
     if (any(YES) || (negated && any(NO)) || ['yes', 'tak', 'ja', 'oui', 'si', 'sim', 'ano', 'consent', 'i consent'].includes(name)) return 'accept';
     return !negated && any(NO) ? 'refuse' : null;

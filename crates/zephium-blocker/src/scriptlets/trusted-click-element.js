@@ -13,7 +13,7 @@ function zephiumTrustedClickElement(selectors, when = '', delay = '') {
         } catch {}
         if (there === (match[1] === '!')) return;
     }
-    const REFUSES = /reject|declin|refus|deny|disagree|necessar|essential|required|without/i;
+    const REFUSES = /reject|declin|refus|deny|disagree|without/i;
     const find = (step) => {
         let scope = document, found = null;
         for (const part of step.split('>>>')) {
@@ -33,7 +33,7 @@ function zephiumTrustedClickElement(selectors, when = '', delay = '') {
             const step = steps.shift();
             // Only what refuses is pressed: it says so itself, or the rule calls it that and it does not say yes.
             const choice = zephiumChoice((element.getAttribute('aria-label') || element.value || element.textContent || '').trim());
-            if (choice !== 'refuse' && (choice === 'accept' || !REFUSES.test(step))) return end();
+            if (choice !== 'refuse' && (choice !== null || !REFUSES.test(step))) return end();
             element.click();
         }
         end();

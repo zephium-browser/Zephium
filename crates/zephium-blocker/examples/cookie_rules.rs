@@ -18,8 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let changed = changed.ok_or("no date in the list")?;
         let all = refusing_rules(id, &text);
         report += &format!(
-            "{id}\n  {}\n  {} taken over\n  {} left out: the list says they take more than needed\n  {} left out: they say yes, or it cannot be told\n  {} left out: they stop requests\n  {} left out: our own rules answer there\n",
-            changed.trim_start_matches("! "), all.kept, all.marked, all.accepting, all.requests, all.ours,
+            "{id}\n  {}\n  {} taken over\n  {} left out: the list says they take more than needed\n  {} left out: they say yes, or it cannot be told\n  {} left out: they stop requests\n  {} left out: our own rules answer there\n  {} left out: they hide the way back to a site's own settings\n",
+            changed.trim_start_matches("! "), all.kept, all.marked, all.accepting, all.requests, all.ours, all.reopening,
         );
         let file = std::fs::File::create(out.join(format!("{id}.txt.gz")))?;
         let mut zip = flate2::GzBuilder::new().write(file, flate2::Compression::best());

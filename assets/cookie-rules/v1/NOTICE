@@ -3,7 +3,9 @@ Zephium rules against questions about cookies v1
 The two files here are changed versions of filter list subscriptions. On
 1 January 2027 Zephium took out every comment, every rule that stops a request
 and every rule that accepts cookies or may do so, and compressed what is left
-with gzip. The remaining rules are unchanged. report.txt counts what was left
+with gzip. So were a few that hide a site's own way back to its settings, and
+one rule for several sites is kept for fewer of them. The remaining rules are
+unchanged. report.txt counts what was left
 out; crates/zephium-blocker/src/refusing.rs is how, and
 crates/zephium-blocker/examples/cookie_rules.rs makes both files again.
 

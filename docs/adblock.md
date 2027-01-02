@@ -537,8 +537,11 @@ the page comes again by itself once that is in place.
   declined, so the word and two buttons are not enough: the thing has to be
   named as a cookie notice or the refusal has to say what it refuses, and the
   text before it has to speak of cookies as sites do (`notice.js`). A frame has
-  to be one for this by its address. A question with fields, with a price or
-  with the refusal behind settings is left to the person. Where our list put a
+  to be one for this by its address. "Only necessary" is a yes to something and
+  is never pressed, here or by a list's rule. Where there is no plain refusal, a
+  notice that only floats over a page that can be used without it is put out of
+  sight, and no answer is stored. A question with fields or a price, and one
+  that holds the page, is left to the person. Where our list put a
   question out of sight and the page is held still behind it, it gives the
   scrolling back; a page that a menu of its own holds stays as it is.
 
