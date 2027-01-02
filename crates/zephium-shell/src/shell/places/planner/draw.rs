@@ -517,31 +517,40 @@ impl Shell {
                 .into_any_element();
         }
         if !plan.filter.is_empty() {
-            return Empty::new("Nothing found", "Try another word or a label.").into_any_element();
+            return Empty::new("No matching tasks", "Try another word or a label")
+                .into_any_element();
         }
         if let Some(first) = self.first_tasks(cx) {
             return first;
         }
         let (name, about) = match plan.list {
-            List::Today => ("Nothing left for today", ""),
-            List::Inbox => ("The inbox is empty", ""),
+            List::Today => ("Nothing left today", ""),
+            List::Inbox => ("Your inbox is empty", ""),
             List::Upcoming => (
-                "Nothing ahead",
-                "Write a day with a task, like “Friday 15:00”.",
+                "Nothing coming up",
+                "Give a task a day, like “Friday 15:00”",
             ),
-            List::Anytime => ("Nothing waits", "Tasks without a day stand here."),
+            List::Anytime => (
+                "No tasks without a date",
+                "What you can do any time shows up here",
+            ),
             List::Someday => (
-                "Nothing put off",
-                "What can wait stands here, and never gets late.",
+                "Nothing for someday",
+                "Keep what can wait here. It’s never overdue",
             ),
             List::All => ("No tasks yet", ""),
-            List::Done => ("Nothing done yet", "What you finish is kept here."),
+            List::Done => ("Nothing finished yet", "Finished tasks show up here"),
             List::Trash => (
-                "Nothing removed",
-                "Removed tasks can be put back from here.",
+                "No deleted tasks",
+                "You can bring deleted tasks back from here",
             ),
-            List::Project(_) => ("Nothing in this list yet", "Write its first task above."),
+            List::Project(_) => ("This list is empty", "Write its first task above"),
         };
+        if matches!(plan.list, List::Today | List::All) {
+            return Empty::new(name, about)
+                .drawing(zephium_ui::parts::Drawing::Tasks)
+                .into_any_element();
+        }
         if about.is_empty() {
             // A day with nothing in it needs no more than a word, where the
             // first task will stand.

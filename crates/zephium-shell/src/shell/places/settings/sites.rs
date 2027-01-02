@@ -42,6 +42,8 @@ pub(super) struct State {
     cookies: bool,
     /// Whose cookies are here, as last told, and whether that was all.
     stored: Option<(std::sync::Arc<[EngineSite]>, bool)>,
+    /// What is decided for sites could not be read.
+    unread: bool,
 }
 
 impl State {
@@ -105,6 +107,15 @@ fn origins(site: &str, given: &[SitePermission], kind: Kind, allows: bool) -> Ve
 }
 
 impl Shell {
+    /// Asks for what is decided for sites.
+    pub(in crate::shell::places) fn read_sites(&mut self, cx: &mut Context<Self>) {
+        self.browse_then(
+            Ask::Site(SiteAsk::List),
+            |this, done, _| this.everyday.settings.sites.unread = done.is_err(),
+            cx,
+        );
+    }
+
     fn known_sites(&self) -> BTreeMap<String, Site> {
         let mut sites = BTreeMap::<String, Site>::new();
         let Some(view) = &self.everyday.view else {
@@ -131,7 +142,7 @@ impl Shell {
         let find = self.site_line(window, cx);
         let written = find.read(cx).value().trim().to_lowercase();
         let place = &self.everyday.settings.sites;
-        let open = place.open.clone();
+        let (open, unread) = (place.open.clone(), place.unread);
         if let Some(open) = &open {
             sites.entry(open.clone()).or_default();
         }
@@ -171,17 +182,27 @@ impl Shell {
                 format!("{} more. Write a name to find one.", count - SHOWN),
             ));
         }
-        if rows.is_empty() {
-            rows.push(if written.is_empty() {
-                (
-                    "sites decided".into(),
-                    SettingRow::new("no-sites", "No custom site settings")
-                        .about("Sites appear here when you allow or block something.")
-                        .into_any_element(),
-                )
-            } else {
-                note("no-such-site", "Not listed. Press Return to add it.".into())
-            });
+        if rows.is_empty() && !written.is_empty() {
+            rows.push(note(
+                "no-such-site",
+                "Not listed. Press Return to add it.".into(),
+            ));
+        } else if rows.is_empty() && !unread {
+            rows.push((
+                "sites decided".into(),
+                SettingRow::new("no-sites", "No custom site settings")
+                    .about("Sites appear here when you allow or block something.")
+                    .into_any_element(),
+            ));
+        }
+        if unread {
+            // None listed is then not the same as none decided.
+            let again = Button::new("sites-again", "Try again")
+                .size(ButtonSize::Small)
+                .on_press(act(cx, |this, _, cx| this.read_sites(cx)));
+            let said = SettingRow::new("sites-unread", "Couldn’t read your site settings");
+            let words = "sites decided permissions try again".into();
+            rows.insert(0, (words, said.control(again).into_any_element()));
         }
         // It says nothing is wrong, for nothing is: only not everything is known.
         let partly = (self.everyday.view.as_ref()).is_some_and(|v| v.sites.value.grants_partly);
@@ -586,4 +607,28 @@ fn a_decision_reaches_the_address_a_site_really_has() {
         ["http://example.com:8080"]
     );
     assert!(origins("example.com", &given, Kind::Microphone, false).is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_could_not_be_read_are_not_said_to_be_none() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            b.update(|s, w, cx| {
+                let said = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+                    let parts = s.site_parts(w, cx);
+                    let rows = parts.iter().flat_map(|part| part.rows.iter());
+                    rows.map(|(words, _)| words.clone()).collect::<Vec<_>>()
+                };
+                let none = "sites decided";
+                assert!(said(s, w, cx).iter().any(|words| words == none));
+                s.everyday.settings.sites.unread = true;
+                let said = said(s, w, cx);
+                assert!(!said.iter().any(|words| words == none));
+                assert!(said.iter().any(|words| words.ends_with("try again")));
+            })
+        })
+    }
 }

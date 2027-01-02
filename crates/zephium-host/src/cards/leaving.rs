@@ -111,6 +111,9 @@ mod tests {
         let (dir, temp) = ProfileDirectory::throwaway().unwrap();
         let root = temp.path().to_owned();
         drop(dir);
+        // From before an upgrade, with what is erased later still in it.
+        let copies = root.join("before-upgrade");
+        let copied = || std::fs::create_dir_all(copies.join("1")).unwrap();
         let profile = Profile::prepare(ProfileDirectory::open(root).unwrap());
         let profile = profile.await.unwrap();
         let store = profile.fixture_store();
@@ -130,7 +133,9 @@ mod tests {
         let mark = || store.app_setting(&profile.unfinished()).unwrap_or_default();
         store.import_history(profile.id(), vec![visit]).unwrap();
         // Nothing is cleared unless somebody asked for it.
+        copied();
         profile.clear_on_quit(deadline()).await;
+        assert!(copies.exists());
         assert_eq!(mark(), "");
         assert!(keep("everything").await.is_err());
         keep("history").await.unwrap();
@@ -138,10 +143,13 @@ mod tests {
         assert_eq!(mark(), "");
         let left = store.clear_history_checked(profile.id(), None).unwrap();
         assert_eq!(left, 0);
+        assert!(!copies.exists());
         // Without its engine the cookies can't be cleared: the next start does.
-        keep("history\ncookies").await.unwrap();
+        keep("cookies").await.unwrap();
+        copied();
         profile.clear_on_quit(deadline()).await;
         assert_eq!(mark(), "1");
+        assert!(copies.exists());
         assert!(profile.close().await);
     }
 }

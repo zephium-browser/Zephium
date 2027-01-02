@@ -8,6 +8,7 @@ use crate::shell::menu::Subject;
 use gpui::Pixels;
 use zephium_ui::parts::beside::Row;
 use zephium_ui::parts::place::Empty;
+use zephium_ui::parts::{ButtonKind, Drawing};
 use zephium_ui::sign::Sign;
 
 /// Where one stands in the card.
@@ -79,18 +80,24 @@ impl Shell {
                         })),
                     ),
                 ),
+                Lock::Off => Some(Empty::new(
+                    "Saving passwords is off",
+                    zephium_host::launch::NO_SECRETS,
+                )),
                 Lock::Unread => None,
                 _ if !words.is_empty() => Some(Empty::new(
-                    "No password like that",
-                    "Try the name of the site, or the name you sign in with.",
+                    "No matching passwords",
+                    "Try the site, or the name you sign in with",
                 )),
                 _ => Some(
                     Empty::new(
-                        "Passwords you save are here",
-                        "Sign in to a site, and Zephium asks whether to save it.",
+                        "No saved passwords",
+                        "Sign in somewhere, and Zephium offers to save it",
                     )
+                    .drawing(Drawing::Passwords)
                     .action(
                         Button::new("passwords-import", "Import from a file")
+                            .kind(ButtonKind::Bare)
                             .on_press(act(cx, |s, _, cx| {
                                 s.show_settings(SettingsGroup::Passwords, cx)
                             })),

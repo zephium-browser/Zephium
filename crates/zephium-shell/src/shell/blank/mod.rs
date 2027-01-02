@@ -5,6 +5,9 @@
 mod draw;
 mod gather;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     AppContext as _, Bounds, ClipboardEntry, Context, Entity, Pixels, SharedString, Subscription,
     Window,
@@ -29,8 +32,8 @@ pub(super) struct Blank {
     listing: Option<gpui::Task<()>>,
     /// Its name, while it is written here.
     name: Option<(Entity<InputState>, Subscription)>,
-    /// Where the paper that is written on lies.
-    sheet: Bounds<Pixels>,
+    /// Where a note is asked for, in the window.
+    sheet: Rc<Cell<Bounds<Pixels>>>,
     /// It is on its way from there to its place on the canvas.
     rise: Option<Rise>,
 }
@@ -152,22 +155,6 @@ impl Shell {
         }
     }
 
-    /// The papers that wait to be used, after what is at hand. Once they are
-    /// all taken, the same stands in a line under the name.
-    fn blanks(&self, taken: usize) -> Vec<Way> {
-        let free = gather::MOST.saturating_sub(taken);
-        Way::ALL.into_iter().take(free).collect()
-    }
-
-    fn ways_here(&self, taken: usize) -> Vec<Way> {
-        let blanks = self.blanks(taken);
-        if blanks.is_empty() {
-            Way::ALL.to_vec()
-        } else {
-            blanks
-        }
-    }
-
     /// The paper comes up and is a note on the canvas, with the name of the
     /// workspace as its first line.
     fn begin_note(&mut self, cx: &mut Context<Self>) {
@@ -178,7 +165,7 @@ impl Shell {
             .update(cx, |canvas, cx| canvas.set_camera(to, cx));
         self.board.borrow_mut().waits = true;
         self.blank.rise = Some(Rise {
-            from: self.blank.sheet,
+            from: self.blank.sheet.get() - self.settled_well().origin,
             to: rect,
             way: Opening::rise(),
             lies: false,
@@ -290,8 +277,7 @@ impl Shell {
             return false;
         }
         let things = self.at_hand(cx);
-        let ways = self.ways_here(things.len());
-        let last = (things.len() + ways.len()).saturating_sub(1);
+        let last = things.len() + Way::ALL.len() - 1;
         let next = match (key, self.field.tile) {
             ("down" | "right", None) => Some(0),
             ("down" | "right", Some(i)) => Some((i + 1).min(last)),
@@ -300,7 +286,7 @@ impl Shell {
             ("enter", Some(i)) => {
                 if let Some(thing) = things.get(i) {
                     self.put_in(thing, window, cx);
-                } else if let Some(way) = ways.get(i - things.len()) {
+                } else if let Some(way) = Way::ALL.get(i - things.len()) {
                     self.go_way(*way, window, cx);
                 }
                 return true;

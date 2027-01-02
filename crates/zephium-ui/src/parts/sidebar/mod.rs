@@ -886,7 +886,8 @@ impl Sidebar {
                     div()
                         .flex()
                         .flex_col()
-                        .flex_none()
+                        .flex_grow(1.)
+                        .flex_shrink_0()
                         .gap(space::s6())
                         .pt(space::s8())
                         .children(offers),

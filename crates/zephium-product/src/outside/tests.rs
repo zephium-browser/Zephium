@@ -542,3 +542,19 @@ async fn what_came_of_it_is_the_last_answer_and_every_file_once() {
     driver.shutdown().await.unwrap();
     p.close().await.unwrap();
 }
+
+#[test]
+fn one_with_the_canvas_is_told_first_to_use_it_and_not_to_write_pages() {
+    let with = where_it_works(Some(true), true, false, false);
+    let canvas = with.find("onto that canvas").expect("the canvas");
+    assert!(canvas < with.find("HTML file").unwrap());
+    assert!(canvas < with.find("Your work stands").unwrap());
+    assert!(with.contains("only when somebody asks for it"));
+    assert!(!with.contains(A_PAGE));
+    // Without the tools a page of its own is still how it shows something.
+    for without in [None, Some(false)] {
+        assert!(where_it_works(without, true, false, false).contains(A_PAGE));
+    }
+    // A program that asked for the session reads it there.
+    assert!(!where_it_works(Some(true), false, true, true).contains(ENDS_WITH));
+}

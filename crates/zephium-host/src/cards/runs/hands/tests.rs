@@ -263,6 +263,19 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     assert_eq!(see(Shelf::Notes, "promised").await.len(), 0);
     assert_eq!(see(Shelf::Notes, "scarf").await, ["Maya"]);
     back().await;
+    // A picture in a note takes none of the room its words need.
+    let photo = format!(
+        "# Trip\n\n![Picture](data:image/jpeg;base64,{})\nferry at nine",
+        "A".repeat(WHOLE)
+    );
+    let trip = act(step(Do::Note, &[], &photo)).await;
+    let trip = trip.things[0].is.clone().unwrap();
+    let read = hands.whole(key, &trip).await.unwrap().rows.remove(0).text;
+    assert!(
+        read.contains("(a picture)\nferry at nine"),
+        "{}",
+        read.len()
+    );
     let said = hands.note(key, id).await.unwrap().0;
     assert!(said.trim_end().ends_with("- the red scarf"), "{said}");
 

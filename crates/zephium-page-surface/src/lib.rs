@@ -37,7 +37,7 @@ pub use platform::{pulled, Fingers, Hand, Pulled};
 #[cfg(windows)]
 pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
 #[cfg(target_os = "macos")]
-pub use platform::{Hung, Piece, Veil};
+pub use platform::{Hung, Veil};
 #[cfg(feature = "reveal")]
 pub use reveal::{Presented, Reveal};
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]

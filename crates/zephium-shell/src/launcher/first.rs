@@ -230,27 +230,27 @@ impl Launcher {
     fn beginning(&self, cx: &Context<Self>) -> Beside {
         let (title, words) = match self.place() {
             Some(Place::Tasks) => (
-                "Tasks you add are here",
-                "Write one with its day and its time, as in these.",
+                "No tasks yet",
+                "Write one with its day and time, like these",
             ),
             Some(Place::Notes) => (
-                "Notes you write are here",
-                "On the canvas they lie beside the pages they are about.",
+                "No notes yet",
+                "They can lie on the canvas, next to what they’re about",
             ),
             Some(Place::Copied) => (
-                "What you copy is here",
-                "Words, links and pictures, to find and to paste again.",
+                "Nothing copied yet",
+                "Text, links and pictures you copy show up here, to paste again",
             ),
             Some(Place::Shelf(Kind::Downloads)) => (
-                "Files you download are here",
-                "Open one again, or see where it lies. What came before Zephium is in your folder.",
+                "No downloads yet",
+                "Files from before Zephium are in your Downloads folder",
             ),
             Some(Place::Shelf(Kind::History)) => (
-                "Pages you open are here",
-                "Find one again by any word of its name. Import brings the pages of your other browser too.",
+                "No history yet",
+                "Pages you visit show up here. You can import the ones from your other browser",
             ),
             Some(Place::Shelf(Kind::Agents)) => (
-                "What agents do for you is here",
+                "No agents yet",
                 "Write what you need. It is worked on while you go on, and you are asked here when \
                  it needs you.",
             ),

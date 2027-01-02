@@ -546,6 +546,7 @@ struct ActorLifecycle {
 }
 
 pub struct SqliteStore {
+    root: Option<std::path::PathBuf>,
     work_document_admission: OnceLock<Arc<AtomicUsize>>,
     resource_admission: Arc<AtomicUsize>,
     #[cfg(feature = "work-execution")]
@@ -563,6 +564,12 @@ pub struct SqliteStore {
 }
 
 impl SqliteStore {
+    /// For when something was erased for good: what was copied before an
+    /// upgrade goes as well. True once there is none.
+    pub fn forget_copies(&self) -> bool {
+        self.root.as_deref().is_none_or(crate::hub::copies::forget)
+    }
+
     pub fn publish_import(&self, plan: crate::ImportPlan) -> bool {
         self.import_command(Some(plan))
     }
@@ -878,6 +885,7 @@ impl SqliteStore {
 
     fn spawn(hub: Hub) -> rusqlite::Result<Self> {
         let setting_keys = hub.app_setting_keys()?;
+        let root = hub.dir.clone();
         // Session snapshots use a latest-value mailbox below. Bound every
         // remaining request too, so a compromised privileged UI cannot retain
         // unlimited settings/search/favicon commands in this actor.
@@ -921,6 +929,7 @@ impl SqliteStore {
                 )
             })?;
         Ok(Self {
+            root,
             resource_admission: Arc::new(AtomicUsize::new(0)),
             tx,
             work_document_admission: OnceLock::new(),
