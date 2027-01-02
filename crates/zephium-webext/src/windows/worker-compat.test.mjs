@@ -642,3 +642,19 @@ test('a rejected broker close preserves the live tab group', async () => {
   await assert.rejects(chrome.tabs.remove(tab.id), /Close denied/);
   assert.equal((await chrome.tabs.get(tab.id)).groupId, group);
 });
+
+test('a mirrored group disappears only when its last tab leaves', async () => {
+  const {chrome} = fixture();
+  const first = await chrome.tabs.group({tabIds: [42, 99]});
+  chrome.tabs.onRemoved.emit(42);
+  assert.equal((await chrome.tabGroups.get(first)).id, first);
+  await chrome.tabs.group({tabIds: 99, groupId: first});
+  assert.equal((await chrome.tabs.get(99)).groupId, first);
+  const second = await chrome.tabs.group({tabIds: 99});
+  await assert.rejects(chrome.tabGroups.get(first), /No tab group/);
+  await chrome.tabs.ungroup(99);
+  await assert.rejects(chrome.tabGroups.get(second), /No tab group/);
+  const last = await chrome.tabs.group({tabIds: 99});
+  chrome.tabs.onRemoved.emit(99);
+  await assert.rejects(chrome.tabGroups.get(last), /No tab group/);
+});

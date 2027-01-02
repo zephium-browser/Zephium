@@ -107,6 +107,12 @@
     tg.onUpdated = tg.onUpdated || {addListener: () => {}, removeListener: () => {}};
     tg.onRemoved = tg.onRemoved || {addListener: () => {}, removeListener: () => {}};
   };
+  const leaveGroup = id => {
+    const gid = tabGroup.get(id);
+    if (!tabGroup.delete(id)) return;
+    const group = groups.get(gid);
+    if (group?.tabIds.delete(id) && !group.tabIds.size) groups.delete(gid);
+  };
   const installTabsGroup = () => {
     tabs.group = function (options, callback) {
       const promise = (async () => {
@@ -117,8 +123,7 @@
         }
         const g = groups.get(gid);
         for (const id of ids) {
-          const prev = tabGroup.get(id);
-          if (prev !== undefined && groups.has(prev)) groups.get(prev).tabIds.delete(id);
+          if (tabGroup.get(id) !== gid) leaveGroup(id);
           tabGroup.set(id, gid);
           g.tabIds.add(id);
           if (g.windowId === undefined || g.windowId === 0) {
@@ -153,10 +158,7 @@
   if (typeof origUngroup === 'function') {
     tabs.ungroup = function (options, callback) {
       const ids = [options?.tabIds ?? options].flat().filter(Number.isInteger);
-      for (const id of ids) {
-        const gid = tabGroup.get(id);
-        if (gid !== undefined) { groups.get(gid)?.tabIds.delete(id); tabGroup.delete(id); }
-      }
+      ids.forEach(leaveGroup);
       const r = Reflect.apply(origUngroup, this, [options, callback]);
       return r?.then ? r.then(() => undefined) : r;
     };
@@ -217,8 +219,7 @@
     seenTabs.delete(id);
     awaitingUrl.delete(id);
     for (const request of pending) request.events.delete(id);
-    groups.get(tabGroup.get(id))?.tabIds.delete(id);
-    tabGroup.delete(id);
+    leaveGroup(id);
   };
   tabs.onRemoved?.addListener(forgetTab);
   const origRemove = tabs.remove;
