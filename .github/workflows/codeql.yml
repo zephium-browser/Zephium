@@ -6,7 +6,7 @@ name: CodeQL
 # cfg, and most native code exists only for those two platforms.
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     paths-ignore:
       - "docs/**"
       - "**/*.md"
