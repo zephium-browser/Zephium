@@ -1659,7 +1659,7 @@ fn grounded(mut section: Section, pages: &Pages) -> Option<Section> {
             if columns.len() < 2 {
                 return Some(section);
             }
-            let places = pages.places(rows, heads);
+            let places = pages.places(columns, rows, heads);
             let proves = of_all.is_none() && pages.speak_of(rows, heads, *pick);
             let across = pick.is_some() || !heads.is_empty();
             let mut told = vec![false; columns.len()];
@@ -2080,6 +2080,7 @@ pub(super) mod tests {
             read_ms: None,
             dated: None,
             picture: picture.then(|| "https://example.org/a.jpg".into()),
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         }

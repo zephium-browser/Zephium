@@ -44,9 +44,9 @@ fn press(b: &mut Bench, position: Point<Pixels>) -> anyhow::Result<()> {
 fn first_tool(b: &mut Bench) -> anyhow::Result<Point<Pixels>> {
     let (view, high) = b.update(|s, w, _| (s.area().view, w.viewport_size().height))?;
     let half = if view.size.x >= f32::from(size::named_room()) {
-        space::s24() * 5.
+        space::s24() * 5. - space::s16()
     } else {
-        space::s24() * 4.
+        space::s24() * 4. - space::s16()
     };
     Ok(point(
         Pixels::from(view.center().x) - half,
@@ -83,12 +83,13 @@ fn one_button_holds_the_pointer_and_the_hand() -> anyhow::Result<()> {
 }
 
 /// The foot of a window, drawn again whenever anything in the bar changes.
-struct Foot(Entity<u16>);
+struct Foot(Entity<u16>, Entity<bool>);
 
 impl Render for Foot {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let zoom = Zoom {
             percent: self.0.clone(),
+            whole: self.1.clone(),
             open: false,
             key: Rc::new(|_, _| {}),
         };
@@ -108,7 +109,7 @@ fn the_zoom_says_what_it_is(cx: &mut TestAppContext) {
         gpui_component::init(cx);
         zephium_ui::theme::install(zephium_ui::Appearance::Light, cx);
     });
-    let (foot, cx) = cx.add_window_view(|_, cx| Foot(cx.new(|_| 100)));
+    let (foot, cx) = cx.add_window_view(|_, cx| Foot(cx.new(|_| 100), cx.new(|_| false)));
     cx.simulate_accessibility_activation();
     let window = cx.update(|w, _| w.viewport_size());
     // At the right end of its place, where the button stands.

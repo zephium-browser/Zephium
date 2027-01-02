@@ -1,5 +1,6 @@
 use super::*;
 use crate::pages::runs::Selection;
+use crate::shell::connect::agent::{Whose, With};
 use gpui::EntityInputHandler;
 use zephium_ui::parts::inline::{InputState, TextareaState};
 
@@ -27,6 +28,8 @@ pub(super) struct Destination {
     page: Option<CardId>,
     target: field::Target,
     talk: Option<gpui::EntityId>,
+    /// It is said in the chat. What was begun there goes on with it.
+    aside: bool,
     editor: Option<(Editor, FocusHandle)>,
     selected: Vec<Selection>,
     navigation: Option<zephium_core::ports::engine::NavigationPresentationId>,
@@ -40,6 +43,7 @@ impl Shell {
 
     fn other_input(&self, w: &Window, cx: &gpui::App) -> bool {
         w.context_stack().iter().any(|c| c.contains("Input"))
+            && !self.speaks_here(w, cx)
             && !self
                 .front
                 .talk
@@ -49,17 +53,12 @@ impl Shell {
 
     pub(super) fn destination(&self, w: &Window, cx: &gpui::App) -> Option<Destination> {
         let editor = if self.field.focused(w, cx) {
-            Some(Editor::Line(self.field.input.clone()))
+            Some(Editor::Area(self.field.input.clone()))
         } else {
             self.place_editor(w, cx).or_else(|| {
-                self.notes.values().find_map(|(note, _)| {
-                    let input = &note.read(cx).state;
-                    input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(w)
-                        .then(|| Editor::Area(input.clone()))
-                })
+                self.notes
+                    .values()
+                    .find_map(|(note, _)| note.read(cx).field(w, cx).map(Editor::Area))
             })
         };
         // An unknown text editor (including password fields) must never
@@ -102,6 +101,7 @@ impl Shell {
             page,
             target: self.field.target,
             talk,
+            aside: self.aside_out(),
             navigation,
             quote,
             editor: match editor {
@@ -114,6 +114,11 @@ impl Shell {
 }
 
 impl Destination {
+    /// Whether it goes into something else than the talk.
+    pub(super) fn elsewhere(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub(super) fn page_to_blur(&self) -> Option<CardId> {
         self.page
             .filter(|_| self.editor.is_none() && self.panel.is_none())
@@ -144,6 +149,9 @@ impl Destination {
         if s.other_input(w, cx) {
             return s.notice("The cursor moved. Please speak again.", cx);
         }
+        if self.aside && s.aside_out() && !s.typed_here(cx).is_empty() {
+            return s.write_on(&words, w, cx);
+        }
         match command(&words, &locale) {
             Command::Next => s.step_space(1, w, cx),
             Command::Task(title) => s.voice_task(title, cx),
@@ -167,7 +175,9 @@ impl Destination {
                 if s.store.link.private {
                     return s.notice("Ask the agent in a regular window.", cx);
                 }
+                let aside = self.aside && s.aside_out();
                 if self.page.is_some()
+                    && !aside
                     && self.panel.is_none()
                     && self.talk.is_none()
                     && self.selected.is_empty()
@@ -199,11 +209,18 @@ impl Destination {
                     }
                 }
                 let before = s.question_serial;
-                if self.talk.is_some() {
-                    s.submit_talk(Some(words), w, cx);
+                if aside {
+                    s.converse(Some((words, Whose::Spoken)), w, cx);
+                } else if self.talk.is_some() {
+                    s.submit_talk(Some((words, Whose::Spoken)), w, cx);
                 } else if !s.replies(&words, w, cx) {
                     s.show_panel(None, cx);
-                    let about = (self.selected, false, s.aside_out());
+                    let about = With {
+                        selected: self.selected,
+                        whose: Whose::Spoken,
+                        aside: s.aside_out(),
+                        ..Default::default()
+                    };
                     s.begin_agent(words, None, about, w, cx);
                 }
                 if s.question_serial != before

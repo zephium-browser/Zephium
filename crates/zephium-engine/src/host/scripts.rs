@@ -730,6 +730,12 @@ pub(super) const DISCARD_SAFETY_BOOTSTRAP_JS: &str = concat!(
         if (callGetter(contextState, context) === 'running') audioContext = true;
       });
       pruneTracked(captureTracks, endedTrack, function() { capture = true; });
+      // A visibility change can restart even a paused player.
+      if (nativeDeviceQueue && arguments[0] === true &&
+          (localIncomplete || elements.length || audioContexts.length ||
+           collect('iframe,frame').length)) {
+        localUncertain = true;
+      }
       // Native playback state cannot tell muted from audible. A complete scan
       // of a frameless document whose playing media is all muted explains it.
       mutedOnly = playing && !media && complete && elements.length <= MAX_TRACKED &&
@@ -803,6 +809,16 @@ pub(super) const DISCARD_BOOTSTRAP_TOP_QUERY_JS: &str =
 // work vetoes it; readiness, edits and uncertainty matter only to discard.
 #[cfg(target_os = "windows")]
 pub(super) const SUSPEND_ACTIVITY_QUERY_JS: &str = "(()=>{try{const mask=globalThis.__zephium_discard_safety_v1__();return typeof mask==='number'?((mask&(16|32|64))?mask:1):256}catch(_){return 256}})()";
+
+// Only a complete, quiet document without media may take a recovery wake.
+#[cfg(windows)]
+pub(super) const SUSPEND_RECOVERY_QUERY_JS: &str = r#"(()=>{
+  try {
+    const mask = globalThis.__zephium_discard_safety_v1__(true);
+    if (mask === 1) return true;
+    return typeof mask === 'number' && !(mask & (16|32|64)) ? 1 : 256;
+  } catch (_) { return 256; }
+})()"#;
 
 #[cfg(feature = "check-app")]
 macro_rules! result_reader {

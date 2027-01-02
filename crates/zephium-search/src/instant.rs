@@ -15,7 +15,7 @@ mod phrases;
 mod rates;
 mod wording;
 pub use figures::write_figures_as;
-pub use rates::Rates;
+pub use rates::{foreign, Rates};
 pub use wording::Quick;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

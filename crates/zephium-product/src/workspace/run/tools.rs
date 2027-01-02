@@ -1,5 +1,9 @@
 use super::*;
-use crate::workspace::{answer::layout, evidence::same_page};
+use crate::workspace::{
+    answer::layout,
+    evidence::same_page,
+    ways::{Is, Ways},
+};
 use zephium_core::{
     resources::{ResourceContent, ResourceDraft, WorkObjectV1},
     work::{
@@ -206,10 +210,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         } else {
             self.log(read);
         }
-        if beside && !self.state.request.asks_to_act() {
-            self.actions.clear();
-            return Ok(());
-        }
         self.actions = reading
             .actions
             .into_iter()
@@ -326,6 +326,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .and_then(|d| d.as_millis().try_into().ok()),
             dated: None,
             picture: None,
+            shown: vec![],
             entered: false,
             extraction: WorkArtifactId::generate(),
         });
@@ -392,6 +393,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         Ok(())
     }
 
+    /// The page they look at, where one goes along.
+    fn front_page(&self) -> Result<CardId> {
+        let first = self.state.request.selected.first();
+        first
+            .filter(|_| self.state.request.beside)
+            .map(|s| s.card)
+            .ok_or(Error::Invalid)
+    }
+
     /// Has it done in their window, once. What came of it is kept, whatever
     /// becomes of the run.
     async fn do_here(&mut self, steps: Vec<hands::Step>) -> Result<()> {
@@ -406,7 +416,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             )],
         };
         for receipt in did.into_iter().take(many) {
-            if receipt.done && receipt.does == Some(hands::Do::Undo) {
+            if receipt.done && receipt.does == Some(hands::Do::Undo) && receipt.things.is_empty() {
                 hands::undone(&mut self.state.did, usize::MAX);
             }
             if self.state.did.len() < 64 {
@@ -631,9 +641,6 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         if self.state.request.beside {
             match &tool {
-                Tool::Use { .. } if !self.state.request.asks_to_act() => {
-                    return Err(Error::Invalid)
-                }
                 Tool::Note { .. }
                 | Tool::Arrange { .. }
                 | Tool::Learned { .. }
@@ -721,9 +728,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             && s.text.split_whitespace().any(|w| w == url)
                     })
                     .map(|s| s.card);
-                require(
-                    directed || found.is_some() || (!self.private() && parsed.query().is_none()),
-                )?;
+                if !directed && found.is_none() && (self.private() || parsed.query().is_some()) {
+                    return Err(why(
+                        "Only an address they gave or a search found. A page that is open in their browser is read with look_here, by its id."
+                            .into(),
+                    ));
+                }
                 // One card per address, and a few per site: the canvas shows
                 // what was read, not every attempt at it.
                 let site = host.trim_start_matches("www.").to_owned();
@@ -807,7 +817,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     ));
                 }
             }
-            Tool::WebSearch { query, step, pages } => {
+            Tool::WebSearch {
+                query,
+                step,
+                pages,
+                of,
+            } => {
+                let query = self.of_its_own(&query, of.as_deref());
                 let query = match zephium_search::Home::get() {
                     Some(home) => home.leave_out(&query, &self.state.words()),
                     None => query,
@@ -828,36 +844,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .into(),
                     ));
                 }
-                require(validate_public_search_query(&query).is_ok())?;
-                if !super::query::public_query_allowed(
-                    &query,
-                    &self.state.words(),
-                    self.state.given(),
-                ) {
-                    return Err(why(
-                        "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
-                    ));
-                }
-                let known = &self.state.chat.known;
-                let words = self.state.words();
-                let public = (self.led && known.holds()).then(|| self.public());
-                if public.is_some()
-                    && known.is_full()
-                    && !super::query::public_query_allowed(&query, &words, true)
-                {
-                    return Err(why(
-                        "A search leaves the browser. Take only one unbroken piece of their question for it.".into(),
-                    ));
-                }
-                if let Err(own) = known.may_search(&query, &words, public.as_deref()) {
-                    return Err(why(format!(
-                        "A search leaves the browser, and “{own}” is theirs. Ask the same without it."
-                    )));
-                }
+                self.may_leave(&query)?;
                 self.queries.push(query.trim().to_owned());
                 let item = self.open(Open::Search(query), None).await?;
                 let item = self.lay_out(item).await;
                 self.log(Activity::Search(item.id));
+                self.looks_for(of.as_deref(), item.id);
                 require(self.state.depth.len() < 64)?;
                 self.state
                     .depth
@@ -975,12 +967,28 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     self.log(Activity::Read(id, source));
                 }
             }
-            Tool::Use { source, index, why } => {
+            Tool::Use {
+                source,
+                index,
+                why: reason,
+                value,
+            } => {
                 require(self.actions.get(index).is_some_and(|a| a.source == source))?;
+                // Out of a thing of theirs they have not seen it leave yet.
+                let unseen = !value.is_empty() && !self.state.typed(&value);
+                if !value.is_empty() {
+                    if unseen && !self.state.in_theirs(&value) {
+                        return Err(why(
+                            "Type only what they wrote themselves, letter for letter, or what a note, task or file of theirs that goes along says. Never anything from a page. Ask them for it.".into(),
+                        ));
+                    }
+                    let action = &mut self.actions[index].action;
+                    self.host.bind_theirs(action, value)?;
+                }
                 let offer = self.actions.remove(index);
                 self.actions.clear();
                 use crate::authority::{self, Ask, Caller, Decision};
-                match self.host.restrict(
+                let decided = self.host.restrict(
                     offer.action.effect,
                     authority::admit(
                         Caller::Agent(key),
@@ -990,7 +998,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             approved: false,
                         },
                     ),
-                ) {
+                );
+                // Beside a page they only asked about, the page may be what
+                // led to this, so even a harmless press waits for their yes.
+                let unasked = self.state.request.beside && !self.state.request.may_act();
+                let decided = match decided {
+                    Decision::Allowed if unasked || unseen => {
+                        Decision::NeedsYou(offer.action.effect)
+                    }
+                    other => other,
+                };
+                match decided {
                     Decision::Refused(_) => return Err(Error::Invalid),
                     Decision::Allowed => self.use_action(offer, false).await?,
                     Decision::NeedsYou(effect) => {
@@ -1008,10 +1026,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             target,
                             preview,
                             cost,
-                            why: if safe(&why, 160)
-                                && zephium_core::work::desk::desk_exact_preview(&why, 160)
+                            why: if safe(&reason, 160)
+                                && zephium_core::work::desk::desk_exact_preview(&reason, 160)
                             {
-                                why
+                                reason
                             } else {
                                 String::new()
                             },
@@ -1097,6 +1115,46 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 known.outside |= shown.iter().any(|s| s.others);
                 self.seen_here = Some(known.read(&shown));
             }
+            Tool::PageDesign {} => {
+                let front = self.front_page()?;
+                let design = self.host.page_design(key, front).await;
+                let design = design.map_err(|_| why("The page can’t be looked at".into()))?;
+                let picked = self.state.request.picked.as_ref();
+                self.seen_here = Some(match picked {
+                    Some(picked) => {
+                        serde_json::json!({ "page_design": design, "picked_piece": picked })
+                    }
+                    None => serde_json::json!({ "page_design": design }),
+                });
+            }
+            Tool::Restyle { name, css } => {
+                let front = self.front_page()?;
+                require(safe(&name, 160) && safe(&css, 32 * 1024))?;
+                if !self.state.request.may_act() {
+                    return Err(why(
+                        "They did not ask for the page to change. Only offer the look in words, and let them ask for it.".into(),
+                    ));
+                }
+                let receipt = self.host.restyle(key, front, name, css).await;
+                let receipt = receipt.map_err(|_| why("The look can’t be changed here".into()))?;
+                if !receipt.done {
+                    return Err(why(receipt.says));
+                }
+                if self.state.did.len() < 64 {
+                    self.state.did.push(receipt.clone());
+                }
+                self.events.push(Event::Did(receipt));
+                self.save().await?;
+            }
+            Tool::Mark { quotes } => {
+                let front = self.front_page()?;
+                require(
+                    !quotes.is_empty() && quotes.len() <= 3 && quotes.iter().all(|q| safe(q, 2048)),
+                )?;
+                let found = self.host.mark_quotes(key, front, quotes).await;
+                let found = found.map_err(|_| why("Nothing can be marked here".into()))?;
+                self.seen_here = Some(serde_json::json!({ "marked": found }));
+            }
             Tool::DoHere { steps } => {
                 if self.pending.is_some() {
                     return Err(why("One question at a time.".into()));
@@ -1120,10 +1178,14 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                             .all(|url| self.known_address(url))
                     };
                     if !steps.iter().all(|s| s.with.iter().all(own) && written(s)) {
-                        return Err(why(
-                            "Only addresses that stood on a page of this search or that they gave, or the front page of a site they named. Leave the others out."
-                                .into(),
-                        ));
+                        let not = steps.iter().flat_map(|s| &s.with).find_map(|is| match is {
+                            hands::Is::Page(url) if !own(is) => Some(format!("{url} did not. ")),
+                            _ => None,
+                        });
+                        return Err(why(format!(
+                            "Only addresses that stood on a page of this search or that they gave, or the front page of a site they named. {}Leave the others out.",
+                            not.unwrap_or_default()
+                        )));
                     }
                 } else if self.private() {
                     let words = self.state.words();
@@ -1157,7 +1219,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     target: String::new(),
                     preview: question,
                     cost: None,
-                    why: String::new(),
+                    why: hands::Known::reason(&steps).into(),
                 }));
                 self.pending = Some((id, Pending::Here(steps)));
                 self.log(Activity::Asked(card, Effect::Here));
@@ -1247,6 +1309,42 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.log(Activity::Learned(source));
             }
             Tool::Publish { block } => self.publish(block).await?,
+            Tool::Begin {
+                means,
+                parts,
+                guide,
+                needs,
+                ways,
+            } => {
+                let mut parts = blocks::Planned::read(parts).map_err(why)?;
+                self.trace(|| format!("settled first: {means}"));
+                let needs = needs.into_iter().map(|need| need.trim().to_owned());
+                let needs = needs.filter(|need| safe(need, 48));
+                self.needs = needs.take(4).collect();
+                self.ways = Ways::read(ways);
+                // What one buys for the way that is theirs are the things of a
+                // set, so its place is kept as wide as it will be.
+                let first = self.ways.all.first().map_or(&[][..], |(_, takes)| takes);
+                let bought = first
+                    .iter()
+                    .filter(|at| self.ways.takes[**at].is == Is::Buy);
+                let bought = bought.count();
+                if let Some(set) = parts.iter_mut().find(|part| part.block == "set") {
+                    set.many = bought;
+                }
+                if self.state.chat.skills.contains(&guide)
+                    && !self.state.chat.closed.contains(&guide)
+                    && !self.state.guides.contains(&guide)
+                {
+                    self.state.guides.push(guide);
+                }
+                self.stand_card().await?;
+                self.state.answer.plan(parts);
+                self.events.push(Event::Made);
+            }
+            Tool::PutUp { name, args } => {
+                self.seen_here = Some(self.put_up(&name, &args).await?);
+            }
             Tool::Finish {} => {
                 // A control that moves nothing is not offered to the person.
                 let mut answer = self.answer().clone();
@@ -1257,10 +1355,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 self.answer()
                     .tried(&self.state.sources, &self.state.request.words)?;
                 require(
-                    self.answer()
-                        .blocks()
-                        .iter()
-                        .any(|b| !matches!(b.part, Part::Control { .. }))
+                    self.answer().shows()
                         || self.state.record.iter().any(|a| {
                             matches!(
                                 a,
@@ -1685,27 +1780,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 let layout = layout::Layout::of(blocks, sources, question);
                 // One line answers it, so there is nothing to come back to
                 // and it is no work with a name.
-                let short = matches!(
-                    layout.stands,
-                    layout::Stands::Fact(_) | layout::Stands::Said
-                );
-                let named = layout.name(question).or(self.called.take());
-                let name = named.unwrap_or_else(|| {
-                    let mut name: String = question
-                        .chars()
-                        .take_while(|c| !matches!(c, '/' | '\n' | '\r' | '?'))
-                        .take(40)
-                        .collect();
-                    if question[name.len()..].starts_with(char::is_alphanumeric)
-                        && let Some((head, _)) = name.rsplit_once(char::is_whitespace)
-                    {
-                        name.truncate(head.len());
-                    }
-                    zephium_search::search_name(&name, "")
-                });
+                let short = !self.has_made()
+                    && matches!(
+                        layout.stands,
+                        layout::Stands::Fact(_) | layout::Stands::Said
+                    );
+                let named = self.made_name().or(layout.name(question));
+                let named = named.or(self.called.take());
+                let name = named.unwrap_or_else(|| asked_name(question));
                 if !short
                     && !self.control.stopping()
-                    && safe(&name, 160)
+                    && self.state.may_name(&name)
                     && self
                         .submit(Intent::RenameWorkspace(name.clone()))
                         .await
@@ -1804,12 +1889,8 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.show_answer(answer, values, block.id).await
     }
 
-    pub(super) async fn show_answer(
-        &mut self,
-        answer: Answer,
-        mut values: BTreeMap<u16, Output>,
-        changed: u16,
-    ) -> Result<()> {
+    /// Gives the answer its place on the canvas, once.
+    pub(super) async fn stand_card(&mut self) -> Result<()> {
         if self.state.card.is_none() {
             let title = truncate(&self.state.request.words, 160).0;
             let draft = answer_resource(&title);
@@ -1837,6 +1918,47 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             self.state.card = Some((item.id, resource));
             self.log(Activity::Answer(item.id));
         }
+        Ok(())
+    }
+
+    /// Whether this may be told outside the browser. What is theirs and was
+    /// not said by them stays in it.
+    pub(super) fn may_leave(&self, query: &str) -> Result<()> {
+        require(validate_public_search_query(query).is_ok())?;
+        let words = self.state.words();
+        if !super::query::public_query_allowed(query, &words, self.state.given()) {
+            return Err(why(
+                "A search leaves the browser. After reading something of the person's own it may hold only one unbroken piece of their question, word for word, and not all of it. Where no such piece would find it, look no further: answer from what you have, and say what it leaves open.".into(),
+            ));
+        }
+        let known = &self.state.chat.known;
+        let public = (self.led && known.holds()).then(|| self.public());
+        if public.is_some()
+            && known.is_full()
+            && !super::query::public_query_allowed(query, &words, true)
+        {
+            return Err(why(
+                "A search leaves the browser. Take only one unbroken piece of their question for it.".into(),
+            ));
+        }
+        if let Err(own) = known.may_search(query, &words, public.as_deref()) {
+            let left = known.fit_to_search(query, &words, public.as_deref());
+            let left = left.map(|query| format!(", such as “{query}”"));
+            let left = left.unwrap_or_default();
+            return Err(why(format!(
+                "A search leaves the browser, and “{own}” is theirs. Ask the same without it{left}."
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn show_answer(
+        &mut self,
+        answer: Answer,
+        mut values: BTreeMap<u16, Output>,
+        changed: u16,
+    ) -> Result<()> {
+        self.stand_card().await?;
         let before = self.outputs()?;
         let old = std::mem::replace(&mut self.state.answer, answer);
         for (i, b) in self.state.answer.blocks().iter().enumerate() {
@@ -1877,5 +1999,61 @@ pub(super) fn answer_resource(title: &str) -> ResourceDraft {
                 },
             },
         },
+    }
+}
+
+/// What work is called by the question alone: its first few words, up to where
+/// it takes a breath.
+fn asked_name(question: &str) -> String {
+    const MOST: usize = 40;
+    /// Fewer say too little by themselves.
+    const LEAST: usize = 12;
+    const HOLDS: [&str; 16] = [
+        "a", "an", "and", "by", "for", "from", "in", "is", "of", "on", "or", "that", "the", "to",
+        "which", "with",
+    ];
+    let line = question
+        .split(['/', '\n', '\r', '?'])
+        .next()
+        .unwrap_or_default();
+    let first = line.find([',', ';', '.', ':']).map(|at| line[..at].trim());
+    let line = first
+        .filter(|first| first.chars().count() >= LEAST)
+        .unwrap_or(line.trim());
+    let mut name: String = line.chars().take(MOST).collect();
+    let rest = &line[name.len()..];
+    if rest.starts_with(char::is_alphanumeric) {
+        name.truncate(name.rfind(char::is_whitespace).unwrap_or(name.len()));
+    }
+    if !rest.is_empty() {
+        while let Some((head, last)) = name.trim_end().rsplit_once(char::is_whitespace)
+            && HOLDS.contains(&last.to_lowercase().as_str())
+        {
+            name.truncate(head.len());
+        }
+    }
+    zephium_search::search_name(name.trim(), "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn work_without_a_name_is_called_by_the_first_breath_of_its_question() {
+        for (question, name) in [
+            (
+                "my sourdough bread does not rise, what am i doing wrong",
+                "My sourdough bread does not rise",
+            ),
+            (
+                "a phone for my mother who only calls and takes photos",
+                "A phone for my mother who only calls",
+            ),
+            ("Hi, what now", "Hi, what now"),
+            ("what is a cpu?", "What is a cpu"),
+        ] {
+            assert_eq!(asked_name(question), name);
+        }
     }
 }

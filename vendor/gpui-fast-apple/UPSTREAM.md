@@ -8,6 +8,8 @@ The crates.io archive `gpui-fast-apple-0.1.24.crate` has SHA-256
   in sync with GPUI's `color.rs` and the D3D11 shader.
 - `src/fast/rounded_clip_shader.rs` hollows corners with negative radii
   for material openings, matching GPUI hit testing and D3D11.
+- `src/metal_renderer.rs` erases nothing for a native view that leaves the
+  ground (`NativeView::leave_ground`).
 - `src/metal_atlas.rs` packs images on 512-pixel sheets and gives images
   over half a sheet their own exact-size textures. Glyph sheets are unchanged.
 

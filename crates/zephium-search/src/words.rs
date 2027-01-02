@@ -85,6 +85,48 @@ pub(crate) fn withheld(text: &str) -> bool {
     .any(|phrase| lower.contains(phrase))
 }
 
+/// The questions that ask something else than the search did, and than each
+/// other. One alone is no list of what people ask.
+pub(crate) fn asks_more(query: &str, asked: &[String]) -> Vec<String> {
+    // Words that ask, and say nothing of what is asked.
+    const ASKS: &str =
+        "what which who whom whose how does did do are were will would should could \
+        there some any much many most best better good great top really actually considered called \
+        type types kind kinds brand brands model models option options one ones difference between \
+        recommended recommend buy get choose currently right now today mean meaning definition \
+        welche welcher welches wer wie was ist sind beste besten bester bestes gut kaufen marke \
+        quel quelle quels quelles est-ce meilleur meilleure meilleurs comment acheter marque \
+        cuál cuáles qué quién cómo mejor mejores comprar marca quale quali cosa chi come migliore \
+        migliori comprare qual quais melhor melhores czym jaki jaka jakie który która które kto \
+        najlepszy najlepsza najlepsze najlepszego kupić marka какой какая какие кто как лучший \
+        лучшая лучшие купить який яка які хто найкращий найкраща найкращі купити";
+    const STEM: usize = 5;
+    let asks: Vec<&str> = ASKS.split_whitespace().collect();
+    let says = |text: &str| -> Vec<String> {
+        let words = tokens(text).into_iter();
+        let words = words.filter(|w| !asks.contains(&w.as_str()) && !crate::tongue::is_small(w));
+        let stem = |w: String| {
+            let one = w.strip_suffix('s').filter(|one| one.chars().count() > 2);
+            one.unwrap_or(&w).chars().take(STEM).collect()
+        };
+        words.map(stem).collect()
+    };
+    let adds = |new: &[String], known: &[String]| new.iter().any(|word| !known.contains(word));
+    let searched = says(query);
+    let mut kept: Vec<(Vec<String>, String)> = Vec::new();
+    for question in asked {
+        let mut new = says(question);
+        new.retain(|word| !searched.contains(word));
+        if !new.is_empty() && kept.iter().all(|(had, _)| adds(&new, had)) {
+            kept.push((new, question.clone()));
+        }
+    }
+    if kept.len() < 2 {
+        return Vec::new();
+    }
+    kept.into_iter().map(|(_, question)| question).collect()
+}
+
 /// Whether `text` speaks of every word searched for.
 pub fn names(text: &str, query: &[String]) -> bool {
     if query.is_empty() {
@@ -318,4 +360,30 @@ mod tests {
         // Nobody wrote these in a sentence, or everybody writes them so.
         assert_eq!(write("macbook air review"), "MacBook Air Review");
     }
+}
+
+#[test]
+fn a_question_that_only_repeats_the_search_is_none() {
+    let asks = |query: &str, all: &[&str]| {
+        let all: Vec<String> = all.iter().map(|one| (*one).to_owned()).collect();
+        asks_more(query, &all)
+    };
+    let laptop = [
+        "Which laptop is the best for a student?",
+        "What is the best laptop brand for students?",
+        "How much RAM does a student need?",
+        "How much RAM do students need in a laptop?",
+        "Is a tablet enough for university?",
+    ];
+    let kept = asks("best laptop for students", &laptop);
+    assert_eq!(kept, [laptop[2], laptop[4]]);
+    assert!(asks("best laptop for students", &laptop[..2]).is_empty());
+    let coffee = ["What is espresso?", "Is espresso stronger than coffee?"];
+    assert!(asks("espresso", &coffee).is_empty());
+    let film = [
+        "Who made Inception?",
+        "How long is Inception?",
+        "What is Inception?",
+    ];
+    assert_eq!(asks("inception", &film), film[..2]);
 }

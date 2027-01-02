@@ -7,14 +7,18 @@ use zephium_core::bookmarks::{BookmarkReply, BookmarkRequest};
 use zephium_core::ports::store::Store;
 use zephium_core::product::Forgotten;
 
-/// A picture of a page is at most this large.
+/// A page that was seen lately is kept as large as it stands on the canvas.
+/// This is what one sees of it after every start, until it is there itself.
+pub const PAGE_WIDE: u32 = 1024;
+/// An older one, and a picture a page names as its own, is at most this large.
 const WIDE: u32 = 480;
 const HIGH: u32 = 360;
-/// The store takes no more for one of them.
+/// The store takes no more for one of them, and for an older one this much.
 const ROOM: usize = 128 * 1024;
+const LIGHT: usize = 64 * 1024;
 /// A page changes, and the first picture of a visit is often of a page still
-/// being drawn: a later one takes its place after this long.
-const HOLDS: i64 = 5;
+/// being drawn: a later one takes its place, though not at every step.
+const HOLDS: i64 = 1;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -23,29 +27,61 @@ fn now() -> i64 {
 }
 
 /// The top of the page in the shape of a tile.
-fn tile(image: &image::RgbaImage) -> Option<Vec<u8>> {
+fn tile(image: &image::RgbaImage, wide: u32, room: usize) -> Option<Vec<u8>> {
     let (w, h) = image.dimensions();
     if w < 64 || h < 40 {
         return None;
     }
     let high = (w * HIGH / WIDE).min(h);
     let top = image::imageops::crop_imm(image, 0, 0, w, high).to_image();
-    let small = if w > WIDE {
-        image::imageops::thumbnail(&top, WIDE, (high * WIDE / w).max(1))
+    let small = if w > wide {
+        image::imageops::thumbnail(&top, wide, (high * wide / w).max(1))
     } else {
         top
     };
     let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
-    jpeg(&small)
+    jpeg(&small, room)
 }
 
-fn jpeg(small: &image::RgbImage) -> Option<Vec<u8>> {
+/// Pages that were not seen for a while take less room.
+async fn lighten(aside: &Aside, service: &Product) {
+    for (url, seen, body) in service.heavy_pictures().await.unwrap_or_default() {
+        let made = aside.does(move || {
+            let image = image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg);
+            tile(&image.ok()?.into_rgba8(), WIDE, LIGHT)
+        });
+        if let Some(Some(body)) = made.await {
+            let _ = service.lighter_picture(url, seen, body).await;
+        }
+    }
+}
+
+/// One that a search showed. It may be seen large again.
+fn found(image: &image::RgbaImage) -> Option<Vec<u8>> {
+    const SIDE: u32 = 640;
+    let (w, h) = image.dimensions();
+    let most = w.max(h);
+    let small = (most > SIDE).then(|| {
+        let side = |of: u32| (of * SIDE / most).max(1);
+        image::imageops::thumbnail(image, side(w), side(h))
+    });
+    on_white(small.as_ref().unwrap_or(image))
+}
+
+/// Its clear parts are seen on white, as on most pages.
+fn on_white(image: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut ground = image::RgbaImage::from_pixel(image.width(), image.height(), [255; 4].into());
+    image::imageops::overlay(&mut ground, image, 0, 0);
+    jpeg(&image::DynamicImage::ImageRgba8(ground).into_rgb8(), ROOM)
+}
+
+fn jpeg(small: &image::RgbImage, room: usize) -> Option<Vec<u8>> {
     [84, 68, 50].into_iter().find_map(|quality| {
         let mut body = Cursor::new(Vec::new());
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut body, quality)
             .encode_image(small)
             .ok()?;
-        Some(body.into_inner()).filter(|body| body.len() <= ROOM)
+        Some(body.into_inner()).filter(|body| body.len() <= room)
     })
 }
 
@@ -65,10 +101,7 @@ fn small(bytes: &[u8]) -> Option<Vec<u8>> {
     } else {
         image
     };
-    // Its clear parts are seen on white, as on most pages.
-    let mut ground = image::RgbaImage::from_pixel(small.width(), small.height(), [255; 4].into());
-    image::imageops::overlay(&mut ground, &small.into_rgba8(), 0, 0);
-    jpeg(&image::DynamicImage::ImageRgba8(ground).into_rgb8())
+    on_white(&small.into_rgba8())
 }
 
 fn bookmarked(store: &dyn Store, profile: ProfileId, url: &str) -> bool {
@@ -81,8 +114,27 @@ fn bookmarked(store: &dyn Store, profile: ProfileId, url: &str) -> bool {
         BookmarkReply::Entries(rows) if !rows.is_empty())
 }
 
+/// Does what would hold up the one who asks. What a window is asked may be
+/// waited for from anywhere, also from a thread that knows no runtime.
+#[derive(Clone)]
+pub(super) struct Aside(tokio::runtime::Handle);
+
+impl Aside {
+    pub fn here() -> Self {
+        Self(tokio::runtime::Handle::current())
+    }
+
+    async fn does<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        self.0.spawn_blocking(work).await.ok()
+    }
+}
+
 /// Of pages nobody has any more, those that aren't bookmarks either.
 async fn forget_unkept(
+    aside: Aside,
     service: Product,
     store: std::sync::Weak<zephium_store::SqliteStore>,
     profile: ProfileId,
@@ -91,12 +143,12 @@ async fn forget_unkept(
     if left.is_empty() {
         return;
     }
-    let gone = tokio::task::spawn_blocking(move || {
+    let gone = aside.does(move || {
         let store = store.upgrade()?;
         let kept = |url: &String| bookmarked(&*store, profile, url);
         Some(left.into_iter().filter(|url| !kept(url)).collect())
     });
-    if let Ok(Some(gone)) = gone.await {
+    if let Some(Some(gone)) = gone.await {
         let _ = service.forget_pictures(gone).await;
     }
 }
@@ -134,6 +186,7 @@ impl Window {
     {
         let service = self.library().then(|| self.service.clone());
         let store = self.export_store.clone();
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let Some(service) = service else {
@@ -150,17 +203,19 @@ impl Window {
             let held = service.page_held(url.clone()).await.unwrap_or(false);
             let asked = url.clone();
             let kept = store.clone();
-            let made = tokio::task::spawn_blocking(move || {
+            let made = aside.does(move || {
                 let kept = held || bookmarked(&*kept.upgrade()?, profile, &asked);
-                kept.then(picture).flatten().as_ref().and_then(tile)
+                let image = kept.then(picture).flatten()?;
+                tile(&image, PAGE_WIDE, ROOM)
             });
-            let Ok(Some(body)) = made.await else {
+            let Some(Some(body)) = made.await else {
                 return false;
             };
             let Ok(left) = service.keep_picture(url, now, body).await else {
                 return false;
             };
-            forget_unkept(service, store, profile, left).await;
+            lighten(&aside, &service).await;
+            forget_unkept(aside, service, store, profile, left).await;
             true
         }
     }
@@ -221,42 +276,166 @@ impl Window {
     ) -> impl Future<Output = Option<BookmarkReply>> + Send + 'static + use<> {
         let store = self.export_store.clone();
         let store = self.library().then_some(store);
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let store = store?;
             let read = move || Some(store.upgrade()?.bookmarks(profile, asked));
-            tokio::task::spawn_blocking(read).await.ok()?
+            aside.does(read).await?
         }
     }
 
-    /// The page's own picture where it is kept, else what was seen of it.
+    /// What was asked on the days from `since` on and before `today`.
+    pub fn asked_rows(
+        &self,
+        since: Date,
+        today: Date,
+    ) -> impl Future<Output = Vec<AskedRow>> + Send + 'static + use<> {
+        let service = self.library().then(|| self.service.clone());
+        let space = self.issued.canvas.scope.space;
+        async move {
+            match service {
+                Some(service) => {
+                    let rows = service.asked_rows(space, since, today).await;
+                    rows.unwrap_or_default()
+                }
+                None => Vec::new(),
+            }
+        }
+    }
+
+    /// Whether what they came back to may be offered as a workspace now, where
+    /// the day began at `today`. Never in a private window.
+    pub fn may_offer(
+        &self,
+        about: String,
+        today: i64,
+    ) -> impl Future<Output = bool> + Send + 'static + use<> {
+        let service = self.library().then(|| self.service.clone());
+        let space = self.issued.canvas.scope.space;
+        async move {
+            match service {
+                Some(service) => {
+                    let may = service.may_offer(space, about, today).await;
+                    may.unwrap_or(false)
+                }
+                None => false,
+            }
+        }
+    }
+
+    /// They don't want that to be a workspace.
+    pub fn refuse_offer(&self, about: String) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let service = self.library().then(|| self.service.clone());
+        let space = self.issued.canvas.scope.space;
+        async move {
+            if let Some(service) = service {
+                let _ = service.refuse_offer(space, about).await;
+            }
+        }
+    }
+
+    /// Keeps the first pictures a search showed, for when it is looked at
+    /// after the app was closed: at most four, and 60 MiB of all of them. They
+    /// go with the search, the history of that time and the data of their
+    /// sites. A private window keeps none.
+    pub fn keep_found<F>(
+        &self,
+        card: CardId,
+        pictures: F,
+    ) -> impl Future<Output = bool> + Send + 'static + use<F>
+    where
+        F: FnOnce() -> Vec<(String, Option<String>, image::RgbaImage)> + Send + 'static,
+    {
+        let service = self.library().then(|| self.service.clone());
+        let aside = self.aside.clone();
+        async move {
+            let Some(service) = service else {
+                return false;
+            };
+            let made = aside.does(move || {
+                let small = |(name, page, picture): (String, Option<String>, image::RgbaImage)| {
+                    let body = found(&picture)?;
+                    Some(FoundPicture { name, page, body })
+                };
+                pictures().into_iter().filter_map(small).take(4).collect()
+            });
+            match made.await {
+                Some(all) => service.keep_found(card, now(), all).await.is_ok(),
+                None => false,
+            }
+        }
+    }
+
+    /// The pictures a search showed first, each with what it is of and the
+    /// page it is from.
+    pub fn found_pictures(
+        &self,
+        card: CardId,
+    ) -> impl Future<Output = Vec<(String, Option<String>, image::RgbaImage)>> + Send + 'static + use<>
+    {
+        let service = self.library().then(|| self.service.clone());
+        let aside = self.aside.clone();
+        async move {
+            let Some(service) = service else {
+                return Vec::new();
+            };
+            let all = service.found_pictures(card).await.unwrap_or_default();
+            if all.is_empty() {
+                return Vec::new();
+            }
+            let drawn = aside.does(move || {
+                let drawn = all.into_iter().filter_map(|picture| {
+                    let image = image::load_from_memory_with_format(
+                        &picture.body,
+                        image::ImageFormat::Jpeg,
+                    );
+                    Some((picture.name, picture.page, image.ok()?.into_rgba8()))
+                });
+                drawn.collect()
+            });
+            drawn.await.unwrap_or_default()
+        }
+    }
+
+    /// The page's own picture where it is kept, else what was seen of it, at
+    /// most `wide`.
     pub fn page_picture(
         &self,
         url: String,
+        wide: u32,
     ) -> impl Future<Output = Option<image::RgbaImage>> + Send + 'static + use<> {
         let service = self.library().then(|| self.service.clone());
         let store = self.export_store.clone();
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let service = service?;
             let asked = BookmarkRequest::Picture { url: url.clone() };
-            let own = tokio::task::spawn_blocking(move || {
-                match store.upgrade()?.bookmarks(profile, asked) {
-                    BookmarkReply::Picture(picture) => picture,
-                    _ => None,
-                }
+            let own = aside.does(move || match store.upgrade()?.bookmarks(profile, asked) {
+                BookmarkReply::Picture(picture) => picture,
+                _ => None,
             });
-            let body = match own.await.ok()? {
+            let body = match own.await? {
                 Some(own) => own,
                 None => service.kept_picture(url).await.ok()??,
             };
-            tokio::task::spawn_blocking(move || {
-                let image =
-                    image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg).ok()?;
-                (image.width() <= WIDE && image.height() <= HIGH).then(|| image.into_rgba8())
-            })
-            .await
-            .ok()?
+            aside
+                .does(move || {
+                    let image =
+                        image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg)
+                            .ok()?;
+                    let (w, h) = (image.width(), image.height());
+                    if w > PAGE_WIDE || h > PAGE_WIDE {
+                        return None;
+                    }
+                    let image = image.into_rgba8();
+                    Some(match w > wide {
+                        true => image::imageops::thumbnail(&image, wide, (h * wide / w).max(1)),
+                        false => image,
+                    })
+                })
+                .await?
         }
     }
 
@@ -268,6 +447,7 @@ impl Window {
     ) -> impl Future<Output = ()> + Send + 'static + use<> {
         let service = self.library().then(|| self.service.clone());
         let store = self.export_store.clone();
+        let aside = self.aside.clone();
         let profile = self.issued.canvas.scope.profile;
         async move {
             let Some(service) = service else { return };
@@ -277,7 +457,7 @@ impl Window {
                     left.push(url);
                 }
             }
-            forget_unkept(service, store, profile, left).await;
+            forget_unkept(aside, service, store, profile, left).await;
         }
     }
 
@@ -295,11 +475,15 @@ impl Window {
     }
 
     /// What a finished download shows, once the file is seen to be there.
-    pub fn face_of(&self, download: String) -> impl Future<Output = Face> + Send + 'static + use<> {
+    pub fn face_of(
+        &self,
+        download: String,
+        side: u32,
+    ) -> impl Future<Output = Face> + Send + 'static + use<> {
         let allowed = crate::door::window_scope(self.queue.id, self.issued.window, true);
         let files = self.downloaded.upgrade().filter(|_| allowed);
         async move {
-            match files.map(|files| files.face(download)) {
+            match files.map(|files| files.face(download, side)) {
                 Some(face) => face.await,
                 None => Face::Unknown,
             }

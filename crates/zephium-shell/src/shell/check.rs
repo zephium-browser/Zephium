@@ -2,6 +2,7 @@
 //! questions with system side effects are supplied by the harness.
 use super::*;
 mod a11y;
+mod arrives;
 mod card;
 mod documents;
 mod evening;
@@ -9,8 +10,11 @@ mod everyday_places;
 #[cfg(feature = "measure")]
 mod feel;
 mod front;
+#[cfg(target_os = "macos")]
+mod hand;
 mod home;
 mod import;
+mod left;
 mod live;
 mod look;
 #[cfg(feature = "measure")]
@@ -34,7 +38,7 @@ mod watches;
 pub mod windows;
 mod work;
 use anyhow::{ensure, Context as _, Result};
-use ask::{Access, Answer, Question};
+use ask::{Access, Answer, Question, Why};
 use gpui::{
     AsyncWindowContext, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
     WeakEntity,
@@ -99,6 +103,8 @@ pub trait Capture {
     /// Only whether the agent reader and workflow recorder got access.
     fn access(&self, id: CardId) -> Result<[tokio::sync::oneshot::Receiver<bool>; 2]>;
     fn shown(&self, except: Option<CardId>) -> Vec<(CardId, Option<NavigationPresentationId>)>;
+    /// How it is with a page that has its place in the window and no document.
+    fn still_comes(&self, except: Option<CardId>) -> Option<String>;
     fn freeze(&mut self, frames: Vec<Frame>) -> Result<()>;
     fn thaw(&mut self, cx: &mut gpui::App) -> bool;
     fn click(&self, id: CardId, url: &str, y: f64) -> Result<()>;
@@ -109,6 +115,9 @@ pub trait Capture {
     /// The same at a point of the window, on a page however it lies.
     fn press_at(&self, id: CardId, x: f64, y: f64) -> Result<Option<Press>>;
     fn product(&self) -> Result<zephium_host::product::Fixture>;
+    /// The page itself, for a hand over it.
+    #[cfg(target_os = "macos")]
+    fn page(&self, id: CardId) -> Result<&zephium_page_surface::Surface>;
     fn move_page(&self, id: CardId, to: PagePosition) -> Result<()>;
     fn position(&self, id: CardId) -> Result<tokio::sync::oneshot::Receiver<Option<PagePosition>>>;
     /// Ends the page as choosing to end an unresponsive one does.
@@ -381,8 +390,16 @@ impl<H: Capture> Check<'_, H> {
         // A page on its way to the screen has no picture until it is there.
         let since = std::time::Instant::now();
         let previews = loop {
-            let previews = self.host()?.borrow().previews(except);
-            if previews.is_ok() || since.elapsed() > Duration::from_secs(2) {
+            let host = self.host()?;
+            let (previews, comes) = (
+                host.borrow().previews(except),
+                host.borrow().still_comes(except),
+            );
+            let late = since.elapsed() > Duration::from_secs(2);
+            if late && let Some(how) = &comes {
+                println!("SEEN a page has nothing to show yet ({how})");
+            }
+            if late || previews.is_ok() && comes.is_none() {
                 break previews?;
             }
             self.pause(35).await;
@@ -419,7 +436,7 @@ impl<H: Capture> Check<'_, H> {
         pointer: Option<PicturePointer>,
     ) -> Result<()> {
         self.update(|s, w, cx| {
-            zephium_ui::theme::install(appearance, cx);
+            stand::set_appearance(appearance, cx);
             s.set_look(cx.look(), cx);
             w.refresh();
         })?;
@@ -716,6 +733,7 @@ impl<H: Capture> Check<'_, H> {
                 Question::Download {
                     name: "Journal.pdf".into(),
                     size: Some(24000),
+                    why: Why::ByItself,
                 },
                 Answer::Cancel,
                 Some(Answer::Save),
@@ -1034,6 +1052,15 @@ impl<H: Capture> Check<'_, H> {
         self.picture("05-group", None).await?;
         Ok(())
     }
+    /// The same alone, with a page there and a note that is older.
+    async fn notes_among_others(&mut self) -> Result<()> {
+        self.enter(&format!("{}pond", self.url)).await?;
+        self.back().await?;
+        self.update(|s, _, _| s.new_note("An older note".into()))?;
+        ensure!(self.wait("older note", |s| s.cards().len() == 2).await?);
+        self.notes().await
+    }
+
     async fn notes(&mut self) -> Result<()> {
         self.update(|s, w, cx| {
             s.new_field(w, cx);
@@ -1073,13 +1100,13 @@ impl<H: Capture> Check<'_, H> {
         self.key(key!("z"))?;
         self.wait("undo typing", |s| note(s, "Coastal walk").is_some())
             .await?;
+        // The one just written: there may be others, close beside something
+        // that they would give way to.
         let (id, original) = self
             .shell
             .read_with(self.cx, |s, _| {
-                s.cards()
-                    .iter()
-                    .find(|c| matches!(c.kind, CardKind::Note(_)))
-                    .map(|c| (c.id, c.bounds))
+                let id = note(s, "Coastal walk")?;
+                Some((id, s.card(id)?.bounds))
             })?
             .context("missing note")?;
         let moved = Bounds {
@@ -1182,6 +1209,16 @@ async fn live<H: Capture>(check: &mut Check<'_, H>) {
     }
     // Only these questions, one on each line, each seen near and from afar.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_ASK") {
+        // Nobody is here to answer an engine that wants to see a person, and
+        // theirs is never to doubt them because of a check.
+        let engine = check.update(|s, _, cx| {
+            s.set(
+                zephium_core::preferences::Preference::Engine,
+                zephium_core::preferences::PreferenceValue::Text("duckduckgo".into()),
+                cx,
+            )
+        });
+        record("questions go to another engine", engine.is_ok());
         for (i, words) in asked.lines().enumerate() {
             let asked = check.asked(words, i).await;
             if let Err(e) = &asked {
@@ -1335,11 +1372,21 @@ pub async fn run<H: Capture>(
             result
         }};
     }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("arrives") {
+        check.what_one_arrives_at().await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
     scene!(start, check.picture("01-start", None))?;
     // Only these searches, read from the selected engine.
     if let Ok(asked) = std::env::var("ZEPHIUM_CHECK_SEARCHES") {
-        if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("live") {
-            check.live(&asked).await?;
+        let only = std::env::var("ZEPHIUM_CHECK_ONLY").unwrap_or_default();
+        if ["live", "again"].contains(&&*only) {
+            let part = match &*only {
+                "live" => check.live(&asked).await,
+                _ => check.again(&asked).await,
+            };
+            part?;
             println!("PASS journey complete");
             return Ok(());
         }
@@ -1422,11 +1469,15 @@ pub async fn run<H: Capture>(
     // One part alone, for work on it.
     if let Ok(
         only @ ("browse" | "card" | "stand" | "workflow" | "agent" | "morning" | "places" | "map"
-        | "outside" | "evening" | "start" | "sessions" | "feel"),
+        | "outside" | "evening" | "start" | "sessions" | "feel" | "hand" | "kept" | "left"
+        | "notes"),
     ) = std::env::var("ZEPHIUM_CHECK_ONLY").as_deref()
     {
         let part = match only {
             "places" => check.everyday_places().await,
+            "kept" => check.kept_goes().await,
+            "left" => check.left_as_it_was(port).await,
+            "notes" => check.notes_among_others().await,
             "card" => check.card().await,
             "stand" => check.stand().await,
             "morning" => check.morning().await,
@@ -1437,6 +1488,8 @@ pub async fn run<H: Capture>(
             "agent" => check.agent(port, today).await,
             "outside" => check.outside(port).await,
             "sessions" => check.sessions().await,
+            #[cfg(target_os = "macos")]
+            "hand" => check.hand_at_length().await,
             #[cfg(feature = "measure")]
             "feel" => check.feel().await,
             #[cfg(not(feature = "measure"))]
@@ -1455,6 +1508,11 @@ pub async fn run<H: Capture>(
         println!("PASS journey complete");
         return Ok(());
     }
+    // A name nobody answers to is not the whole journey: that one takes the
+    // front, and presses things only a person may answer for.
+    if let Ok(only) = std::env::var("ZEPHIUM_CHECK_ONLY") {
+        anyhow::bail!("no part is called {only}");
+    }
     if scene!(needs_you, check.needs_you()).is_err() {
         record("needs you interrupted", false);
     }
@@ -1464,6 +1522,11 @@ pub async fn run<H: Capture>(
     }
     if scene!(front, check.front()).is_err() {
         record("front interrupted", false);
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(why) = scene!(hand, check.hand()) {
+        println!("SEEN hand interrupted ({why:#})");
+        record("hand interrupted", false);
     }
     if zephium_host::passwords::FORMS && scene!(password_journey, check.password_journey()).is_err()
     {

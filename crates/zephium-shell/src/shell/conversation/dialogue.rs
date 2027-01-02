@@ -1,5 +1,5 @@
 //! What the person and their agent said to each other in this workspace, the
-//! newest at the top, whoever began it and wherever it was asked. The one at
+//! newest at the foot, whoever began it and wherever it was asked. The one at
 //! hand is large, the one before keeps its words, and what is older is one
 //! line each. The shell tells it what there is; nothing here is kept anywhere
 //! else. How it looks is in `said`.
@@ -45,7 +45,7 @@ pub enum TalkIntent {
     /// The pointer left what it pointed at.
     Leave,
     /// What they press as their answer to what it asked.
-    Reply(ResourceId, String),
+    Reply(ResourceId, zephium_host::cards::runs::Reply),
     /// Goes to where the answer lies.
     Show(ResourceId),
     Copy(ResourceId),
@@ -144,6 +144,8 @@ pub(in crate::shell) struct Came {
     pub streaming: Arc<str>,
     /// What it has to know from them, and waits for.
     pub asks: Option<Asks>,
+    /// Why it asks before it does it.
+    pub why: Option<SharedString>,
     /// How it ended, where it did not come to its end.
     pub ended: Option<SharedString>,
     /// It can be taken up again where it stopped.
@@ -270,6 +272,8 @@ pub struct Dialogue {
     turns: IndexMap<ResourceId, Turn>,
     /// What was said last and has no run yet.
     fresh: Option<Turn>,
+    /// Someone speaks, and what is heard leads.
+    hears: bool,
     wakes: Option<(Instant, Task<()>)>,
     /// The last one.
     pub(super) last: Option<ResourceId>,
@@ -288,8 +292,6 @@ pub struct Dialogue {
     /// Those whose pages are listed.
     pub(super) listing: HashSet<ResourceId>,
     pub(super) over: Option<ResourceId>,
-    /// Something came while one was reading further down.
-    news: bool,
     /// Something was on its way in the last frame.
     moved: bool,
     pub(super) wide: Pixels,
@@ -470,25 +472,30 @@ impl Turn {
 }
 
 impl Dialogue {
+    /// The words of an answer are drawn by whatever draws the one at hand.
+    pub fn draw_with(&mut self, answers: Entity<AnswerLayer>) {
+        self.answers = answers;
+    }
+
     pub fn new(answers: Entity<AnswerLayer>, board: Rc<RefCell<Board>>) -> Self {
         Self {
             answers,
             board,
             turns: IndexMap::new(),
             fresh: None,
+            hears: false,
             last: None,
             from: None,
             again: false,
             fault: None,
             current: None,
-            rows: Rows::newest_first(size::ask()),
+            rows: Rows::from_the_foot(size::ask()),
             told: false,
             listed: false,
             marks: Marks::default(),
             opened: HashSet::new(),
             listing: HashSet::new(),
             over: None,
-            news: false,
             moved: false,
             wide: size::agent() - space::s16() * 2.,
             frames: 0,
@@ -526,6 +533,7 @@ impl Dialogue {
         // Another workspace is not something that happened in this one.
         let anew = !self.listed || !before.is_empty() && !all.iter().any(stays);
         self.listed = true;
+        let mut seats = false;
         for one in all {
             let turn = before.swap_remove(&one.run);
             let mut turn =
@@ -539,7 +547,7 @@ impl Dialogue {
                         if !anew {
                             turn.enters = Opening::fold();
                             turn.enters.turn(true, false);
-                            self.news |= !self.rows.at_top();
+                            seats |= self.rows.at_foot();
                         }
                         turn
                     }
@@ -550,9 +558,10 @@ impl Dialogue {
         if anew {
             self.opened.clear();
             self.listing.clear();
-            self.news = false;
             self.settle(true);
-            self.rows.go_to_top();
+            self.rows.follow();
+        } else if seats {
+            self.rows.seat();
         }
         self.told = true;
     }
@@ -560,12 +569,10 @@ impl Dialogue {
     /// What is said next goes on here.
     pub fn go_on(&mut self) {
         self.from = self.turns.keys().next_back().copied();
-        self.go_to_top();
     }
 
-    pub(super) fn go_to_top(&mut self) {
-        self.news = false;
-        self.rows.go_to_top();
+    pub(super) fn go_to_foot(&mut self) {
+        self.rows.follow();
     }
 
     /// The one that what is said now goes on from.
@@ -685,7 +692,7 @@ impl Dialogue {
         }
         self.fresh = Some(turn);
         self.told = true;
-        self.go_to_top();
+        self.rows.seat();
     }
 
     /// Something said to the one that works.
@@ -695,7 +702,7 @@ impl Dialogue {
             self.told = true;
         }
         if self.runs().next() == Some(run) {
-            self.go_to_top();
+            self.go_to_foot();
         }
     }
 
@@ -736,7 +743,7 @@ impl Dialogue {
         }
         self.told = true;
         self.settle(true);
-        self.go_to_top();
+        self.go_to_foot();
     }
 
     /// Goes to this one, wherever it stands.
@@ -788,6 +795,15 @@ impl Dialogue {
     /// Whether what it looks like can be read at all.
     pub fn set_reader(&mut self, reader: Option<zephium_search::Pictures>) {
         self.looks.set_reader(reader);
+    }
+
+    /// What was said before gives way to what is heard now.
+    pub(super) fn hears(&mut self, hears: bool, cx: &mut Context<Self>) {
+        if self.hears != hears {
+            self.hears = hears;
+            self.told = true;
+            cx.notify();
+        }
     }
 
     /// The place is closed, and gives back what it held to be seen.
@@ -870,7 +886,7 @@ impl Dialogue {
 
     /// Which of them are large, which are told, and which are one line.
     fn settle(&mut self, at_once: bool) {
-        let fresh = self.fresh.is_some();
+        let fresh = self.fresh.is_some() || self.hears;
         let opened = &self.opened;
         let set = |way: &mut Opening, open: bool| {
             if way.heads_open() != open {
@@ -904,17 +920,21 @@ impl Dialogue {
             Some(_) => Some(fresh()),
             None => self.runs().next(),
         };
-        let mut day = super::said::day_of(None);
-        let turns = self.turns.iter().rev().map(|(run, turn)| (*run, turn));
-        let all = self.fresh.iter().map(|turn| (fresh(), turn)).chain(turns);
+        let days = super::said::Days::now();
+        let mut day = None;
+        let turns = self.turns.iter().map(|(run, turn)| (*run, turn));
+        let all = turns.chain(self.fresh.iter().map(|turn| (fresh(), turn)));
         for (run, turn) in all {
+            // Today has no name of its own, unless another day stands above.
+            let of = days.of(run);
+            if of != day {
+                if day.is_some() || !days.is_today(of) {
+                    rows.push(Row::Day(run));
+                }
+                day = of;
+            }
             let told = turn.tells.part() > 0. || turn.tells.heads_open();
             if turn.tells.part() < 1. && run != fresh() {
-                let of = super::said::day_of(Some(run));
-                if of != day && !told {
-                    rows.push(Row::Day(run));
-                    day = of;
-                }
                 rows.push(Row::Line(run));
             }
             if !told {
@@ -968,11 +988,7 @@ impl Dialogue {
                 rows.push(Row::Did(run));
             }
         }
-        let top = self.rows.at_top();
         self.rows.set(rows);
-        if top {
-            self.rows.go_to_top();
-        }
     }
 
     fn lay_words(run: ResourceId, turn: &Turn, rows: &mut Vec<Row>) {
@@ -1110,14 +1126,18 @@ impl Render for Dialogue {
             window.request_animation_frame();
         }
         self.let_go();
-        if std::mem::take(&mut self.told) {
+        let told = std::mem::take(&mut self.told);
+        if told {
             self.lay();
         }
-        if self.rows.at_top() {
-            self.news = false;
+        let comes = told || self.moved || self.turns.values().any(|t| t.comes);
+        let still = cx.look().reduce_motion || matches!(self.turning, Turning::Caught(_));
+        let (now, last) = (cx.background_executor().now(), self.last);
+        let first = |row: &Row| Some(row.run()) == last;
+        if self.rows.step(now, first, (comes, still)) || told {
+            window.request_animation_frame();
         }
         self.marks.anew(false);
-        let news = self.news;
-        self.drawn(news, cx)
+        self.drawn(cx)
     }
 }

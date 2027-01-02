@@ -147,12 +147,15 @@ fn wait<T>(slot: &Rc<RefCell<Option<T>>>) -> Result<T, &'static str> {
     }
 }
 
-pub(super) fn preview(core: &ICoreWebView2, path: &Path) -> Result<image::RgbImage, &'static str> {
-    preview_with_dimensions(core, path, (WIDTH as u32, HEIGHT as u32))
+pub(super) fn preview(
+    controller: &ICoreWebView2Controller,
+    path: &Path,
+) -> Result<image::RgbImage, &'static str> {
+    preview_with_dimensions(controller, path, (WIDTH as u32, HEIGHT as u32))
 }
 
 pub(super) fn preview_with_dimensions(
-    core: &ICoreWebView2,
+    controller: &ICoreWebView2Controller,
     path: &Path,
     expected: (u32, u32),
 ) -> Result<image::RgbImage, &'static str> {
@@ -164,15 +167,21 @@ pub(super) fn preview_with_dimensions(
         *received.borrow_mut() = Some(result.is_ok());
         Ok(())
     }));
-    // SAFETY: WebView2 AddRefs this fixture's stream and callback until completion; both are retained below.
-    unsafe {
-        core.CapturePreview(
-            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-            &stream,
-            &callback,
-        )
+    let _preview = super::super::preview::Preview::fixture(controller);
+    // SAFETY: the fixture owns this controller on the calling thread.
+    let core = unsafe { controller.CoreWebView2() }.map_err(|_| "preview_core")?;
+    if !super::super::preview::capture(
+        controller,
+        &core,
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        &stream,
+        callback,
+        None,
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        "begin-fixture",
+    ) {
+        return Err("preview_dispatch");
     }
-    .map_err(|_| "preview_dispatch")?;
     if !wait(&slot)? {
         return Err("preview_terminal");
     }
@@ -617,7 +626,10 @@ fn run() -> Result<(), &'static str> {
                 .map_err(|_| "hwnd_scale_value")?;
         }
         navigate(&core, PAGE)?;
-        let sharp = preview(&core, &artifacts.join("hwnd-sharp-preview.png"))?;
+        let sharp = preview(
+            &view.controller(),
+            &artifacts.join("hwnd-sharp-preview.png"),
+        )?;
         if contrast(&sharp) < 100_000 {
             return Err("hwnd_fixture_not_sharp");
         }
@@ -683,8 +695,10 @@ fn run() -> Result<(), &'static str> {
                     bridge.blurred(true).map_err(|_| "bridge_effect")?;
                     let blurred =
                         screen(receiver.hwnd, &artifacts.join("hwnd-bridge-blurred.png"))?;
-                    let sharp_while_cloaked =
-                        preview(&core, &artifacts.join("hwnd-cloaked-preview.png"))?;
+                    let sharp_while_cloaked = preview(
+                        &view.controller(),
+                        &artifacts.join("hwnd-cloaked-preview.png"),
+                    )?;
                     eprintln!("native-blur: hwnd_bridge_api=true raw_contrast={} blurred_contrast={} capture_contrast={}",
                     contrast(&raw), contrast(&blurred), contrast(&sharp_while_cloaked));
                     if contrast(&raw) < 100_000
@@ -706,7 +720,7 @@ fn run() -> Result<(), &'static str> {
                     }
                     navigate(&core, NEXT_PAGE)?;
                     let changed_preview = preview(
-                        &core,
+                        &view.controller(),
                         &artifacts.join("hwnd-layered-chrome-navigation-preview.png"),
                     )?;
                     bridge
@@ -841,13 +855,16 @@ fn run() -> Result<(), &'static str> {
         // SAFETY: this retained controller is live on its owning STA.
         let core = unsafe { controller.CoreWebView2() }.map_err(|_| "composition_core")?;
         navigate(&core, PAGE)?;
-        let sharp = preview(&core, &artifacts.join("composition-sharp-preview.png"))?;
+        let sharp = preview(
+            &controller,
+            &artifacts.join("composition-sharp-preview.png"),
+        )?;
         tree.blurred(false).map_err(|_| "composition_raw_commit")?;
         let raw = screen(receiver.hwnd, &artifacts.join("composition-raw.png"))?;
         tree.blurred(true).map_err(|_| "composition_blur_commit")?;
         let blurred = screen(receiver.hwnd, &artifacts.join("composition-blurred.png"))?;
         let still_sharp = preview(
-            &core,
+            &controller,
             &artifacts.join("composition-blurred-sharp-preview.png"),
         )?;
         eprintln!("native-blur: composition raw_contrast={} blurred_contrast={} capture_contrast={} viewport={}x{}",
@@ -940,7 +957,7 @@ fn run() -> Result<(), &'static str> {
             return Err("composition_chrome_pixel_proof");
         }
         let sharp_under_chrome = preview(
-            &core,
+            &controller,
             &artifacts.join("composition-chrome-sharp-preview.png"),
         )?;
         if contrast(&sharp_under_chrome) < 100_000 {
@@ -956,7 +973,7 @@ fn run() -> Result<(), &'static str> {
         tree.blurred(true).map_err(|_| "passive_effect_restore")?;
         navigate(&core, NEXT_PAGE)?;
         let next = preview(
-            &core,
+            &controller,
             &artifacts.join("composition-navigation-sharp-preview.png"),
         )?;
         if contrast(&next) < 100_000 || next.get_pixel(8, 100).0 != [0, 0, 255] {

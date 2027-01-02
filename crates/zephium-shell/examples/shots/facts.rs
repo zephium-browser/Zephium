@@ -232,6 +232,7 @@ pub fn view(kind: u8) -> AnswerView {
     AnswerView {
         said: None,
         stands: None,
+        made: None,
         road: None,
         card: 0.into(),
         asked: s(asked),

@@ -27,6 +27,7 @@ pub struct Together(pub Vec<Chosen>);
 impl EventEmitter<Together> for SearchLayer {}
 
 /// Write this down with the search.
+#[derive(Clone)]
 pub struct Noted {
     pub search: CardId,
     pub name: SharedString,
@@ -272,9 +273,7 @@ impl SearchLayer {
         if !is_result_redirect(url) {
             return Some(url.clone());
         }
-        let mut opened = self.opened.values().flatten();
-        let page = opened.find(|page| page.key == key)?;
-        Url::parse(page.url.as_deref()?).ok()
+        Url::parse(self.opened.get(&key)?.as_deref()?).ok()
     }
 
     /// The page behind something, as it stands in a note.
@@ -382,13 +381,9 @@ impl SearchLayer {
         })
     }
 
-    /// A note about what is open lies in the workspace.
+    /// A note about it lies in the workspace.
     pub(super) fn is_noted(&self) -> bool {
-        let card = match self.both() {
-            Some(both) => both[0].card(),
-            None => self.card(),
-        };
-        card.is_some_and(|card| self.notes.contains_key(&card))
+        self.noted
     }
 
     /// Keeps what was chosen among the bookmarks, or what is at `spot`.

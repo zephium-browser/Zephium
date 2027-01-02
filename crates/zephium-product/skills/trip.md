@@ -1,12 +1,9 @@
 Trip
 Plan a journey, a stay, flights or a day out.
-Fix dates, people and currency; where they are open, take the likely case and plan it, so that there is something to change. Where only the month is known, take days for which you found a fare. Look for three things side by side: the fare, at the carrier or in a list of fares by day; rooms of that town in that month, with their names and rates; what to see there and when it is open. Then once more, all at once, only for what no page gave.
-Hand back a plan one could follow: how to get there, where to stay and why in that part of town, then each day in an order that can be walked, with a reason for each stop, a place to eat near it and what to book ahead. Leave air in it. The days always stand in ```days and never in a paragraph, each stop with its page where it has one, and right below them the money in ```costs. Where to stay, when there is a choice, is a table. Pictures of places help to decide; links lead to the page where it is booked. Check what is closed on the day they are there. Never book.
-The money comes from the pages. For each part take the figure nearest to their days and to how many they are, say in its name what it is for, and put its page behind it. A price "from", a fare for other days of that month, what a room there usually costs in that month: all of them count, because they tell what to expect, and everyone knows that prices move. So nothing of your own where a page has a figure, and nowhere a ceiling, a target, a benchmark, "not confirmed" or "not a quote". You set aside only meals and small things. The headline says whether it fits and with how much to spare. One sentence below the sum says what could make it dearer.
-```costs €900
-Fare there and back, 4 to 8 March (852 zł each): 2 x €200 [4]
-Hotel Miradouro, a night in March from: 2 x €94 [7]
-Metro and tram, a day each: 2 x 3 x €7.55 [9]
-Meals: €210
-```
-Keep one way and return, per night and in total, for one and for both apart.
+If they only named a month, choose days in it for which you found a fare.
+If they are still choosing between places, hold them against each other by what will make those days good or bad: how warm it is then and how often it rains, how long it takes to get there and what that costs, what a night costs, and the one thing that is only to be had there. An answer about March that has none of March in it is an opinion.
+Every way there takes three things: how to get there, from the carrier itself or from a list of fares by day; rooms in that town in that month, by name and with their price; and what there is to see, when it is open and what has to be booked.
+Show where to stay first: the one you would take, and two others in another part of town or at another price, each with a reason to sleep there. Then the way there, then the days, and then what all of it comes to, worked out from the room they chose, the fare and how many they are. How many people and how many nights is theirs to change.
+Plan a day so that one can walk it: things near each other in one half of it, somewhere to eat close by, and some air in between. Give every stop one reason that has to do with them. Don't send them to the same kind of place twice, or to one that is closed on that day. If the weather could spoil a day, have another one ready for it: where one goes then, open on that day, close enough together to walk between with an umbrella.
+A price "from", a fare for other days of that month, what a room usually costs then: all of these help. Say what they are for, and show where you saw them. Only meals and small things may be your own guess. Be clear whether a price is one way or return, for a night or for all of them, for one person or for everybody.
+Never book anything.

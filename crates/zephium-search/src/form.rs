@@ -3,11 +3,112 @@
 //! this from what is really there, so nothing is written for an example.
 //! Pure: the same sheet always takes the same form.
 
+mod goods;
+pub(crate) mod tells;
+
 use crate::answers::PanelKind;
 use crate::part::Part;
 use crate::sheet::{is_book, is_posts, Clip, Jump, Page, Sheet};
 use crate::words::joined;
+use serde::{Deserialize, Serialize};
 use url::Url;
+use zephium_core::thing;
+
+/// What the pages of a search are read for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Seek {
+    /// The words that answer.
+    #[default]
+    Words,
+    /// What tells these two apart.
+    Two([String; 2]),
+    /// Those they name as the best of what was asked for.
+    Best(String),
+    /// How something is written.
+    Code,
+}
+
+/// A name as most of the pages write it, where somebody typed it in a hurry:
+/// "iphone 17" is called "iPhone 17".
+fn as_written<'a>(name: String, titles: impl Iterator<Item = &'a str>) -> String {
+    let own: Vec<_> = name.split_whitespace().map(str::to_lowercase).collect();
+    let mut all: Vec<(String, usize)> = vec![];
+    // A title in capitals tells nothing of how a name is written.
+    for title in titles.filter(|title| title.contains(char::is_lowercase)) {
+        let words = title.split_whitespace();
+        let words = words.map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()));
+        let words: Vec<_> = words.collect();
+        let mut there = words.windows(own.len().max(1));
+        let same = |some: &&[&str]| {
+            some.iter()
+                .map(|w| w.to_lowercase())
+                .eq(own.iter().cloned())
+        };
+        if let Some(there) = there.find(same) {
+            let there = there.join(" ");
+            match all.iter_mut().find(|(written, _)| *written == there) {
+                Some((_, times)) => *times += 1,
+                None => all.push((there, 1)),
+            }
+        }
+    }
+    // The first of those that are written as often.
+    let most = all.into_iter().rev().max_by_key(|(_, times)| *times);
+    most.map_or(name, |(written, _)| written)
+}
+
+/// Whether somebody asks something, and does not only name it.
+fn is_question(query: &str) -> bool {
+    const ASKS: [&str; 42] = [
+        "how", "why", "when", "where", "what", "which", "who", "should", "can", "could", "does",
+        "do", "did", "is", "are", "will", "jak", "dlaczego", "kiedy", "gdzie", "co", "czy",
+        "który", "która", "które", "kto", "ile", "wie", "warum", "wann", "wo", "was", "welche",
+        "welcher", "wer", "kann", "comment", "pourquoi", "quand", "cómo", "qué", "cuándo",
+    ];
+    let words = crate::words::tokens(query);
+    words.len() > 2 && (query.contains('?') || ASKS.contains(&words[0].as_str()))
+}
+
+impl Seek {
+    /// What a search is after, as far as its words and its pages tell.
+    pub(crate) fn of(query: &str, sheet: &Sheet) -> Self {
+        const CODE: [&str; 14] = [
+            "stackoverflow.com",
+            "developer.mozilla.org",
+            "w3schools.com",
+            "css-tricks.com",
+            "github.com",
+            "docs.python.org",
+            "realpython.com",
+            "freecodecamp.org",
+            "geeksforgeeks.org",
+            "learn.microsoft.com",
+            "react.dev",
+            "docs.rs",
+            "go.dev",
+            "npmjs.com",
+        ];
+        let is_plain = sheet.said.is_none() && sheet.meets.is_empty() && !sheet.thing;
+        if !is_plain || sheet.led > 0 {
+            return Self::Words;
+        }
+        if let Some(two) = crate::two(&sheet.name).or_else(|| crate::two(query)) {
+            let titles = || sheet.pages.iter().map(|page| page.title.as_ref());
+            return Self::Two(two.map(|one| as_written(one, titles())));
+        }
+        if crate::asks_best(query) {
+            return Self::Best(query.to_owned());
+        }
+        let is_code = |page: &&Page| {
+            let site = joined(&page.site);
+            on(page, &CODE) || matches!(&*site, "stackoverflow" | "mdnwebdocs" | "github")
+        };
+        match sheet.pages.iter().take(NEAR + 1).filter(is_code).count() > 1 {
+            true => Self::Code,
+            false => Self::Words,
+        }
+    }
+}
 
 /// What was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,11 +157,19 @@ pub enum At {
     Turn(usize),
     /// All of it, as one thing.
     Table(usize),
+    /// What is generally known of it, by its place among the things.
+    Thing(usize),
+    /// One of those a page names as the best.
+    Pick(usize),
+    /// The hours of the day that is looked at.
+    Hours,
 }
 
 /// What goes out from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
+    /// Those that were asked for, each a thing of its own to choose.
+    Choice,
     /// The parts of its own place.
     Parts,
     Watch,
@@ -84,11 +193,14 @@ pub enum Kind {
     /// Who stands where, and who meets whom.
     Table,
     Meets,
+    /// The sky, hour by hour.
+    Hours,
 }
 
 /// All there is of one kind, which can be asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Grow {
+    Pages,
     Images,
     Videos,
     News,
@@ -97,7 +209,8 @@ pub enum Grow {
 }
 
 impl Grow {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Pages,
         Self::Images,
         Self::Videos,
         Self::News,
@@ -106,6 +219,7 @@ impl Grow {
     ];
     pub fn name(self) -> &'static str {
         match self {
+            Self::Pages => "Pages",
             Self::Images => "Images",
             Self::Videos => "Videos",
             Self::News => "News",
@@ -146,6 +260,9 @@ pub struct Act {
     pub words: String,
 }
 
+/// How something is offered that somebody had before.
+pub(crate) const USED: &str = "Used";
+
 /// What is seen large.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Large {
@@ -155,6 +272,24 @@ pub enum Large {
     Own,
     Shot(usize),
     Clip(usize),
+    /// As the shops have it.
+    Ware(usize),
+}
+
+/// Who said what stands there, where it has to be told: the name, and where
+/// that can be read.
+pub type By = (String, Url);
+
+/// What an article is called, as its address has it. One always begins with a
+/// capital there, unlike `names` may: "iPhone 17".
+pub fn titled(url: &Url, names: &[String]) -> Option<String> {
+    let last = url.path_segments()?.next_back()?.replace('+', "%2B");
+    let pair = format!("t={last}");
+    let (_, title) = url::form_urlencoded::parse(pair.as_bytes()).next()?;
+    let title = title.replace('_', " ");
+    let same = |name: &&String| name.to_lowercase() == title.to_lowercase();
+    let written = names.iter().find(same);
+    (!title.is_empty()).then(|| written.cloned().unwrap_or(title))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +302,8 @@ pub struct Form {
     pub line: Vec<String>,
     /// The same in a sentence or two.
     pub words: Option<String>,
+    /// Whose words and whose picture those are, where that is not seen.
+    pub by: Vec<By>,
     /// Which of the figures say how good or how much.
     pub figures: Vec<usize>,
     pub facts: Vec<(String, String)>,
@@ -176,12 +313,12 @@ pub struct Form {
     pub branches: Vec<Branch>,
     /// What can be asked next: how it is called here, and the words.
     pub turns: Vec<(&'static str, String)>,
-    /// Whose own picture stands large.
-    pub shared: Option<usize>,
-    /// The picture that stands there where that page gives none.
-    pub instead: Option<usize>,
-    /// The pages that are read here before one is opened, and what stands
-    /// beside them. Only a question has these.
+    /// Whose own picture stands large: the first of them that gives one.
+    pub shared: Vec<usize>,
+    /// The picture that stands there where none of them does.
+    pub instead: Option<At>,
+    /// The pages that may answer, the likeliest first. The first of them that
+    /// says enough is read here. Only what is no thing by itself has these.
     pub reads: Vec<usize>,
 }
 
@@ -254,6 +391,43 @@ const MONEY: [&str; 9] = [
     "investing.com",
     "stockanalysis.com",
     "robinhood.com",
+];
+/// Who makes what one asks the best of, and calls their own the best.
+const MAKERS: [&str; 34] = [
+    "acer",
+    "adidas",
+    "aeg",
+    "apple",
+    "asics",
+    "asus",
+    "bosch",
+    "bose",
+    "canon",
+    "dell",
+    "delonghi",
+    "dyson",
+    "epson",
+    "garmin",
+    "google",
+    "hoka",
+    "hp",
+    "jbl",
+    "lenovo",
+    "lg",
+    "logitech",
+    "microsoft",
+    "miele",
+    "msi",
+    "nike",
+    "nikon",
+    "oneplus",
+    "philips",
+    "samsung",
+    "sennheiser",
+    "shark",
+    "siemens",
+    "sony",
+    "xiaomi",
 ];
 const BOOKS: [&str; 3] = ["goodreads.com", "books.google.com", "lubimyczytac.pl"];
 /// More of these are a list, and a list is what this is not.
@@ -402,6 +576,9 @@ impl Sort {
         if sheet.market.is_some() {
             return Self::Money;
         }
+        if matches!(sheet.seek, Seek::Two(_) | Seek::Best(_)) {
+            return Self::Question;
+        }
         if sheet.led > 0 && sheet.home.is_none() {
             return Self::List;
         }
@@ -443,7 +620,7 @@ impl Sort {
         // What several sell under this name is something to buy.
         let priced = pages.iter().filter(|page| page.price.is_some()).count();
         let named = |page: &&Page| joined(&page.title).contains(&joined(&sheet.name));
-        let sold = pages.iter().filter(named).count() > 2 && priced > 0;
+        let sold = pages.iter().filter(named).count() > 2 && priced > 0 || goods::is_sold(sheet);
         if !sheet.offers.is_empty() || !sheet.official && (priced > 1 || sold) {
             return Self::Ware;
         }
@@ -481,8 +658,7 @@ impl Sort {
         }
     }
 
-    /// It is one thing, which stands on the left with all of it going out to
-    /// the right.
+    /// It is one thing, and no question or a choice of several.
     pub fn is_one(self) -> bool {
         !matches!(self, Self::Question | Self::List)
     }
@@ -508,16 +684,144 @@ impl Sort {
             Self::Team => &[Table, Meets, News, Watch, Parts, Read, Pictures],
             Self::Money => &[News, Read, Watch, Asks],
             Self::Thing => &[Pictures, Watch, Read, Parts, News, Say],
-            Self::Answer | Self::Word => &[Read, Watch, Asks],
-            Self::List | Self::Question => &[Watch, Read, Asks],
+            Self::Answer | Self::Word => &[Hours, Read, Watch, Asks],
+            Self::List => &[Choice, Read, Watch, Asks],
+            Self::Question => &[Read, Watch, Pictures, Wares, Say, Asks],
         }
     }
 }
+
+/// What time it is there.
+pub const TIME: &str = "Local time";
 
 /// What a part goes by that its own page told of.
 const GET: &str = "get ";
 
 impl Sheet {
+    /// What several of its pages name as the best, as far as the few words say
+    /// that are shown of each. Nobody has to be read for it.
+    pub(crate) fn name_best(&mut self) {
+        let Seek::Best(asked) = &self.seek else {
+            return;
+        };
+        let pages = self.pages.iter();
+        let tests = pages.filter(|page| !goods::sells(page) && !is_maker(self, page));
+        let tests: Vec<&Page> = tests.collect();
+        let says = tests.iter().map(|page| crate::Says {
+            site: &page.site,
+            title: &page.title,
+            text: page.text.as_deref().unwrap_or_default(),
+        });
+        let all = crate::named(asked, &says.collect::<Vec<_>>());
+        // One alone is an opinion and no choice.
+        if all.len() < 2 {
+            return;
+        }
+        let pick = |(i, named): (usize, crate::Named)| {
+            let sites = named.by.iter().filter_map(|i| tests.get(*i));
+            let mut sites: Vec<&str> = sites.map(|page| page.site.as_str()).collect();
+            sites.dedup();
+            let of = tests[named.by.first().copied().unwrap_or_default()];
+            Page {
+                by: Some(named.role).filter(|role| !role.is_empty()),
+                text: Some(named.why).filter(|why| !why.is_empty()),
+                site: sites.join(", "),
+                price: named.price,
+                ask: Some(named.name.clone()),
+                ..crate::sheet::row(format!("pick-{i}"), of.url.clone(), named.name)
+            }
+        };
+        self.picks = all.into_iter().enumerate().map(pick).collect();
+    }
+
+    /// Takes what open sources say of what the search is about.
+    pub fn take_known(&mut self, things: Vec<thing::Thing>, rows: Vec<crate::Row>, by: Vec<By>) {
+        if self.held.is_empty() && !rows.is_empty() {
+            (self.held, self.held_by) = (rows, by);
+        }
+        if matches!(self.seek, Seek::Best(_)) {
+            return self.see_best(&things);
+        }
+        self.things = things;
+    }
+
+    /// Those of the best that can say why they are there, the best one first.
+    pub fn best(&self) -> impl Iterator<Item = usize> + '_ {
+        let says = |pick: &Page| {
+            let mut said = [&pick.text, &pick.by].into_iter().flatten();
+            said.any(|words| !words.is_empty())
+        };
+        let all = self.picks.iter().enumerate();
+        all.filter(move |(_, pick)| says(pick)).map(|(i, _)| i)
+    }
+
+    /// Only a picture of that very one is taken, and whose it is stands by.
+    fn see_best(&mut self, things: &[thing::Thing]) {
+        let Some(first) = self.best().next() else {
+            return;
+        };
+        let pick = &mut self.picks[first];
+        if pick.picture.is_some() {
+            return;
+        }
+        let is_it = |thing: &&thing::Thing| crate::picks::same(&thing.name, &pick.title);
+        let Some(thing) = things.iter().find(is_it) else {
+            return;
+        };
+        let url = thing.pictures.first().and_then(|url| url.parse().ok());
+        if let Some(url) = url {
+            pick.picture = Some(crate::sheet::picture(&url));
+            let by = thing.shown_by.first();
+            let by = by.and_then(|by| Some((by.name.clone(), by.url.parse().ok()?)));
+            self.held_by.extend(by);
+        }
+    }
+
+    /// Takes what one of its pages has of what was asked. The first that does
+    /// stays: what stands there does not change under who reads it.
+    pub fn take_answer(&mut self, page: usize, told: &crate::Told) {
+        /// More of them are a catalogue.
+        const PICKS: usize = 5;
+        const ROWS: usize = 8;
+        // A test that could be read says more of what several of them name.
+        if self.answered_by.is_none() && matches!(self.seek, Seek::Best(_)) {
+            for pick in &mut self.picks {
+                let of = told
+                    .picks
+                    .iter()
+                    .find(|of| crate::picks::same(&of.name, &pick.title));
+                let Some(of) = of else { continue };
+                let said = |words: &String| Some(words.clone()).filter(|words| !words.is_empty());
+                pick.text = said(&of.why).or(pick.text.take());
+                pick.by = pick.by.take().or_else(|| said(&of.role));
+                pick.price = pick.price.take().or_else(|| of.price.clone());
+                let picture = of.picture.as_ref().map(crate::sheet::picture);
+                pick.picture = pick.picture.take().or(picture);
+            }
+        }
+        let is_open = self.answered_by.is_none() && self.held.is_empty() && self.picks.is_empty();
+        let Some(of) = self.pages.get(page).filter(|_| is_open) else {
+            return;
+        };
+        let pick = |(i, pick): (usize, &crate::Pick)| Page {
+            by: Some(pick.role.clone()).filter(|role| !role.is_empty()),
+            text: Some(pick.why.clone()).filter(|why| !why.is_empty()),
+            price: pick.price.clone(),
+            picture: pick.picture.as_ref().map(crate::sheet::picture),
+            ask: Some(pick.name.clone()),
+            ..crate::sheet::row(format!("pick-{i}"), of.url.clone(), pick.name.clone())
+        };
+        self.picks = told
+            .picks
+            .iter()
+            .take(PICKS)
+            .enumerate()
+            .map(pick)
+            .collect();
+        self.held = told.held.iter().take(ROWS).cloned().collect();
+        self.answered_by = Some(page);
+    }
+
     /// Whether its own page says where it is had for this computer, and none
     /// of its parts does so far.
     pub fn lacks_gets(&self, told: &crate::Told, on: Computer) -> bool {
@@ -585,6 +889,97 @@ fn download(sheet: &Sheet, on: Computer) -> Option<(usize, String)> {
     }
 }
 
+/// How many pages are tried for one that says enough.
+const TRIED: usize = 3;
+
+/// One of those that were asked for, rather than a page about them.
+fn is_choice(page: &Page) -> bool {
+    page.ask.is_some() || page.price.is_some()
+}
+
+/// Whether a title says that it is about several of a kind.
+fn is_guide(title: &str) -> bool {
+    const WORDS: [&str; 22] = [
+        "best",
+        "top",
+        "guide",
+        "where",
+        "finest",
+        "favorite",
+        "najlepsze",
+        "najlepszych",
+        "ranking",
+        "polecane",
+        "gdzie",
+        "besten",
+        "beste",
+        "meilleurs",
+        "meilleures",
+        "mejores",
+        "migliori",
+        "melhores",
+        "nejlepší",
+        "найкращі",
+        "лучшие",
+        "où",
+    ];
+    let mut words = title.split(|c: char| !c.is_alphanumeric());
+    let is_count = |word: &str| word.parse::<u32>().is_ok_and(|n| (3..=101).contains(&n));
+    words.any(|word| is_count(word) || WORDS.contains(&word.to_lowercase().as_str()))
+}
+
+/// The pages that may answer a question, each from another site. One that can
+/// be read here goes before one of which only a few words are known.
+fn reads(sheet: &Sheet) -> Vec<usize> {
+    let says = |page: &Page| {
+        !is_choice(page)
+            && !page.is_story
+            && !is_posts(&page.site)
+            && (page.door.is_some() || page.text.as_deref().is_some_and(|text| text.len() > 60))
+    };
+    let mut all: Vec<(usize, &Page)> = sheet.pages.iter().enumerate().collect();
+    // Of several that were asked for, the page of one of them is no answer.
+    let is_about_all = |page: &Page| match &sheet.seek {
+        // Who makes them, or sells them, names their own.
+        Seek::Best(_) => is_guide(&page.title) && !goods::sells(page) && !is_maker(sheet, page),
+        _ => sheet.led == 0 || is_guide(&page.title),
+    };
+    all.retain(|(_, page)| says(page) && is_about_all(page));
+    let near = all.len().min(NEAR);
+    all[..near].sort_by_key(|(_, page)| page.door.is_none());
+    if let Seek::Two(two) = &sheet.seek {
+        let names = |page: &Page| {
+            let title = joined(&page.title);
+            two.iter()
+                .filter(|one| title.contains(&joined(one)))
+                .count()
+        };
+        all.sort_by_key(|(_, page)| std::cmp::Reverse(names(page)));
+    }
+    let mut sites: Vec<&str> = Vec::new();
+    all.retain(|(_, page)| {
+        let is_new = page.site.is_empty() || !sites.contains(&page.site.as_str());
+        sites.push(&page.site);
+        is_new
+    });
+    // A table that holds two against each other is on one page of several.
+    all.truncate(match sheet.seek {
+        Seek::Words | Seek::Code => TRIED,
+        Seek::Two(_) | Seek::Best(_) => TRIED + 2,
+    });
+    all.into_iter().map(|(i, _)| i).collect()
+}
+
+/// Whether a page is that of who makes one of the things that are sold here.
+fn is_maker(sheet: &Sheet, page: &Page) -> bool {
+    let at = page.at.as_ref().map(crate::words::label).map(joined);
+    let Some(at) = at.filter(|at| at.len() > 1) else {
+        return false;
+    };
+    let brand = |ware: &Page| ware.title.split(' ').next().map(joined);
+    MAKERS.contains(&at.as_str()) || sheet.wares.iter().filter_map(brand).any(|own| own == at)
+}
+
 impl Form {
     /// The page whose mark it goes by: what is used, who makes it and what has
     /// a place of its own are known by one, a person is not, nor a tower that
@@ -647,19 +1042,20 @@ impl Form {
             large: Large::None,
             line: Vec::new(),
             words: None,
+            by: Vec::new(),
             figures: Vec::new(),
             facts: Vec::new(),
             acts: Vec::new(),
             marks: Vec::new(),
             branches: Vec::new(),
             turns: Vec::new(),
-            shared: None,
+            shared: Vec::new(),
             instead: None,
             reads: Vec::new(),
         };
         let mut taken: Vec<At> = Vec::new();
         if !sort.is_one() {
-            form.reads(sheet, &mut taken);
+            form.reads = reads(sheet);
         }
         form.look(sheet, &mut taken);
         form.tell(sheet);
@@ -671,63 +1067,39 @@ impl Form {
         taken.extend(form.marks.iter().map(|i| At::Jump(*i)));
         // A sum is right without anybody else saying so.
         let is_sum = |said: &crate::Said| said.asked.ends_with(" =");
-        let order = match sheet.said.as_ref().is_some_and(is_sum) {
-            true => &[][..],
-            false => sort.order(),
+        let mut order = match sheet.said.as_ref().is_some_and(is_sum) {
+            true => Vec::new(),
+            false => sort.order().to_vec(),
         };
+        // Of a family one chooses a model, and of what nobody makes any more
+        // one that somebody had.
+        let is_family = sort == Sort::Ware && (goods::is_family(sheet) || goods::is_used(sheet));
+        if is_family {
+            order.sort_by_key(|kind| *kind != Kind::Wares);
+        }
+        // Those that are sold under such words are not those that are best.
+        if matches!(sheet.seek, Seek::Best(_)) {
+            order.retain(|kind| *kind != Kind::Wares);
+        }
+        // What is seen stands first where the engine has it first.
+        if sort == Sort::Question && sheet.films_lead {
+            order.sort_by_key(|kind| *kind != Kind::Watch);
+        }
         for kind in order {
-            if let Some(branch) = form.branch(sheet, *kind, &taken) {
+            if let Some(branch) = form.branch(sheet, kind, &taken) {
                 taken.extend(&branch.items);
                 form.branches.push(branch);
             }
         }
+        // What it costs is said of the shops that stand there, and of no other.
+        let sold = if is_family { Kind::Wares } else { Kind::Where };
+        if sort == Sort::Ware
+            && let Some(shops) = form.branches.iter().find(|b| b.kind == sold)
+        {
+            let line = goods::from(sheet, &shops.items, is_family);
+            form.line.extend(line);
+        }
         form
-    }
-
-    /// The three that answer best stand open, each from another site.
-    fn reads(&mut self, sheet: &Sheet, taken: &mut Vec<At>) {
-        let mut sites: Vec<&str> = Vec::new();
-        let says = |page: &Page| match self.sort {
-            Sort::List => page.picture.is_some() || page.rating.is_some(),
-            _ => page.text.as_deref().is_some_and(|text| text.len() > 60) && !is_posts(&page.site),
-        };
-        // Behind the best of them, one that can be read here goes before one
-        // that only has its few words.
-        let mut all: Vec<(usize, &Page)> = sheet.pages.iter().enumerate().collect();
-        all.retain(|(_, page)| says(page));
-        if self.sort == Sort::Question && all.len() > 3 {
-            let near = all.len().min(NEAR);
-            all[1..near].sort_by_key(|(_, page)| page.door.is_none());
-        }
-        // Places and flights are compared, so as many of them stand there as
-        // there are.
-        let is_choice = |page: &Page| page.ask.is_some() || page.price.is_some();
-        let most = match self.sort {
-            Sort::List => {
-                let all = all.iter().filter(|(_, page)| is_choice(page)).count();
-                (all / 3 * 3).clamp(3, 6)
-            }
-            _ => 3,
-        };
-        let mut names: Vec<String> = Vec::new();
-        for (i, page) in all {
-            let again = !page.site.is_empty() && sites.contains(&page.site.as_str());
-            let again = match is_choice(page) && self.sort == Sort::List {
-                true => names.contains(&joined(&page.title)),
-                false => again,
-            };
-            if !again && self.reads.len() < most {
-                names.push(joined(&page.title));
-                sites.push(&page.site);
-                self.reads.push(i);
-            }
-        }
-        if self.reads.len() < 3 {
-            let rest = (0..sheet.pages.len()).filter(|i| !self.reads.contains(i));
-            let rest: Vec<usize> = rest.take(3 - self.reads.len()).collect();
-            self.reads.extend(rest);
-        }
-        taken.extend(self.reads.iter().map(|i| At::Page(*i)));
     }
 
     fn look(&mut self, sheet: &Sheet, taken: &mut Vec<At>) {
@@ -760,6 +1132,17 @@ impl Form {
             Sort::Team if !sheet.tables.is_empty() || !sheet.meets.is_empty() => Large::None,
             Sort::App | Sort::Company if self.own.is_some() => Large::Own,
             Sort::Question | Sort::List | Sort::Answer | Sort::Word | Sort::Money => Large::None,
+            // The search has it as the shops do, and nobody has to be asked.
+            Sort::Ware if let Some(own) = goods::instead(sheet) => own,
+            // Of somebody the encyclopedia has one that is not drawn upon.
+            Sort::Person
+                if sheet
+                    .pages
+                    .iter()
+                    .any(|p| p.door.is_some() && is_book(&p.site)) =>
+            {
+                Large::Own
+            }
             sort => {
                 let best = match sort {
                     Sort::Place => wide.or(shot),
@@ -786,16 +1169,28 @@ impl Form {
                 page.door.is_some() && !is_posts(&page.site) && joined(&page.title).contains(&name)
             };
             let all = &sheet.pages;
-            self.shared = self
-                .own
-                .filter(has)
-                .or_else(|| all.iter().position(book))
-                .or_else(|| all.iter().position(says));
-            self.instead = match self.sort {
-                Sort::Place => wide.or(shot),
-                _ => shot.or(wide),
+            let book = all.iter().position(book);
+            self.shared = match self.sort {
+                Sort::Ware => goods::faces(sheet),
+                Sort::Person => book.into_iter().collect(),
+                _ => {
+                    let own = self.own.filter(has).or(book);
+                    let first = own.or_else(|| all.iter().position(says));
+                    first.into_iter().collect()
+                }
             };
-            taken.extend(self.instead.map(At::Shot));
+            self.instead = match self.sort {
+                Sort::Ware => None,
+                Sort::Place => wide.or(shot).map(At::Shot),
+                _ => shot.or(wide).map(At::Shot),
+            };
+            // What is known of it in general shows it where nothing else does.
+            let known = sheet
+                .things
+                .iter()
+                .position(|thing| !thing.pictures.is_empty());
+            self.instead = self.instead.or(known.map(At::Thing));
+            taken.extend(self.instead);
         }
         match self.large {
             Large::Shot(i) => taken.push(At::Shot(i)),
@@ -816,17 +1211,10 @@ impl Form {
             self.line
                 .push(by.split(", ").take(2).collect::<Vec<_>>().join(", "));
         }
-        if self.sort == Sort::Ware {
-            self.line.extend(costs(sheet));
-        }
         // Whether one of its shops is open says nothing of the house itself.
         let counts = |i: &usize| self.sort != Sort::Company || sheet.figures[*i].of.is_some();
         self.figures = (0..sheet.figures.len()).filter(counts).collect();
-        // A sentence says what somebody does not know yet. Of a film the line
-        // of facts and the figures do.
-        let own = self.own.and_then(|own| sheet.pages[own].text.clone());
-        let words = sheet.words.clone().or(own);
-        self.words = words.filter(|_| self.sort.is_one());
+        self.say(sheet);
         let has_age = sheet.facts.iter().any(|(_, value)| value.contains("(age"));
         let is_told = |name: &str| match self.sort {
             Sort::Person if has_age && name == "Age" => true,
@@ -836,6 +1224,128 @@ impl Form {
         };
         let facts = sheet.facts.iter().filter(|(name, _)| !is_told(name));
         self.facts = facts.take(4).cloned().collect();
+    }
+
+    /// A sentence says what somebody does not know yet. Of a film the line of
+    /// facts and the figures do.
+    fn say(&mut self, sheet: &Sheet) {
+        if !self.sort.is_one() {
+            return;
+        }
+        let is_here = |words: &&String| !crate::tongue::is_foreign(words, &sheet.language);
+        let is_read = |words: &&String| !tells::is_menu(words);
+        let own = self.own.and_then(|own| sheet.pages[own].text.as_ref());
+        // A house speaks to a country in its own language. Then what an
+        // encyclopedia says of it is read, or the line over it is enough.
+        let books = sheet.pages.iter().filter(|page| page.is_known_there());
+        let books = books.filter_map(|page| page.text.as_ref());
+        let first = sheet.words.iter().chain(own).filter(is_read);
+        let mut all = first.clone().chain(books).filter(is_read);
+        let words = all.find(is_here).cloned();
+        let known = || {
+            // A few words of what it is are better than none.
+            let is_open = sheet.about.is_none();
+            let says = |thing: &&thing::Thing| {
+                !thing.words.is_empty() || is_open && !thing.what.is_empty()
+            };
+            let thing = sheet.things.iter().find(says)?;
+            let words = match thing.words.is_empty() {
+                true => format!("{}.", thing.what),
+                false => thing.words.clone(),
+            };
+            Some((words, thing.from.first()?.clone()))
+        };
+        let defined = || {
+            let all = sheet
+                .pages
+                .iter()
+                .filter(|page| self.sort == Sort::Ware && !page.is_story);
+            let mut all = all.filter_map(|page| page.text.as_ref()).filter(is_here);
+            all.find_map(|text| tells::defines(text, &sheet.name))
+        };
+        let words = match words.or_else(defined) {
+            Some(words) => Some(words),
+            None => match known() {
+                Some((words, by)) => {
+                    self.by
+                        .extend(by.url.parse().ok().map(|url| (by.name, url)));
+                    Some(words)
+                }
+                None => first
+                    .clone()
+                    .next()
+                    .filter(|_| sheet.about.is_none())
+                    .cloned(),
+            },
+        };
+        self.words = words.map(|words| tells::understood(&words));
+    }
+
+    /// The town whose time is told, where it is one and nobody knows it yet.
+    pub fn clock(&self, sheet: &Sheet) -> Option<String> {
+        let is_told = self.turns.iter().any(|(name, _)| *name == TIME);
+        (is_told && sheet.zone.is_none()).then(|| sheet.name.clone())
+    }
+
+    /// Whether it can be answered in a sentence or two from what was found.
+    pub fn may_answer(&self, sheet: &Sheet, query: &str) -> bool {
+        let asks = self.sort == Sort::Question && (sheet.seek != Seek::Words || is_question(query));
+        asks && sheet.said.is_none() && sheet.pages.len() > 1
+    }
+
+    /// Who said what stands there, where that is not seen.
+    pub fn credits<'a>(&'a self, sheet: &'a Sheet) -> impl Iterator<Item = &'a By> {
+        self.by.iter().chain(&sheet.held_by)
+    }
+
+    /// What these two are, as far as their names say it.
+    fn kind_of(two: &[String; 2]) -> thing::Kind {
+        let has_figure = |one: &String| one.bytes().any(|b| b.is_ascii_digit());
+        match two.iter().all(has_figure) {
+            true => thing::Kind::Ware,
+            false => thing::Kind::Thing,
+        }
+    }
+
+    /// The two that were asked for, where what tells them apart is still to be
+    /// found.
+    pub fn parts(&self, sheet: &Sheet) -> Option<([String; 2], thing::Kind)> {
+        match &sheet.seek {
+            Seek::Two(two) if sheet.held.is_empty() => Some((two.clone(), Self::kind_of(two))),
+            _ => None,
+        }
+    }
+
+    /// What an open source is asked of it, where the search says too little
+    /// or shows nothing: by its name, and what it is.
+    pub fn wonders(&self, sheet: &Sheet) -> Vec<(String, thing::Kind)> {
+        if matches!(sheet.seek, Seek::Best(_)) {
+            // How the one they would take looks, where no test shows it.
+            let first = sheet.best().next();
+            let first = first.map(|i| &sheet.picks[i]);
+            let unseen = first.filter(|pick| pick.picture.is_none());
+            let unseen = unseen.map(|pick| (pick.title.clone(), thing::Kind::Ware));
+            return unseen.into_iter().collect();
+        }
+        if let Seek::Two(two) = &sheet.seek {
+            let kind = Self::kind_of(two);
+            return two.iter().map(|one| (one.clone(), kind)).collect();
+        }
+        let kind = match self.sort {
+            Sort::Ware => thing::Kind::Ware,
+            Sort::Person => thing::Kind::Person,
+            Sort::Place => thing::Kind::Place,
+            Sort::Thing => thing::Kind::Thing,
+            Sort::Company if self.words.is_none() => thing::Kind::House,
+            Sort::App if self.words.is_none() => thing::Kind::Program,
+            _ => return Vec::new(),
+        };
+        let is_seen = !self.shared.is_empty() || self.instead.is_some();
+        let is_seen = is_seen || !matches!(self.large, Large::None | Large::Own);
+        match self.words.is_some() && is_seen {
+            true => Vec::new(),
+            false => vec![(sheet.name.clone(), kind)],
+        }
     }
 
     fn act(&mut self, sheet: &Sheet, on: Computer, taken: &mut Vec<At>) {
@@ -915,7 +1425,7 @@ impl Form {
         if self.sort == Sort::Place && says(about, &TOWNS) && sheet.hours.is_none() {
             self.turns = vec![
                 ("Weather", format!("weather {name}")),
-                ("Local time", format!("time in {name}")),
+                (TIME, format!("time in {name}")),
                 ("Things to do", format!("things to do in {name}")),
                 ("Restaurants", format!("restaurants in {name}")),
                 ("Hotels", format!("hotels in {name}")),
@@ -936,6 +1446,14 @@ impl Form {
         let mut grows = None;
         let mut name = String::new();
         let mut items: Vec<At> = match kind {
+            Kind::Choice => {
+                match sheet.days.is_some() {
+                    true => "Flights",
+                    false => "Places",
+                }
+                .clone_into(&mut name);
+                pages(&is_choice)
+            }
             Kind::Parts => {
                 let own = |jump: &Jump| jump.at.is_none() && jump.note.is_none();
                 name = match self.own.map(|own| &sheet.pages[own]) {
@@ -945,6 +1463,8 @@ impl Form {
                 let all = sheet.jumps.iter().enumerate().filter(|(_, jump)| own(jump));
                 all.map(|(i, _)| At::Jump(i)).filter(is_free).collect()
             }
+            // How the weather was is no forecast.
+            Kind::Watch if sheet.weather.is_some() => Vec::new(),
             Kind::Watch => {
                 "Videos".clone_into(&mut name);
                 grows = Some(Grow::Videos);
@@ -963,15 +1483,20 @@ impl Form {
             }
             Kind::Say => {
                 "What people say".clone_into(&mut name);
-                let said: Vec<At> = voices().filter(is_free).collect();
+                let mut said: Vec<At> = voices().filter(is_free).collect();
+                // What people ask each other is asked here by its site.
+                if self.sort == Sort::Question {
+                    said.extend(pages(&|page| is_posts(&page.site)));
+                }
                 let text = |at: &At| match at {
                     At::Voice(i) => sheet.voices[*i].text.as_deref(),
+                    At::Page(i) => sheet.pages[*i].text.as_deref(),
                     _ => None,
                 };
                 let word = |at: &At| Some((*at, sentence(text(at)?)?));
                 quote = said.iter().find_map(word);
                 let own = |at: &At| quote.as_ref().is_none_or(|(of, _)| of != at);
-                let rest = pages(&|page| !page.is_story);
+                let rest = pages(&|page| !page.is_story && self.sort.is_one());
                 let rest = rest.into_iter().chain(said.iter().copied().filter(own));
                 let first = quote.iter().map(|(at, _)| *at);
                 if said.is_empty() {
@@ -982,9 +1507,10 @@ impl Form {
             Kind::Read => {
                 match self.sort {
                     Sort::Ware => "Reviews and shops",
-                    _ => "Read more",
+                    _ => "Pages",
                 }
                 .clone_into(&mut name);
+                grows = Some(Grow::Pages);
                 let name = crate::words::tokens(&sheet.name);
                 let is_of_it = |page: &Page| match self.sort {
                     // A shop has things of the same name as well.
@@ -992,13 +1518,25 @@ impl Form {
                         let said = crate::words::tokens(&page.title);
                         page.price.is_none() && name.iter().all(|word| said.contains(word))
                     }
-                    Sort::List => {
-                        let mut all = sheet.pages[..].iter().take_while(|p| p.id != page.id);
-                        all.all(|before| joined(&before.title) != joined(&page.title))
-                    }
+                    // What people say stands on its own.
+                    Sort::Question => !is_posts(&page.site),
                     _ => true,
                 };
-                pages(&|page| !page.is_story && is_of_it(page))
+                let mut all = pages(&|page| !page.is_story && is_of_it(page));
+                // What a thing is stands before who sells it.
+                if self.sort == Sort::Thing {
+                    let rank = |at: &At| match at {
+                        At::Page(i) if is_book(&sheet.pages[*i].site) => 0,
+                        At::Page(i)
+                            if sheet.pages[*i].text.as_deref().is_some_and(tells::is_menu) =>
+                        {
+                            2
+                        }
+                        _ => 1,
+                    };
+                    all.sort_by_key(rank);
+                }
+                all
             }
             Kind::Turns => {
                 name = match self.sort {
@@ -1020,19 +1558,27 @@ impl Form {
             Kind::Wares => {
                 match self.sort {
                     Sort::Company | Sort::App => "Products",
+                    Sort::Ware if goods::is_used(sheet) => "Used",
+                    Sort::Ware if goods::is_family(sheet) => "Models",
                     Sort::Ware => "Similar",
+                    Sort::Question => "To buy",
                     _ => "Shops",
                 }
                 .clone_into(&mut name);
-                grows = Some(Grow::Shops);
-                (0..sheet.wares.len())
-                    .map(At::Ware)
-                    .filter(is_free)
-                    .collect()
+                // What is not shown of them is what there is more of.
+                grows = (sheet.wares.len() > MOST).then_some(Grow::Shops);
+                // The thing itself is not one like it.
+                let is_like = |i: &usize| {
+                    let ware = &sheet.wares[*i];
+                    let is_it = || is_same(&sheet.name, &ware.title) && !goods::is_used(sheet);
+                    self.sort != Sort::Ware || !is_it()
+                };
+                let all = (0..sheet.wares.len()).filter(is_like).map(At::Ware);
+                all.filter(is_free).collect()
             }
             Kind::Near => {
                 "Near you".clone_into(&mut name);
-                grows = Some(Grow::Places);
+                grows = (sheet.nearby.len() > MOST).then_some(Grow::Places);
                 (0..sheet.nearby.len()).map(At::Near).collect()
             }
             Kind::Table => {
@@ -1043,6 +1589,12 @@ impl Form {
                 "Matches".clone_into(&mut name);
                 // The one that matters now stands with the name.
                 (1..sheet.meets.len()).map(At::Meet).collect()
+            }
+            Kind::Hours => {
+                "Hour by hour".clone_into(&mut name);
+                let weather = sheet.weather.as_ref();
+                let has_hours = weather.is_some_and(|weather| !weather.hourly.is_empty());
+                has_hours.then_some(At::Hours).into_iter().collect()
             }
             Kind::Asks => {
                 "Questions people ask".clone_into(&mut name);
@@ -1076,14 +1628,24 @@ impl Form {
             Sort::Game => &PLAYS,
             _ => &[],
         };
+        // Where nobody says what it costs, the shops that have it stand there.
+        let has_price = sheet.pages.iter().any(|page| page.price.is_some());
         let is_sold = |page: &Page| {
-            matches!(self.sort, Sort::Ware | Sort::Book | Sort::Game) && page.price.is_some()
+            let is_kind = matches!(self.sort, Sort::Ware | Sort::Book | Sort::Game);
+            let is_shop = self.sort == Sort::Ware && !has_price && goods::is_shop(sheet, page);
+            is_kind && (page.price.is_some() || is_shop)
         };
         let pages = sheet.pages.iter().enumerate();
         let pages = pages.filter(|(_, page)| on(page, sites) || is_sold(page));
         all.extend((0..sheet.offers.len()).map(At::Offer));
         all.extend(pages.map(|(i, _)| At::Page(i)));
+        if self.sort == Sort::Ware {
+            all.extend(goods::sold(sheet, &all));
+        }
         all.retain(|at| !taken.contains(at));
+        if self.sort == Sort::Ware {
+            goods::cheapest_first(sheet, &mut all);
+        }
         match self.sort {
             Sort::Film => "Where to watch",
             Sort::Music => "Listen",
@@ -1095,22 +1657,7 @@ impl Form {
     }
 }
 
-/// The least it is sold for, and by how many.
-fn costs(sheet: &Sheet) -> Option<String> {
-    let pages = sheet.pages.iter().filter_map(|page| page.price.as_deref());
-    let offers = sheet.offers.iter().map(|offer| offer.price.as_str());
-    let all: Vec<_> = pages.chain(offers).filter_map(crate::sheet::cost).collect();
-    let kind = all.first()?.1;
-    let mut all: Vec<_> = all.into_iter().filter(|(_, own, _)| *own == kind).collect();
-    all.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // One that is far below the others is for a part of it.
-    let middle = all[all.len() / 2].0;
-    let least = all.iter().find(|(much, ..)| *much > middle * 0.4)?;
-    Some(match all.len() {
-        1 => least.2.clone(),
-        n => format!("From {} in {n} shops", least.2),
-    })
-}
+pub use goods::{apart, is_same};
 
 /// Where a site of this name is at home, if only one has it.
 pub fn site_named(name: &str) -> Option<Url> {
@@ -1169,6 +1716,70 @@ mod tests {
         ] {
             assert_eq!(sentence(cut), None, "{cut}");
         }
+    }
+
+    #[test]
+    fn a_name_is_written_as_the_pages_write_it() {
+        let titles = [
+            "GOOGLE PIXEL 10 VS APPLE IPHONE 17",
+            "Apple iPhone 17: everything new",
+            "Pixel 10 vs iPhone 17, held against each other",
+        ];
+        let written = |name: &str| as_written(name.into(), titles.into_iter());
+        assert_eq!(written("iphone 17"), "iPhone 17");
+        assert_eq!(written("pixel 10"), "Pixel 10");
+        assert_eq!(written("galaxy s25"), "galaxy s25");
+    }
+
+    #[test]
+    fn what_a_thing_costs_is_said_of_the_shops_that_stand_there() {
+        let page = |site: &str, title: &str, price: &str| Page {
+            id: format!("{site} {title}"),
+            url: Url::parse("https://shop.example/lamp").unwrap(),
+            at: None,
+            door: None,
+            title: title.into(),
+            site: site.into(),
+            by: None,
+            icon: None,
+            text: None,
+            when: None,
+            price: Some(price.into()),
+            rating: None,
+            offers: None,
+            picture: None,
+            good: Default::default(),
+            hours: None,
+            passing: None,
+            open: None,
+            ask: None,
+            is_story: false,
+        };
+        let sheet = Sheet {
+            name: "Lamp 3 Pro".into(),
+            pages: vec![
+                page("North", "Lamp 3 Pro", "$90"),
+                page("South", "Lamp 3 Pro", "$80"),
+                page("West", "Lamp 3 Pro", "$95"),
+            ],
+            wares: vec![
+                page("East", "Lamp 3 Pro, black", "$70"),
+                page("East", "Lamp 3 Pro, white", "$60"),
+                page("North", "Lamp 3 Pro", "$20"),
+                page("East", "Lamp 3 Pro Max", "$140"),
+                page("East", "Lamp 2", "$40"),
+            ],
+            ..Sheet::default()
+        };
+        let form = Form::of(&sheet, Computer::Mac);
+        assert_eq!(form.sort, Sort::Ware);
+        let of = |kind| {
+            let mut all = form.branches.iter().filter(move |b| b.kind == kind);
+            all.next().map(|b| b.items.clone()).unwrap_or_default()
+        };
+        assert_eq!(of(Kind::Where).first(), Some(&At::Ware(0)));
+        assert_eq!(of(Kind::Wares), [At::Ware(3), At::Ware(4)]);
+        assert_eq!(form.line, ["From $70 in 4 shops"]);
     }
 
     #[test]

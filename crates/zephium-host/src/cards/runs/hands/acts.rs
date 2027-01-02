@@ -5,6 +5,7 @@ use super::*;
 use std::pin::Pin;
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+use crate::looks::LookAsk;
 use w::hands::{Do, Every, Receipt, Step};
 use zephium_core::product::{CardKind, Destination, Intent, Open, Origin, PlannerEdit, TaskChange};
 use zephium_core::tasks::{Repeat, RepeatFrom, RepeatUnit};
@@ -24,6 +25,48 @@ pub(super) enum Back {
     History,
     Set(String, String),
     Stop(Key),
+    /// A look put on a site.
+    Look(String, String),
+}
+
+impl Back {
+    /// What brings only this back, taken out of what brings back all of it.
+    fn part(&mut self, one: &Is) -> Option<Self> {
+        fn took<T: PartialEq + Copy>(all: &mut Vec<T>, one: &T) -> Option<Vec<T>> {
+            let at = all.iter().position(|is| is == one)?;
+            Some(vec![all.remove(at)])
+        }
+        match (self, one) {
+            (Self::Edit(there, CanvasEdit::BringBack(cards)), Is::Card(room, card))
+                if there.workspace == Some(*room) =>
+            {
+                let cards = took(cards, card)?;
+                Some(Self::Edit(*there, CanvasEdit::BringBack(cards)))
+            }
+            (Self::Tasks(there, PlannerEdit::Change(ids, TaskChange::Restore)), Is::Task(id)) => {
+                let change = PlannerEdit::Change(took(ids, id)?, TaskChange::Restore);
+                Some(Self::Tasks(*there, change))
+            }
+            (Self::Note(call), Is::Note(note)) => match call {
+                NoteCall::Restore { id } if *id == note.to_string() => {
+                    let id = std::mem::take(id);
+                    Some(Self::Note(NoteCall::Restore { id }))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// All of it came back by itself.
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Edit(_, CanvasEdit::BringBack(cards)) => cards.is_empty(),
+            Self::Tasks(_, PlannerEdit::Change(ids, _)) => ids.is_empty(),
+            Self::Note(NoteCall::Restore { id }) => id.is_empty(),
+            _ => false,
+        }
+    }
 }
 
 /// Why it was not done, in words they may read.
@@ -145,6 +188,34 @@ impl Hands {
         Ok(receipts)
     }
 
+    /// Puts a written look on the site of `url`, to be tried. Its receipt
+    /// takes it back with the rest.
+    pub async fn wear(&self, key: Key, url: String, name: String, css: String) -> Receipt {
+        let id = ResourceId::generate().to_string();
+        let put = LookAsk::Put {
+            url: url.clone(),
+            id: id.clone(),
+            name: name.clone(),
+            css,
+        };
+        let done = match self.looks.ask(put) {
+            Ok(done) => done.await.unwrap_or(Err("The app is closing")),
+            Err(why) => Err(why),
+        };
+        let Some(site) = crate::looks::site(&url).filter(|_| done.is_ok()) else {
+            return Receipt::not(done.err().unwrap_or("Looks can be changed on web pages."));
+        };
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut receipt = Receipt::done(format!("{name}, on {site}"), vec![]);
+        (receipt.does, receipt.back) = (Some(Do::Set), true);
+        if let Ok(mut all) = self.done.lock() {
+            all.push((key, vec![Back::Look(site, id)], 1));
+            let over = all.len().saturating_sub(KEPT);
+            all.drain(..over);
+        }
+        receipt
+    }
+
     /// Whether something it did can still be taken back.
     pub fn holds(&self, run: ResourceId) -> bool {
         let done = self.done.lock();
@@ -194,6 +265,22 @@ impl Hands {
         }
     }
 
+    /// One thing of many that went comes back. The others stay gone.
+    async fn back_again(&self, key: Key, is: &Is) -> Said<()> {
+        let took = {
+            let mut done = self.done.lock().map_err(|_| sorry(Error::Unavailable))?;
+            let here = done.iter_mut().rev();
+            let mut here = here.filter(|(of, ..)| of.scope() == key.scope());
+            here.find_map(|(of, backs, _)| {
+                let took = backs.iter_mut().rev().find_map(|back| back.part(is))?;
+                backs.retain(|back| !back.is_empty());
+                Some((*of, took))
+            })
+        };
+        let (of, back) = took.ok_or("Only what was closed or deleted comes back by itself")?;
+        self.undo(of, back).await
+    }
+
     async fn undo(&self, key: Key, back: Back) -> Said<()> {
         match back {
             Back::Edit(scope, edit) => drop(self.edit(scope, edit).await?),
@@ -217,6 +304,15 @@ impl Hands {
             }
             Back::Bookmark(ask) => self.bookmark(ask).await?,
             Back::History => self.past(crate::history::HistoryAsk::Restore).await?,
+            Back::Look(site, id) => {
+                let remove = LookAsk::Remove { site, id };
+                let done = self.looks.ask(remove)?.await;
+                // Gone already, with the page's site, is as good.
+                match done.map_err(|_| sorry(Error::Unavailable))? {
+                    Err(why) if why != crate::looks::GONE => return Err(why.into()),
+                    _ => {}
+                }
+            }
             Back::Set(id, value) => {
                 let (reply, set) = oneshot::channel();
                 let order = Order::Set(id, value, reply);
@@ -313,8 +409,19 @@ impl Hands {
                 let [Is::Setting(id)] = step.with.as_slice() else {
                     return Err("That is not a setting".into());
                 };
+                let look = Look::default();
+                let (rows, _) = self
+                    .shelf(key, Shelf::Settings, &look)
+                    .await
+                    .map_err(sorry)?;
+                let is = |row: &&Thing| matches!(&row.is, Some(Is::Setting(of)) if of == id);
+                // One that isn't listed is refused where it would be set.
+                let text = match rows.iter().find(is) {
+                    Some(row) => row.turned(&step.text)?,
+                    None => step.text.clone(),
+                };
                 let (reply, set) = oneshot::channel();
-                let order = Order::Set(id.clone(), step.text.clone(), reply);
+                let order = Order::Set(id.clone(), text, reply);
                 self.desk.give(key, order).map_err(sorry)?;
                 let (set, was) = set.await.map_err(|_| sorry(Error::Unavailable))??;
                 back.extend(was.map(|was| Back::Set(id.clone(), was)));
@@ -331,6 +438,9 @@ impl Hands {
                 let book = self.runs.upgrade().ok_or("The app is closing")?;
                 let base = self.product.snapshot(key.scope()).await.map_err(refused)?;
                 let start = RunAsk::Start(Request {
+                    spoken: false,
+                    does: false,
+                    picked: None,
                     words: step.text.clone(),
                     typed: true,
                     selected: vec![],
@@ -349,6 +459,12 @@ impl Hands {
             }
             Do::Tell | Do::Stop => self.steer(key, &step).await,
             Do::ForgetHistory => self.forget(&step, back).await,
+            Do::Undo if !step.with.is_empty() => {
+                for is in &step.with {
+                    self.back_again(key, is).await?;
+                }
+                Ok(Receipt::done("Back again", things(&step)))
+            }
             Do::Undo => {
                 self.take_back(key, None).await?;
                 Ok(Receipt::done("Taken back", vec![]))
@@ -954,8 +1070,8 @@ impl Hands {
     ) -> Said<Receipt> {
         let text = step.text.trim();
         if let ([Is::Note(id)], true, true) = (step.with.as_slice(), text.is_empty(), step.stands) {
-            let (text, summary) = self.note(key, *id).await.map_err(sorry)?;
-            let says = self.stand(key, field, step, (*id, &summary.title, &text), back);
+            let (_, summary) = self.note(key, *id).await.map_err(sorry)?;
+            let says = self.stand(key, field, step, (*id, &summary.title), back);
             return Ok(Receipt::done(says.await?, things(step)));
         }
         if text.is_empty() {
@@ -977,8 +1093,8 @@ impl Hands {
             self.rewrite(key, *id, add, back).await?;
             let mut says = "Added".to_owned();
             if step.stands {
-                let (text, summary) = self.note(key, *id).await.map_err(sorry)?;
-                let note = (*id, summary.title.as_str(), text.as_str());
+                let (_, summary) = self.note(key, *id).await.map_err(sorry)?;
+                let note = (*id, summary.title.as_str());
                 let there = self.stand(key, field, step, note, back).await;
                 says = there.unwrap_or(says);
             }
@@ -996,7 +1112,7 @@ impl Hands {
         back.push(Back::Note(NoteCall::Trash { id: summary.id }));
         let says = match step.stands {
             true => {
-                let note = (id, summary.title.as_str(), text);
+                let note = (id, summary.title.as_str());
                 // It is written all the same.
                 let there = self.stand(key, field, step, note, back).await;
                 there.unwrap_or_else(|_| "Note, in Notes".into())
@@ -1015,7 +1131,7 @@ impl Hands {
         key: Key,
         field: &[FieldEntry],
         step: &Step,
-        (id, title, text): (ResourceId, &str, &str),
+        (id, title): (ResourceId, &str),
         back: &mut Vec<Back>,
     ) -> Said<String> {
         let by = self.beside(key, field, step).await;
@@ -1042,15 +1158,9 @@ impl Hands {
             id,
             title: title.to_owned(),
         };
-        // The window knows what is free. Without one it lies in its row.
-        let (reply, at) = oneshot::channel();
-        let size = p::note_size(text);
-        let at = match self.desk.in_room(there, Order::Room { size, by, reply }) {
-            true => at.await.ok(),
-            false => None,
-        };
+        // It stands in the row of what it is beside.
         let open = Intent::Open {
-            content: Open::Batch(vec![(note, at)]),
+            content: note,
             origin: by.map_or(Origin::Field, Origin::Card),
         };
         let before = self.cards(there).await;
@@ -1312,7 +1422,13 @@ impl Hands {
                 (Do::Stop, true) => RunAsk::Stop(agent),
                 (Do::Stop, false) => return Err("It is done already".into()),
                 (_, true) => RunAsk::Steer(agent, step.text.clone()),
-                (_, false) => RunAsk::Reply(agent, step.text.clone()),
+                (_, false) => {
+                    let reply = Reply {
+                        words: step.text.clone(),
+                        to: live.and_then(|run| run.waits_for().cloned()),
+                    };
+                    RunAsk::Reply(agent, reply)
+                }
             };
             let told = book.clone().apply(agent.scope(), None, ask).await;
             told.map_err(|_| "It can’t hear that just now")?;

@@ -9,6 +9,8 @@ use gpui::{Context, Window};
 pub(super) enum Layer {
     /// The keyboard is among the rows at the left.
     Rows,
+    /// All of the canvas, every subject as a cover.
+    Whole,
     /// The keyboard is in the agent's card at the right.
     Aside,
     /// A tool in the card that writes, or the card out over the page.
@@ -26,7 +28,7 @@ pub(super) enum Layer {
     Place(Panel),
     Field,
     Models,
-    Island,
+    Capsule,
     Focus,
     Switcher,
     Flow,
@@ -59,13 +61,11 @@ impl Shell {
         let when = |open: bool, layer| open.then_some(layer);
         [
             when(self.side.focus.is_focused(window), Layer::Rows),
+            when(is_free && self.whole.read(cx).is_open(), Layer::Whole),
             when(self.writes_aside(window, cx), Layer::Aside),
             when(writes || self.card_over(), Layer::Card),
             when(self.board.borrow().in_use.is_some(), Layer::InUse),
-            when(
-                self.page_beside(cx).is_some() || self.has_wall(cx),
-                Layer::Beside,
-            ),
+            when(self.has_wall(cx), Layer::Beside),
             when(steps, Layer::Steps),
             when(reads, Layer::Reading),
             when(self.front.find.is_some(), Layer::Find),
@@ -79,8 +79,8 @@ impl Shell {
                 Layer::Field,
             ),
             when(self.choosing(window, cx), Layer::Models),
-            when(self.island.open, Layer::Island),
-            when(self.island.focus_open, Layer::Focus),
+            when(self.capsule.open, Layer::Capsule),
+            when(self.capsule.focus_open, Layer::Focus),
             when(self.switcher.is_some(), Layer::Switcher),
             when(self.flow_leaves(), Layer::Flow),
             question,
@@ -123,6 +123,10 @@ impl Shell {
         }
         if self.place != Place::Canvas {
             self.go_back(window, cx);
+        } else if self.writes_note(window, cx) {
+            // Its card stays chosen: the next one lets go of that.
+            self.focus_canvas(window, cx);
+            cx.notify();
         } else if !self.search.update(cx, |l, cx| l.step_back(window, cx)) {
             self.canvas.update(cx, |c, cx| {
                 c.selection = Default::default();
@@ -131,17 +135,38 @@ impl Shell {
         }
     }
 
+    /// Somebody writes in a note on the canvas.
+    pub(super) fn writes_note(&self, window: &Window, cx: &gpui::App) -> bool {
+        let mut notes = self.notes.values();
+        notes.any(|(note, _)| note.read(cx).is_written(window, cx))
+    }
+
+    /// Out of a page that is used where it stands. One that was just opened
+    /// from a search leads back to what was found.
+    fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.board.borrow().in_use;
+        self.use_here(None, window, cx);
+        let opened = self.connected.map.opened.take();
+        let card = opened
+            .filter(|_| opened == page)
+            .and_then(|id| self.card(id));
+        if let Some((search, _)) = card.and_then(|card| self.found_by(card)) {
+            self.go_to_search(search, cx);
+        }
+    }
+
     /// Closes it, or takes one step out of it. True when there was one.
     fn close_layer(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match layer {
             Layer::Rows => self.return_focus(window, cx),
+            Layer::Whole => self.leave_covers(None, cx),
             Layer::Aside => self.toggle_talk(window, cx),
             Layer::Card if self.card_escape(window, cx) => {}
             Layer::Card if self.card_over() => self.leave_tool(window, cx),
             Layer::Card if self.places.open.is_some() => return false,
             Layer::Card => self.return_focus(window, cx),
-            Layer::InUse => self.use_here(None, window, cx),
-            Layer::Beside => return self.close_beside(window, cx),
+            Layer::InUse => self.leave_page(window, cx),
+            Layer::Beside => return self.close_beside(cx),
             Layer::Steps => {
                 return self
                     .search
@@ -153,8 +178,8 @@ impl Shell {
             Layer::Place(_) => self.places_escape(window, cx),
             Layer::Field => self.field_escape(window, cx),
             Layer::Models => self.close_models(window, cx),
-            Layer::Island => self.island.open = false,
-            Layer::Focus => self.island.focus_open = false,
+            Layer::Capsule => self.capsule.open = false,
+            Layer::Focus => self.capsule.focus_open = false,
             Layer::Switcher => self.switcher = None,
             Layer::Flow => return self.flow_escape(cx),
             Layer::Question(_) => return self.dismiss_question(cx),

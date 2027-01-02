@@ -14,6 +14,9 @@ on the same device uses a different gamma, contrast or subpixel order.
 
 ## Windows graphics memory
 
+- With `test-support`, `measure_storage` samples the live atlas, idle pool,
+  staging, instance buffers, active chains, depth view and adapter usage.
+  The chain estimate excludes detached resources. Sampling submits no frames.
 - `directx_atlas.rs` keeps the original packing and backs packed rows in
   powers of two starting at 256. Growth copies the existing rows on the GPU.
   The 0.1.24 pool recycles the physical texture size. The allocator can be
@@ -36,6 +39,12 @@ on the same device uses a different gamma, contrast or subpixel order.
   from unexpected DXGI errors and disables internal driver threading to
   limit worker memory. The layer pixel tests import their shared
   fixtures from the sibling `gpui-fast` fork.
+
+- Carry the window's choice of topmost composition target through renderer
+  creation and device recovery. Other windows keep the lower target.
+  For a single surface, notify the underlay just before the swap and
+  report whether the swap chain accepted the frame. Exercise the same
+  order on a rounded window after occlusion, with and without a redraw.
 
 ## Caption regression
 

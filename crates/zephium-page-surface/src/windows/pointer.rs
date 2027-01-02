@@ -1,4 +1,5 @@
 use super::*;
+use crate::press::Down;
 use windows::Win32::{
     Foundation::{LPARAM, LRESULT, WPARAM},
     UI::{
@@ -121,7 +122,13 @@ unsafe extern "system" fn messages(
         WM_MOVE | WM_DPICHANGED => {
             for p in pages(hwnd) {
                 if let Some(b) = p.binding() {
+                    if p.defer(&b) {
+                        b.pending_position.set(true);
+                        continue;
+                    }
                     unsafe {
+                        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                        b.trace("ParentPosition");
                         let _ = b.controller.NotifyParentWindowPositionChanged();
                     }
                 }
@@ -142,7 +149,11 @@ unsafe extern "system" fn messages(
 
 fn forget_contact(hwnd: HWND, id: u32) {
     for page in pages(hwnd) {
-        page.contacts.borrow_mut().retain(|held| *held != id);
+        let mut contacts = page.contacts.borrow_mut();
+        if contacts.contains(&id) {
+            contacts.retain(|held| *held != id);
+            page.press.touch(None);
+        }
     }
 }
 
@@ -184,6 +195,16 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
     if !matches!(info.pointerType, PT_PEN | PT_TOUCH) {
         return Ok(false);
     }
+    // Capture provenance and the queued message's time before WM_NCHITTEST
+    // or a controller call can dispatch another message. POINTER_INFO.dwTime
+    // may be zero when the device supplies a performance counter instead.
+    let time =
+        (matches!(msg, WM_POINTERDOWN | WM_POINTERUP) && Page::by_device(hwnd)).then(|| unsafe {
+            pdf::ticks(
+                GetMessageTime() as u32,
+                windows::Win32::System::SystemInformation::GetTickCount64(),
+            )
+        });
     let mut point = info.ptPixelLocation;
     unsafe {
         ScreenToClient(hwnd, &mut point).ok()?;
@@ -208,15 +229,6 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
         return Ok(false);
     };
     let generation = page.generation.get();
-    if msg == WM_POINTERDOWN {
-        let mut contacts = page.contacts.borrow_mut();
-        ensure!(contacts.len() < 64);
-        if !contacts.contains(&id) {
-            contacts.push(id);
-        }
-    } else if msg == WM_POINTERUP || info.pointerFlags.contains(POINTER_FLAG_CANCELED) {
-        page.contacts.borrow_mut().retain(|held| *held != id);
-    }
     let local = |s| {
         page.client(s)
             .and_then(|c| page.local(c))
@@ -278,17 +290,58 @@ fn forward(hwnd: HWND, msg: u32, id: u32) -> Result<bool> {
             pointer.SetTouchOrientation(touch.orientation)?;
             pointer.SetTouchPressure(touch.pressure)?;
         }
-        if msg == WM_POINTERDOWN {
-            page.enter(&binding, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
-        }
         if generation != page.generation.get() {
             return Ok(true);
         }
-        binding
+        // Register the contact before MoveFocus can pump messages. A stray
+        // hover or release cannot finish a different contact's tap.
+        let alone = {
+            let mut contacts = page.contacts.borrow_mut();
+            if msg == WM_POINTERDOWN {
+                ensure!(contacts.len() < 64);
+                if !contacts.contains(&id) {
+                    contacts.push(id);
+                }
+            }
+            let alone = contacts.as_slice() == [id];
+            if msg == WM_POINTERUP || info.pointerFlags.contains(POINTER_FLAG_CANCELED) {
+                contacts.retain(|held| *held != id);
+            }
+            alone
+        };
+        page.touched(msg, &info, point, alone, time);
+        if msg == WM_POINTERDOWN {
+            page.enter(&binding, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
+            if generation != page.generation.get() {
+                return Ok(true);
+            }
+        }
+        if let Err(error) = binding
             .visual
-            .SendPointerInput(COREWEBVIEW2_POINTER_EVENT_KIND(msg as i32), &pointer)?;
+            .SendPointerInput(COREWEBVIEW2_POINTER_EVENT_KIND(msg as i32), &pointer)
+        {
+            page.press.clear();
+            return Err(error.into());
+        }
     }
     Ok(true)
+}
+
+impl Page {
+    /// Notes a tap of one finger or the tip of a pen.
+    fn touched(&self, msg: u32, info: &POINTER_INFO, at: POINT, alone: bool, time: Option<u64>) {
+        if info.pointerFlags.contains(POINTER_FLAG_CANCELED) || !alone {
+            self.press.touch(None);
+        } else if msg == WM_POINTERDOWN {
+            let tip = info.pointerFlags.contains(POINTER_FLAG_FIRSTBUTTON);
+            self.press
+                .touch(time.filter(|_| tip).map(|t| Down::tap(t, at.x, at.y)));
+        } else if msg == WM_POINTERUP {
+            self.press.lift(time.filter(|_| self.hit(at)), at.x, at.y);
+        } else {
+            self.press.slide(at.x, at.y);
+        }
+    }
 }
 
 pub(super) fn enter_focused(hwnd: HWND, window: &Window, reason: COREWEBVIEW2_MOVE_FOCUS_REASON) {

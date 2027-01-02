@@ -269,6 +269,7 @@ impl EngineHost {
             self.hidden.remove(&id);
             self.dormant.remove(&id);
             self.desired_dormant.remove(&id);
+            self.dormant_cycles.remove(&id);
             self.suspending.remove(&id);
             self.suspend_failed.remove(&id);
             self.suspend_retries.remove(&id);
@@ -308,7 +309,13 @@ impl EngineHost {
             if tracing {
                 crate::erasure_check::step("close called");
             }
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "agentic-browser"))]
+            let workflow = view.workflow;
             let (debt, policy_cleanup_failed) = view.close_explicit();
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "agentic-browser"))]
+            if workflow && debt.is_none() && !policy_cleanup_failed {
+                super::workflow::read_closed(profile);
+            }
             #[cfg(all(debug_assertions, feature = "check-app"))]
             if tracing {
                 crate::erasure_check::step("close returned");
@@ -462,6 +469,7 @@ impl EngineHost {
         self.hidden.clear();
         self.dormant.clear();
         self.desired_dormant.clear();
+        self.dormant_cycles.clear();
         self.suspending.clear();
         self.suspend_failed.clear();
         self.suspend_retries.clear();

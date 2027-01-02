@@ -167,6 +167,147 @@ impl<H: Capture> Check<'_, H> {
         self.picture(&format!("live-{n:02}-n-pages"), None).await
     }
 
+    /// A search that is there again after the app was closed, without being
+    /// asked again. In between the same is looked for in a private window, and
+    /// another one is left the moment it is found.
+    pub(super) async fn again(&mut self, asked: &str) -> Result<()> {
+        self.host()?.borrow_mut().hold_active();
+        let stage = std::env::var("ZEPHIUM_CHECK_AGAIN").unwrap_or_default();
+        let told = self.out.with_file_name("found.txt");
+        let mut asked = asked.split('|');
+        let (one, other) = (asked.next().unwrap_or_default(), asked.next());
+        match &*stage {
+            "first" => {
+                self.finds(one).await?;
+                // The last of its pictures come after the words.
+                let (titles, pictures) = self.shows("live-01-d-found", 6000).await?;
+                record("something was found", !titles.is_empty());
+                std::fs::write(told, format!("{pictures}\n{titles}"))?;
+                let before = self.windows();
+                self.update(|_, w, cx| w.dispatch_action(Box::new(actions::PrivateWindow), cx))?;
+                let private = self.arrives("a private window", before).await?;
+                let mut cx = private.0.update(self.cx, |_, w, cx| w.to_async(cx))?;
+                let mut private = self.within(&private, &mut cx).await?;
+                private.finds(one).await?;
+                let (titles, _) = private.shows("live-02-d-private", 6000).await?;
+                record("the same was found there", !titles.is_empty());
+            }
+            // Only when it is named: nobody there has answered the engine yet.
+            #[cfg(target_os = "macos")]
+            "own" => {
+                let before = self.windows();
+                self.update(|_, w, cx| w.dispatch_action(Box::new(actions::PrivateWindow), cx))?;
+                let private = self.arrives("a private window", before).await?;
+                let mut cx = private.0.update(self.cx, |_, w, cx| w.to_async(cx))?;
+                let mut private = self.within(&private, &mut cx).await?;
+                private.own_page().await?;
+            }
+            "left" => {
+                self.finds(other.unwrap_or(one)).await?;
+                let (titles, _) = self.shows("live-01-d-found", 0).await?;
+                record("something was found", !titles.is_empty());
+                std::fs::write(told, format!("0\n{titles}"))?;
+            }
+            _ => {
+                let was = std::fs::read_to_string(&told)?;
+                let (had, was) = was.split_once('\n').context("nothing was found before")?;
+                let has = |s: &Shell, cx: &gpui::App| {
+                    let layer = s.search.read(cx);
+                    let there = layer.subject().is_some_and(|all| !all.hits().is_empty());
+                    there && !layer.reading() && !layer.unseen()
+                };
+                let start = Instant::now();
+                let there = self.until(20, has).await;
+                println!("SEARCH_MS 1 shown {}", start.elapsed().as_millis());
+                let (titles, pictures) = self.shows("live-01-d-found", 1200).await?;
+                record("what was found is there", there && titles == was);
+                record("its pictures are there", pictures > 0 || had == "0");
+                let asks = self.update(|s, _, _| s.store.link.feeds().searches.borrow().len())?;
+                record("nothing was asked again", asks == 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// The engine's own page, opened as one where nobody was before. It asks
+    /// there as well.
+    #[cfg(target_os = "macos")]
+    async fn own_page(&mut self) -> Result<()> {
+        // What can be seen of its question, how many there are, the answer.
+        const ASKED: &str = r##"(() => {
+            const all = [...document.querySelectorAll("#xe7COe, [role=dialog], dialog[open]")];
+            const there = all.filter((el) => el.checkVisibility());
+            const seen = there.filter((el) => el.checkVisibility({ opacityProperty: true }));
+            const given = /(?:^|; )SOCS=(.{0,4})/.exec(document.cookie)?.[1];
+            return `${seen.length} ${there.length} ${given ?? "-"}`;
+        })()"##;
+        self.host()?.borrow_mut().hold_active();
+        // Nobody is asked anything before a page is seen to come up here.
+        let port = std::env::var("ZEPHIUM_CHECK_PORT")?;
+        self.enter(&format!("http://127.0.0.1:{port}/")).await?;
+        self.update(|s, _, cx| {
+            s.open_page("https://www.google.com/".into(), Origin::Field);
+            cx.notify();
+        })?;
+        let start = Instant::now();
+        let (mut said, mut seen) = (String::new(), false);
+        while start.elapsed() < Duration::from_secs(8) {
+            if let Some(now) = super::windows::words_on("www.google.com", ASKED).await
+                && now != said
+            {
+                println!("SEEN own page {} {now}", start.elapsed().as_millis());
+                seen |= !now.starts_with("0 ");
+                said = now;
+            }
+            self.pause(50).await;
+        }
+        self.picture("live-02-a-own", None).await?;
+        // It notes CAES for "Reject all" and CAIS for "Accept all".
+        record(
+            "its own page shows no question",
+            !seen && said.starts_with("0 0 ") && !said.ends_with("CAIS"),
+        );
+        Ok(())
+    }
+
+    async fn finds(&mut self, words: &str) -> Result<()> {
+        let mut came = self.look_up(1, words).await?;
+        record(
+            "no question about cookies",
+            !matches!(came, Met::Consent | Met::OwnPage),
+        );
+        if matches!(came, Met::Consent | Met::OwnPage) {
+            self.pause(1500).await;
+            ensure!(reject_all(), "the engine's page is not there");
+            self.until(20, |s, _| s.place == Place::Canvas).await;
+            came = self.came_of(1, Instant::now()).await?;
+        }
+        println!("SEEN search {came:?}");
+        ensure!(came == Met::Results, "nothing was found");
+        Ok(())
+    }
+
+    /// The first titles of what was found, and how many pictures it has, a
+    /// while later.
+    async fn shows(&mut self, name: &str, later: u64) -> Result<(String, usize)> {
+        self.pause(later).await;
+        let (titles, pictures) = self.update(|s, _, cx| {
+            let layer = s.search.read(cx);
+            let hits = layer.subject().map(|all| all.hits()).unwrap_or_default();
+            let titles = hits.iter().map(|hit| hit.first.item.title.as_str());
+            // Its films are not kept, and come after the first pages.
+            let titles = titles.take(3).collect::<Vec<_>>().join("\n");
+            let pictures = layer.lend().map(|lent| lent.pictures());
+            let pictures = pictures.map_or(0, |all| crate::shell::search::how_many_show(&all));
+            (titles, pictures)
+        })?;
+        println!("SEEN {pictures} pictures");
+        if later > 0 {
+            self.picture(name, None).await?;
+        }
+        Ok((titles, pictures))
+    }
+
     async fn came_of(&mut self, n: usize, start: Instant) -> Result<Met> {
         while start.elapsed() < Duration::from_secs(20) {
             if let Some(first) = self.update(|s, _, cx| s.search.read(cx).first_results)? {
@@ -259,7 +400,7 @@ impl<H: Capture> Check<'_, H> {
             let further = self.update(|s, _, cx| {
                 let canvas = s.canvas.read(cx);
                 let (camera, view) = (canvas.camera(), canvas.viewport());
-                let end = s.search.read(cx).open_bounds()?.end().y;
+                let end = s.search.read(cx).bounds()?.end().y;
                 let low = camera.center.y + view.size.y / 2. / camera.zoom();
                 (end > low + 40.).then(|| {
                     let down = (end - low + 60.).min(view.size.y * 0.8 / camera.zoom());
@@ -327,9 +468,9 @@ impl<H: Capture> Check<'_, H> {
         }
         self.key("enter")?;
         let opened = self
-            .until(20, |s, cx| {
-                let seated = s.search.read(cx).seated();
-                seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+            .until(20, |s, _| {
+                let page = s.board.borrow().in_use;
+                page.is_some_and(|id| s.pages.borrow().presented(id))
             })
             .await;
         record(&format!("live page of the {wall} {n}"), opened);
@@ -361,9 +502,9 @@ impl<H: Capture> Check<'_, H> {
         })?;
         ensure!(there, "there is no page in the list");
         let opened = self
-            .until(20, |s, cx| {
-                let seated = s.search.read(cx).seated();
-                seated.is_some_and(|(id, _)| s.pages.borrow().presented(id))
+            .until(20, |s, _| {
+                let page = s.board.borrow().in_use;
+                page.is_some_and(|id| s.pages.borrow().presented(id))
             })
             .await;
         record("live page beside", opened);

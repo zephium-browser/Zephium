@@ -74,6 +74,11 @@ pub(crate) fn own(engine: SearchEngine, url: &Url) -> bool {
         }
 }
 
+/// Whether this is a copy that an engine keeps for its own page only.
+pub fn is_kept_for_itself(url: &Url) -> bool {
+    own(SearchEngine::DuckDuckGo, url)
+}
+
 pub(super) fn read(engine: SearchEngine, doc: &Doc) -> Vec<Shown> {
     let nodes = doc.nodes();
     let mut out: Vec<Shown> = Vec::new();

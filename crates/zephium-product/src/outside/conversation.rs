@@ -260,6 +260,8 @@ pub struct Feed {
     pub start: Option<SessionEvent>,
     pub usage: Option<SessionEvent>,
     pub diff: Option<SessionEvent>,
+    /// What the program said of itself, as `SessionEvent::Known`.
+    pub known: Vec<SessionEvent>,
     pub queued: usize,
     pub items: Vec<agent::Item>,
     pub events: broadcast::Receiver<Arc<SessionEvent>>,
@@ -314,6 +316,20 @@ impl ProductService {
                 })
                 .map(|s| (s.session, s.provider.clone(), s.conversation.clone()))
                 .collect())
+        })
+        .await
+    }
+
+    /// What a coding agent waits for, in one line, wherever it works.
+    pub async fn wants(
+        &self,
+        profile: ProfileId,
+        run: ResourceId,
+    ) -> Result<Option<String>, Error> {
+        self.on_worker(move |w| {
+            let record = w.records.sessions.get(&run);
+            let own = record.filter(|r| r.session.scope.profile == profile);
+            Ok(own.and_then(|r| r.steps.last().cloned()))
         })
         .await
     }
@@ -377,6 +393,22 @@ impl AgentLibrary {
     pub async fn discover(&self, query: agent::DiscoverQuery) -> agent::DiscoverPage {
         self.0.discover(query).await
     }
+    /// The newest sessions of a folder that were begun outside, of the two
+    /// programs whose sessions can be found.
+    pub async fn newest(&self, folder: PathBuf) -> Vec<agent::FoundSession> {
+        let mut all = vec![];
+        for provider in [agent::Provider::Claude, agent::Provider::Codex] {
+            let query = agent::DiscoverQuery {
+                provider,
+                folder: Some(folder.clone()),
+                cursor: None,
+            };
+            all.extend(self.0.discover(query).await.rows);
+        }
+        all.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        all.truncate(agent::bounds::PAGE);
+        all
+    }
     pub async fn preview(
         &self,
         provider: agent::Provider,
@@ -404,6 +436,15 @@ impl AgentLibrary {
             .await
             .ok_or(Error::Unavailable)?;
         Ok(Registration { host })
+    }
+    /// Has a program sign its person in, once they said so. It opens a page
+    /// for that itself, or names the one that is to be opened.
+    pub async fn sign_in(
+        &self,
+        provider: agent::Provider,
+        page: tokio::sync::oneshot::Sender<String>,
+    ) -> Result<(), agent::Failure> {
+        self.0.sign_in(provider, page).await
     }
     pub async fn providers(&self, refresh: bool) -> Vec<agent::ProviderStatus> {
         self.0.providers(refresh).await
@@ -479,8 +520,8 @@ impl Sessions {
             .listeners(&self.id(key)?)
             .ok_or(Error::Unavailable)
     }
-    /// The page it made, shown from the folder it works in. It has one, and that
-    /// one goes where the page is now.
+    /// A page it made, shown from the folder it works in. Each has a card of
+    /// its own, which goes where that folder is now.
     pub async fn open_made(
         &self,
         key: Session,
@@ -506,7 +547,7 @@ impl Sessions {
                     else {
                         continue;
                     };
-                    if !made_here(&now) {
+                    if made_file(&now).is_none_or(|file| Some(file) != made_file(&url)) {
                         continue;
                     }
                     if now != url {
@@ -574,6 +615,7 @@ impl Sessions {
             start: live.start.clone(),
             usage: live.usage.clone(),
             diff: live.diff.clone(),
+            known: live.known.clone(),
             queued: live.queue.len(),
             items: self.host.items(&id, None, agent::bounds::PAGE),
         })
@@ -588,7 +630,63 @@ impl Sessions {
         }) || !matches!(change, agent::ConfigChange::Mode(m) if !careful(m))
     }
 
-    pub fn configure(&mut self, key: Session, change: agent::ConfigChange) -> Result<(), Error> {
+    /// How a new session begins from the talk of this one: from all of it, or
+    /// as it was before the message that began `before`. The files are not
+    /// touched by it. One that goes on so in a copy of its own takes the copy
+    /// over, once this one has ended.
+    pub async fn branch(
+        &self,
+        key: Session,
+        before: Option<agent::TurnId>,
+    ) -> Result<agent::Launch, Error> {
+        let live = self.id(key).ok().and_then(|id| self.live.get(&id));
+        let can = match live.and_then(|live| live.start.as_ref()) {
+            Some(SessionEvent::Started { capabilities, .. }) => Some(match before {
+                Some(_) => capabilities.rewind,
+                None => capabilities.fork,
+            }),
+            _ => None,
+        };
+        self.product
+            .on_worker(move |w| {
+                w.session(key)?;
+                let record = w.records.sessions.get(&key.run).ok_or(Error::Missing)?;
+                // One that no longer runs was one of those that always can.
+                let known = !matches!(record.provider, agent::Provider::Acp { .. });
+                if !can.unwrap_or(known) {
+                    return Err(Error::Invalid);
+                }
+                let talk = &record.conversation;
+                // Two would work over each other in one copy.
+                if talk.place == agent::Place::OwnCopy && before.is_none() {
+                    return Err(Error::Invalid);
+                }
+                let native = talk.native.clone().ok_or(Error::Missing)?;
+                let Some(before) = before else {
+                    return Ok(agent::Launch::Fork(native));
+                };
+                branch_at(native, &talk.points, &before)
+            })
+            .await
+    }
+
+    /// Asks the program to sum up the talk.
+    pub fn compact(&mut self, key: Session) -> Result<(), Error> {
+        let id = self.id(key)?;
+        let sent = self.host.compact(&id).map_err(|_| Error::Unavailable)?;
+        if sent.is_some()
+            && let Some(live) = self.live.get_mut(&id)
+        {
+            live.turns_due += 1;
+        }
+        Ok(())
+    }
+
+    pub async fn configure(
+        &mut self,
+        key: Session,
+        change: agent::ConfigChange,
+    ) -> Result<(), Error> {
         let id = self.id(key)?;
         if !self.live.get(&id).is_some_and(|s| s.pending.is_empty()) {
             return Err(Error::Conflict);
@@ -600,13 +698,34 @@ impl Sessions {
             agent::ConfigChange::Mode(mode) => Some(mode.clone()),
             _ => None,
         };
+        // Kept before it holds: what it may do is never more after a start
+        // than what was said last.
+        let less = mode.as_ref().is_some_and(super::careful);
+        if let Some(mode) = mode.clone().filter(|_| less) {
+            self.keep_way(key, mode).await?;
+        }
         self.host
             .configure(&id, change)
             .map_err(|_| Error::Invalid)?;
-        if let Some((live, mode)) = self.live.get_mut(&id).zip(mode) {
-            live.mode = mode;
+        if let Some(mode) = mode {
+            if !less {
+                self.keep_way(key, mode.clone()).await?;
+            }
+            if let Some(live) = self.live.get_mut(&id) {
+                live.mode = mode;
+            }
         }
         Ok(())
+    }
+
+    async fn keep_way(&self, key: Session, mode: agent::ModeId) -> Result<(), Error> {
+        let keep = move |w: &mut crate::Worker| {
+            w.session(key)?;
+            let record = w.records.sessions.get_mut(&key.run).ok_or(Error::Missing)?;
+            record.conversation.way = Some(super::Way::Said(mode));
+            Ok(())
+        };
+        self.product.on_worker(keep).await
     }
     pub async fn message(
         &mut self,
@@ -783,5 +902,21 @@ impl Sessions {
         self.release(&id, Some(agent::State::Stopped(agent::StopReason::Person)))
             .await;
         Ok(())
+    }
+}
+
+/// The talk as far as the turn that ended before `before` began.
+pub(super) fn branch_at(
+    native: agent::NativeId,
+    points: &[(agent::TurnId, String)],
+    before: &agent::TurnId,
+) -> Result<agent::Launch, Error> {
+    let at = points.iter().position(|(turn, _)| turn == before);
+    match at.ok_or(Error::Missing)? {
+        0 => Ok(agent::Launch::New { prompt: None }),
+        at => Ok(agent::Launch::ForkAt {
+            native,
+            point: points[at - 1].1.clone(),
+        }),
     }
 }

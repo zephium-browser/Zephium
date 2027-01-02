@@ -73,8 +73,9 @@ commands! {
     Read, "read", [Reads AsThem], "Read by id. Signed-in pages need site permission.", "Use find for passages, from for more.";
     Use, "use", [Changes Leaves], "List controls on your page or press a number. Supply value to fill.", "Commitments and uncertain presses need approval.";
     Look, "look", [Reads], "List cards or other things in this space.", "Use the ids in other commands.";
-    Put, "put", [Changes], "Leave a note, suggest knowledge with keep, or give pages for a Markdown answer.", "Cite pages in order [1], ![alt](1) for pictures. Tables take prices from cited pages.";
-    Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, move or remove yours.", "Returns what changed.";
+    Show, "show", [Changes], "Put your work up on the canvas as parts that are drawn: a comparison, a chart, how something works, steps, costs, days, a map. Look at parts first: it lists them with their fields.", "The same id again changes a part. Returns what doesn't hold and what the sums come to.";
+    Put, "put", [Changes], "Leave a note in Markdown, rewrite one with id, or suggest knowledge with keep.", "Returns its id.";
+    Arrange, "arrange", [Changes], "Create or name a workspace, connect cards, place, move or remove yours.", "Returns what changed.";
     Plan, "plan", [Reads], "Read the accepted workspace plan.", "Only tasks offered to you can be taken.";
     Take, "take", [Changes], "Take an offered task by id.", "Use the returned run id to report progress.";
     Report, "report", [Changes], "Report working, needs, ready or failed. Start with working without a run.", "Renew working within five minutes. Needs asks the person using line and up to four choices. Keep the question id for collect. No renewal while waiting.";
@@ -154,16 +155,37 @@ pub enum At {
     Knowledge,
     Skills,
     Workflows,
+    Parts,
 }
+fields!(Show {
+    /// Each as {"part":"compare","id":"boards", its fields}.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<Map<String, Value>>,
+    /// "# " and what it comes to in one sentence, then one or two why. Needed once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    words: Option<String>,
+    /// Ids of pages you read. page 1 in a part is the first of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pages: Vec<String>,
+    /// Output or lines of a file your own figures stand in. Others show as a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<String>,
+    /// Ids of parts to take away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    away: Vec<String>,
+    /// Id or exact name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+});
 fields!(Put {
     /// The words of the note, first line as its title.
     text: String,
-    /// Ids of pages read, in citation order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pages: Option<Vec<String>>,
     /// The card it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     beside: Option<String>,
+    /// A note you made, to write anew in place of adding another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     /// Suggest this as something to remember. Needs beside: where you learned it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep: bool,
@@ -181,6 +203,8 @@ pub enum Do {
     Connect,
     Move,
     Remove,
+    /// Put one card of yours beside another.
+    Place,
 }
 fields!(Arrange {
     r#do: Do,
@@ -193,6 +217,14 @@ fields!(Arrange {
     /// The workspace to move to, by id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     to: Option<String>,
+    /// For place: the card to stand beside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    beside: Option<String>,
+    /// For place: how large, 240 to 1600. Left as it is when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<u16>,
     /// Id or exact name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
@@ -315,6 +347,7 @@ impl Action {
             Self::Search(p) => p.workspace.as_deref(),
             Self::Open(p) => p.workspace.as_deref(),
             Self::Look(p) => p.workspace.as_deref(),
+            Self::Show(p) => p.workspace.as_deref(),
             Self::Put(p) => p.workspace.as_deref(),
             Self::Arrange(p) => p.workspace.as_deref(),
             Self::Plan(p) => p.workspace.as_deref(),
@@ -398,15 +431,33 @@ impl Action {
                 Ok(())
             }
             Self::Look(_) => Ok(()),
+            Self::Show(p) => {
+                if p.parts.is_empty() && p.words.is_none() && p.away.is_empty() {
+                    return Err(Error::say(
+                        "Give parts. look at parts lists them with their fields.",
+                    ));
+                }
+                if p.parts.len() > 16 || p.pages.len() > 8 {
+                    return Err(Error::say("At most 16 parts and 8 pages at once."));
+                }
+                for part in &p.parts {
+                    let name = part.get("part").and_then(Value::as_str);
+                    text("part, the name of the part,", name.unwrap_or_default(), 64)?;
+                }
+                p.words.iter().try_for_each(|s| text("words", s, 2000))?;
+                p.own.iter().try_for_each(|s| text("own", s, 16_384))?;
+                ids(&p.pages)?;
+                ids(&p.away)
+            }
             Self::Put(p) => {
-                if let Some(pages) = &p.pages {
-                    if p.keep || p.beside.is_some() || pages.is_empty() || pages.len() > 8 {
+                if let Some(id) = &p.id {
+                    if p.keep || p.beside.is_some() {
                         return Err(Error::say(
-                            "Give one to eight pages without keep or beside.",
+                            "id rewrites a note: give no beside or keep with it.",
                         ));
                     }
-                    ids(pages)?;
-                    return text("Answer", &p.text, 32768);
+                    text("id", id, 64)?;
+                    return text("The note", &p.text, 65_536);
                 }
                 text("The note", &p.text, if p.keep { 2000 } else { 65_536 })?;
                 if p.keep && p.beside.is_none() {
@@ -434,6 +485,15 @@ impl Action {
                         p.ids.len() > 1,
                         "connect takes the first card and at least one other in ids.",
                     ),
+                    Do::Place => {
+                        need(p.ids.len() == 1, "place takes one card in ids.")?;
+                        let sizes = [p.width, p.height];
+                        need(
+                            sizes.iter().flatten().all(|n| (240..=1600).contains(n)),
+                            "A width or height is 240 to 1600.",
+                        )?;
+                        text("beside", p.beside.as_deref().unwrap_or_default(), 64)
+                    }
                     Do::Move => {
                         need(!p.ids.is_empty(), "Say which cards with ids.")?;
                         text("to", p.to.as_deref().unwrap_or_default(), 200)

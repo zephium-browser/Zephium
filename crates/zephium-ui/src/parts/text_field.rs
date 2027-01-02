@@ -3,7 +3,7 @@ use gpui::{
     div, App, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, SharedString, Styled, Window,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, TextareaState};
 
 use super::{held, Held, KeyHint, Touch, Typed};
 use crate::material::{Edge, Lit, Reach, Relief};
@@ -114,6 +114,7 @@ impl RenderOnce for TextField {
                                 .py_0()
                                 .h(text::body().line)
                                 .text_size(text::body().size)
+                                .line_height(text::body().line)
                                 .disabled(self.held.disabled)
                                 .aria_label(self.name),
                         ),
@@ -157,5 +158,38 @@ impl SearchField {
             keys: Some(keys.into()),
             ..TextField::new(state, name, width)
         }
+    }
+}
+
+/// Several lines to type in, held as [`TextField`] holds one. How many are
+/// shown before they scroll is the state's own.
+#[derive(IntoElement)]
+pub struct TextBlock {
+    state: Entity<TextareaState>,
+    name: SharedString,
+}
+
+impl TextBlock {
+    pub fn new(state: &Entity<TextareaState>, name: impl Into<SharedString>) -> Self {
+        Self {
+            state: state.clone(),
+            name: name.into(),
+        }
+    }
+}
+
+impl RenderOnce for TextBlock {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let edge = match self.state.focus_handle(cx).is_focused(window) {
+            true => Edge::closed(look.focus, line::focus()),
+            false => look.edge(Relief::Level, Reach::Control),
+        };
+        div()
+            .w_full()
+            .px(space::s8() + space::s2())
+            .py(space::s8())
+            .lit(radius::groove(), edge)
+            .child(super::inline::field(&self.state, self.name))
     }
 }

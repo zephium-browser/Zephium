@@ -2,13 +2,44 @@ use objc2::ClassType;
 use objc2_foundation::{ns_string, NSBundle, NSProcessInfo, NSString};
 use objc2_web_kit::WKWebView;
 use std::time::{SystemTime, UNIX_EPOCH};
+use zephium_core::{behind::Behind, runtime_security::RuntimeSecurityAdvisories};
 
+/// Whether Zephium runs on this system, and what the system lacks. Where it
+/// doesn't, the words are for the person.
 pub fn enforce_runtime_security_floor(
-) -> Result<zephium_core::runtime_security::RuntimeSecurityAdvisories, String> {
+) -> Result<(RuntimeSecurityAdvisories, Option<Behind>), String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
+    let [operating_system, safari_version, safari_build, webkit_build] =
+        versions().map_err(|error| {
+            eprintln!("This system was not recognized: {error}");
+            "It couldn’t tell which Safari this Mac has, and shows pages with its engine.\n\nInstall what Software Update offers, then open Zephium again."
+        })?;
+    let behind = zephium_core::macos::behind(
+        &operating_system,
+        &safari_version,
+        &safari_build,
+        &webkit_build,
+    );
+    zephium_core::macos::assess_runtime(
+        &operating_system,
+        &safari_version,
+        &safari_build,
+        &webkit_build,
+        now,
+    )
+    .map(|advisories| (advisories, behind))
+    .map_err(|error| {
+        eprintln!("This system was refused: {error}");
+        format!(
+            "It needs macOS Sonoma 14 or later with Safari 26 or later. This Mac has macOS {operating_system} with Safari {safari_version}.\n\nInstall what Software Update offers, then open Zephium again."
+        )
+    })
+}
 
+/// The system, its Safari, and the builds of Safari and of the loaded engine.
+fn versions() -> Result<[String; 4], String> {
     let reported_os = NSProcessInfo::processInfo().operatingSystemVersion();
     let major = u32::try_from(reported_os.majorVersion)
         .map_err(|_| "NSProcessInfo reported an invalid macOS major version".to_string())?;
@@ -35,18 +66,31 @@ pub fn enforce_runtime_security_floor(
     require_bundle_identifier(&webkit, "com.apple.WebKit", "WKWebView")?;
     let webkit_build = bundle_string(&webkit, ns_string!("CFBundleVersion"))?;
 
-    zephium_core::macos::assess_runtime(
-        &operating_system,
-        &safari_version,
-        &safari_build,
-        &webkit_build,
-        now,
-    )
-    .map_err(|error| {
-        format!(
-            "Zephium needs macOS Sonoma 14 or later with Safari 26 or later. This Mac has macOS {operating_system} with Safari {safari_version}.\n\nOpen System Settings > General > Software Update, install the available updates, then open Zephium again.\n\nDetails: {error}"
-        )
-    })
+    Ok([operating_system, safari_version, safari_build, webkit_build])
+}
+
+/// Says why nothing opens, before or without a window of ours. Where the
+/// system's own update would help it can lead there.
+pub fn startup_error(message: &str, updates: bool) {
+    use objc2_app_kit::{
+        NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    };
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(main);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    app.activate();
+    let alert = NSAlert::new(main);
+    alert.setMessageText(ns_string!("Zephium can’t open"));
+    alert.setInformativeText(&NSString::from_str(message));
+    if updates {
+        alert.addButtonWithTitle(ns_string!("Open Software Update"));
+    }
+    alert.addButtonWithTitle(ns_string!("Quit"));
+    if alert.runModal() == NSAlertFirstButtonReturn && updates {
+        zephium_shell::places::open_software_update();
+    }
 }
 
 fn require_bundle_identifier(

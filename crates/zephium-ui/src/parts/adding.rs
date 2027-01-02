@@ -11,9 +11,9 @@ use gpui::{
 };
 
 use super::{flyout, Fold, Handler, Held, OpensAt, Tooltip, Touch, Typed as _};
-use crate::material::{focus_ring, Edge, Lit as _, Reach, Relief};
+use crate::material::{focus_ring, written, Lit as _, Reach, Relief};
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{line, radius, size, space, text, ActiveLook as _, Depth};
+use crate::tokens::{radius, size, space, text, ActiveLook as _, Depth};
 
 /// One of what a task has or could have: quiet until it is known.
 #[derive(IntoElement)]
@@ -23,6 +23,7 @@ pub struct Field {
     help: SharedString,
     sign: Sign,
     lead: Option<AnyElement>,
+    plain: bool,
     known: bool,
     short: bool,
     gives: bool,
@@ -45,6 +46,7 @@ impl Field {
             help: help.into(),
             sign,
             lead: None,
+            plain: false,
             known: false,
             short: false,
             gives: false,
@@ -56,6 +58,11 @@ impl Field {
     /// What it has in a picture, in place of the sign.
     pub fn lead(mut self, lead: Option<AnyElement>) -> Self {
         self.lead = lead;
+        self
+    }
+    /// Its name says enough without a sign.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
         self
     }
     pub fn known(mut self, known: bool) -> Self {
@@ -131,15 +138,18 @@ impl RenderOnce for Field {
             .bg(warm.tone(rest, fill.quiet_on, fill.quiet_pressed))
             .step(text::small())
             .text_color(words)
-            .child(match self.lead {
-                Some(lead) => div().flex_none().child(lead).into_any_element(),
-                None => Glyph::new(self.sign)
-                    .size(size::icon_s())
-                    .color(sign)
-                    .into_any_element(),
+            .children(match self.lead {
+                Some(lead) => Some(div().flex_none().child(lead).into_any_element()),
+                None if self.plain => None,
+                None => Some(
+                    Glyph::new(self.sign)
+                        .size(size::icon_s())
+                        .color(sign)
+                        .into_any_element(),
+                ),
             })
             .when(!self.short, |el| {
-                el.pl(space::s6())
+                el.pl(if self.plain { space::s8() } else { space::s6() })
                     .pr(space::s8())
                     .child(div().min_w_0().one_line().child(self.name.clone()))
             })
@@ -335,7 +345,7 @@ impl RenderOnce for Adding {
         let edge = look.edge(Relief::Raised, Reach::Panel);
         let lit = edge.gain(look.edge.hover_gain);
         let edge = if self.writes {
-            Edge::closed(look.focus.opacity(0.7), line::edge())
+            written(&look)
         } else {
             warm.edge(edge, lit, lit)
         };

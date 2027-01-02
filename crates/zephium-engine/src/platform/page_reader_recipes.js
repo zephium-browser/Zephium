@@ -363,12 +363,32 @@
     const root = doc.body || doc.documentElement;
     if (!root) return "0";
     const range = find(textIndex(root), quote, before, after);
-    if (range === null) return "0";
+    return range === null ? "0" : shine([range], !preview, 2600);
+  }
+
+  // Up to three quotes marked at once; answers which of them were found.
+  function markQuotes(encoded) {
+    let quotes;
+    try { quotes = parse(encoded); } catch (_) { return "E"; }
+    if (!Array.isArray(quotes) || quotes.length > 3 || quotes.some((quote) => typeof quote !== "string" || quote.length > MAX_QUOTE)) return "E";
+    const root = doc.body || doc.documentElement;
+    if (!root) return "M:";
+    const index = textIndex(root), ranges = [], found = [];
+    quotes.forEach((quote, at) => {
+      const range = find(index, quote);
+      if (range) { ranges.push(range); found.push(at + 1); }
+    });
+    if (ranges.length > 0 && shine(ranges, true, 7000) === "0") return "M:";
+    return "M:" + found.join(",");
+  }
+
+  function shine(ranges, travel, hold) {
+    const range = ranges[0];
     unmark();
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!preview) scrollTo(range, reduced);
+    if (travel) scrollTo(range, reduced);
     if (typeof Highlight !== "function" || !globalThis.CSS || !CSS.highlights || typeof CSSStyleSheet !== "function") return "2";
-    const ground = backdrop(range.startContainer.parentElement) || backdrop(root);
+    const ground = backdrop(range.startContainer.parentElement) || backdrop(doc.body || doc.documentElement);
     const dark = ground ? luminance(ground) < 0.35 : matchMedia("(prefers-color-scheme: dark)").matches;
     const tint = dark ? "250 204 21" : "255 214 102";
     const peak = dark ? 0.34 : 0.62;
@@ -380,15 +400,15 @@
     sheet.replaceSync(`::highlight(${name}){background-color:rgb(${tint} / ${still ? peak : 0});}`);
     const rule = sheet.cssRules[0];
     try {
-      CSS.highlights.set(name, new Highlight(range));
+      CSS.highlights.set(name, new Highlight(...ranges));
       doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
     } catch (_) {
       try { CSS.highlights.delete(name); } catch (_) {}
       return "2";
     }
-    const current = { name, sheet, highlight: CSS.highlights.get(name), done: false };
+    const current = { name, sheet, range, highlight: CSS.highlights.get(name), done: false };
     mark = current;
-    const started = now(), rise = still ? 0 : 220, hold = 2600, fall = 1400;
+    const started = now(), rise = still ? 0 : 220, fall = 1400;
     const frame = () => {
       if (current.done) return;
       const elapsed = now() - started;
@@ -409,6 +429,20 @@
     // Frames stop while the page is hidden; the mark still goes on time.
     setTimeout(() => { if (mark === current) unmark(); }, rise + hold + fall + 120);
     return "1";
+  }
+
+  // Where the marked words stand in view: how wide and high that is, and the
+  // left, top, right and bottom of them. None while something lies over them.
+  function markPlace() {
+    if (mark === null) return "N";
+    const box = mark.range.getBoundingClientRect();
+    const host = mark.range.startContainer.parentElement;
+    const x = (box.left + box.right) / 2, y = (box.top + box.bottom) / 2;
+    if (!host || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return "N";
+    const line = mark.range.getClientRects()[0] || box;
+    const over = doc.elementFromPoint(line.left + Math.min(4, line.width / 2), line.top + line.height / 2);
+    if (over && !over.contains(host) && !host.contains(over)) return "N";
+    return "A:" + stringify([innerWidth, innerHeight, box.left, box.top, box.right, box.bottom].map((n) => Math.max(0, Math.round(n))));
   }
 
   const IDENT = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/u;
@@ -801,7 +835,7 @@
     const made = kit.layer(LAYER_STYLE);
     if (!made) return null;
     const abort = new AbortController();
-    layer = { host: made.host, shadow: made.shadow, marks: [], picks: [], leaving: 0, observer: null, scrollers: new Map(), abort, frame: 0, layouts: 0, observed: 0, reduced: false, focus: null };
+    layer = { host: made.host, shadow: made.shadow, marks: [], picks: [], rings: [], leaving: 0, observer: null, scrollers: new Map(), abort, frame: 0, layouts: 0, observed: 0, reduced: false, focus: null };
     const current = layer;
     current.observer = new ResizeObserver(() => { if (layer === current) layout(); });
     addEventListener("resize", schedule, { passive: true, signal: abort.signal });
@@ -822,7 +856,7 @@
   }
 
   function releaseIfEmpty() {
-    if (layer && layer.marks.length === 0 && layer.picks.length === 0 && layer.leaving === 0) dropLayer();
+    if (layer && layer.marks.length === 0 && layer.picks.length === 0 && layer.rings.length === 0 && layer.leaving === 0) dropLayer();
   }
 
   function schedule() {
@@ -837,7 +871,7 @@
     current.observer.disconnect();
     const watched = new Set();
     const scrollers = new Set();
-    for (const entry of [...current.marks, ...current.picks]) {
+    for (const entry of [...current.marks, ...current.picks, ...current.rings]) {
       for (const element of entry.items) watched.add(element);
       for (const clip of entry.clips) scrollers.add(clip);
     }
@@ -861,7 +895,7 @@
     const current = layer;
     if (current === null) return;
     current.layouts += 1;
-    const entries = [...current.marks, ...current.picks];
+    const entries = [...current.marks, ...current.picks, ...current.rings];
     const boxes = entries.map((entry) => {
       const box = unionOf(entry.items);
       if (!box) return null;
@@ -982,6 +1016,140 @@
     return "1";
   }
 
+  // ---- A ring of ours around one thing, numbered so two can be compared ----
+  function ring(encoded) {
+    let request;
+    try { request = parse(encoded); } catch (_) { return "E"; }
+    if (!request || typeof request.s !== "string" || request.s.length > 2048 || (request.n !== 1 && request.n !== 2)) return "E";
+    let target = null;
+    try { target = apply(query, doc, [request.s])[0] || null; } catch (_) { return "0"; }
+    if (!target || target === doc.body || target === doc.documentElement || !sized(target)) return "0";
+    const reduced = request.r === true || reducedMotion() || doc.visibilityState === "hidden";
+    unring(request.n);
+    const entry = entryFor("mark focus", target, [target], reduced, 0);
+    if (!entry) return "0";
+    entry.n = request.n;
+    entry.badge = kit.make("div", "badge", entry.node);
+    entry.badge.textContent = String(request.n);
+    layer.rings.push(entry);
+    watch();
+    layout();
+    return "1";
+  }
+
+  function unring(n) {
+    if (layer) {
+      for (const entry of layer.rings.filter((entry) => n === 0 || entry.n === n)) {
+        layer.rings.splice(layer.rings.indexOf(entry), 1);
+        retire(entry, layer.reduced);
+      }
+      releaseIfEmpty();
+    }
+    return "1";
+  }
+
+  // ---- What is under the person's pointer ----
+  let pointer = null;
+  addEventListener("pointermove", (event) => { if (event.isTrusted) pointer = [event.clientX, event.clientY]; }, { capture: true, passive: true });
+  const MAX_UNDER_TEXT = 600;
+  const BUTTONS = "button,summary,input[type=button],input[type=submit],input[type=reset],input[type=image],[role=button],[role=menuitem],[role=tab]";
+  const FIELDS = "input:not([type=button],[type=submit],[type=reset],[type=image]),textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox],[aria-multiline=true]";
+  // Editors that draw what is written as ordinary parts, and say what they are.
+  const WRITTEN = "[role~=textbox i],[role~=searchbox i],[role~=combobox i],[aria-multiline=true i]";
+  const PICTURES = "img,picture,svg,video,canvas,[role=img]";
+
+  // A selector that finds this element and no other.
+  function only(element) {
+    const chosen = kit.candidate(element);
+    if (chosen && chosen.count === 1) return chosen.selector;
+    const path = [];
+    for (let node = element; node && node !== doc.body && node !== doc.documentElement && path.length < 16; node = node.parentElement) {
+      const id = node.getAttribute("id");
+      if (id && stable(id) && queryOf(doc, "#" + id).length === 1) { path.unshift("#" + id); break; }
+      if (!/^[a-z][a-z0-9-]*$/u.test(node.localName)) return null;
+      let at = 1;
+      for (let before = node.previousElementSibling; before && at < 10000; before = before.previousElementSibling) if (before.localName === node.localName) at += 1;
+      path.unshift(`${node.localName}:nth-of-type(${at})`);
+    }
+    const selector = (path[0] && path[0].startsWith("#") ? "" : "body > ") + path.join(" > ");
+    try { return path.length > 0 && selector.length <= 2048 && queryOf(doc, selector)[0] === element ? selector : null; } catch (_) { return null; }
+  }
+
+  const named = (element) => {
+    for (const name of ["aria-label", "alt", "title"]) {
+      const value = squeeze(attribute(element, name), MAX_LABEL);
+      if (value) return value;
+    }
+    return "";
+  };
+
+  function under(encoded) {
+    let at;
+    try { at = parse(encoded); } catch (_) { return "E"; }
+    let point = null;
+    if (Array.isArray(at) && at.length === 2 && at.every((n) => typeof n === "number" && n >= 0 && n <= 1)) point = [at[0] * innerWidth, at[1] * innerHeight];
+    else if (at === null) point = pointer;
+    else return "E";
+    let element = null;
+    if (point) {
+      element = doc.elementFromPoint(point[0], point[1]);
+      for (let depth = 0; element && element.shadowRoot && depth < 8; depth += 1) {
+        const inner = element.shadowRoot.elementFromPoint(point[0], point[1]);
+        if (!inner || inner === element) break;
+        element = inner;
+      }
+    } else {
+      // Nothing has moved since we began listening: the page knows what it hovers.
+      const hovered = apply(query, doc, [":hover"]);
+      element = hovered[hovered.length - 1] || null;
+    }
+    if (!element || element === doc.body || element === doc.documentElement) return "N";
+    const label = element.closest("label");
+    const field = element.closest(FIELDS) || (label && label.control) || null;
+    const button = !field && element.closest(BUTTONS);
+    const link = !field && !button && element.closest("a[href],[role=link]");
+    const picture = !field && !button && !link && element.closest(PICTURES);
+    let kind, target, name = "", text = "", secret = false;
+    if (field) {
+      kind = "field";
+      target = field;
+      secret = protectedField(field);
+      const labelled = field.labels && field.labels[0];
+      name = (labelled && squeeze(visibleText(labelled, false), MAX_LABEL)) || named(field) || squeeze(attribute(field, "placeholder"), MAX_LABEL) || "Field";
+      // What a field holds is never read.
+    } else if (button || link) {
+      kind = button ? "button" : "link";
+      target = button || link;
+      const image = target.querySelector("img[alt]");
+      text = visibleText(target, false);
+      name = squeeze(text, MAX_LABEL) || named(target) || (image && named(image)) ||
+        (target.tagName === "INPUT" ? squeeze(target.value, MAX_LABEL) : "") || (button ? "Button" : "Link");
+    } else if (picture) {
+      kind = "picture";
+      target = picture;
+      text = named(picture);
+      name = text || "Picture";
+    } else {
+      kind = "text";
+      target = element;
+      while (INLINE.has(target.tagName) && target.parentElement && target.parentElement !== doc.body) target = target.parentElement;
+      if (protectedField(target)) secret = target.isContentEditable;
+      name = contentLabel(target);
+      text = visibleText(target, false);
+    }
+    if (secret) { name = "Protected field"; text = ""; }
+    const box = apply(rectOf, target, []);
+    return "U:" + stringify({
+      l: Array.from(name).slice(0, MAX_LABEL).join(""),
+      t: Array.from(text).slice(0, MAX_UNDER_TEXT).join(""),
+      s: only(target),
+      k: kind,
+      p: secret,
+      r: [box.left, box.top, box.width, box.height].map(Math.round),
+      v: [innerWidth, innerHeight]
+    });
+  }
+
   // ---- The person's pick of an element, for the conversation's context ----
   const priced = (table) => {
     let hits = 0;
@@ -1045,8 +1213,13 @@
   }
 
   // The element's visible text in reading order, one line per block. Form
-  // fields are skipped whole: their values are never read.
-  function visibleText(root) {
+  // fields are skipped whole: their values are never read. Without `drafts`,
+  // neither is what somebody writes in an editable part of the page, or in an
+  // editor that says it is one. One that says nothing of itself cannot be told
+  // from other text, and is read like it.
+  function visibleText(root, drafts = true) {
+    const written = (element) => element.isContentEditable || element.matches(WRITTEN);
+    if (!drafts && (root.isContentEditable || root.closest(WRITTEN))) return "";
     const lines = [];
     let line = "", block = null, length = 0, visited = 0;
     const blocks = new Map();
@@ -1059,7 +1232,7 @@
       acceptNode(node) {
         if (++visited > 20000) return NodeFilter.FILTER_REJECT;
         if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
-        if (SKIP.has(node.tagName) || node.tagName === "OPTION" || node.isContentEditable && protectedField(node) || hidden(node)) return NodeFilter.FILTER_REJECT;
+        if (SKIP.has(node.tagName) || node.tagName === "OPTION" || (drafts ? node.isContentEditable && protectedField(node) : written(node)) || hidden(node)) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_SKIP;
       }
     });
@@ -1207,11 +1380,16 @@
     if (encoded === "Q1:selection") return selection();
     if (encoded === "Q1:spot") return spot();
     if (encoded === "Q1:outline") return outline();
+    if (encoded === "Q1:markplace") return markPlace();
     if (encoded === "Q1:picked") return picked();
     if (encoded === "Q1:pickcancel") { endPick("C"); return "1"; }
     if (encoded === "Q1:clear") return clearAll();
     if (encoded === "Q1:overlay") return overlayState();
     if (encoded.startsWith("Q1:mark:")) return markQuote(encoded.slice(8));
+    if (encoded.startsWith("Q1:quotes:")) return markQuotes(encoded.slice(10));
+    if (encoded.startsWith("Q1:under:")) return under(encoded.slice(9));
+    if (encoded.startsWith("Q1:ring:")) return ring(encoded.slice(8));
+    if (encoded.startsWith("Q1:unring:")) return unring(Number(encoded.slice(10)));
     if (encoded.startsWith("Q1:marks:")) return placeMarks(encoded.slice(9));
     if (encoded.startsWith("Q1:markfocus:")) return focusMark(encoded.slice(13));
     if (encoded.startsWith("Q1:pick:")) return startPick(encoded.slice(8));

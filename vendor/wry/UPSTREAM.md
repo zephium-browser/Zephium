@@ -387,6 +387,9 @@ WebMessage before navigation on both controller paths.
 Only the per-view message endpoint belongs to Wry. The controller borrows the
 frame HWND. The host owns input, drops, visual placement and accessibility.
 A guarded commit withdraws visual access before controller concealment.
+On Windows, `with_deferred_controller_hide` lets the host finish a pending
+picture after the visual or child is hidden. The host then hides the controller.
+Without this hook the controller is hidden immediately.
 Rollback and teardown disconnect the visual before retryable controller close.
 Reparenting a composed view is refused. Recheck two simultaneous views,
 construction rollback, overlapping commits and device recovery on Windows

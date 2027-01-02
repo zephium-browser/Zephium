@@ -4,11 +4,12 @@
 //! change [`SET`] and the table below it.
 
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    point, size as area, svg, App, Bounds, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
-    Styled, TransformationMatrix, Window,
+    img, point, size as area, svg, App, Bounds, Hsla, ImageSource, IntoElement, Pixels,
+    RenderImage, RenderOnce, SharedString, Styled, TransformationMatrix, Window,
 };
 
 use crate::tokens::{glint, line, size, ActiveLook};
@@ -25,6 +26,17 @@ const SET: Set = Set {
     grid: 24.,
     stroke: "stroke-width=\"1.5\"",
 };
+
+/// How the one that does the work looks.
+type Face = fn() -> Option<Arc<RenderImage>>;
+
+static FACE: OnceLock<Face> = OnceLock::new();
+
+/// From now on the sign for who does the work is its own face, wherever that
+/// sign stands.
+pub fn agent_looks(face: Face) {
+    let _ = FACE.set(face);
+}
 
 macro_rules! signs {
     ($($sign:ident => $file:literal),* $(,)?) => {
@@ -88,6 +100,7 @@ signs! {
     Home => "home",
     BellFull => "bell-full",
     BookmarksFull => "bookmarks-full",
+    CopyFull => "copy-full",
     DownloadsFull => "downloads-full",
     ExtensionsFull => "extensions-full",
     HistoryFull => "history-full",
@@ -160,6 +173,7 @@ signs! {
     Sunrise => "sunrise",
     Table => "table",
     Bars => "bars",
+    InRow => "in-row",
     Proportions => "proportions",
     Task => "checklist-minimalistic",
     TasksFull => "tasks-full",
@@ -196,8 +210,13 @@ impl Sign {
         match self {
             Self::Add | Self::Close | Self::Minus => 1.18,
             Self::More | Self::Tick | Self::Send => 1.1,
+            Self::Agent if FACE.get().is_some() => 1.25,
             _ => 1.,
         }
+    }
+
+    fn face(self) -> Option<Arc<RenderImage>> {
+        (self == Self::Agent).then(|| FACE.get()?()).flatten()
     }
 
     /// Paints the sign straight onto the window, its left side at `x`.
@@ -215,6 +234,10 @@ impl Sign {
             point(x + (size - drawn) / 2., middle - drawn / 2.),
             area(drawn, drawn),
         );
+        if let Some(face) = self.face() {
+            let _ = window.paint_image(place, place, gpui::Corners::default(), face, 0, false);
+            return;
+        }
         // A drawing that can't be read leaves its place empty.
         let _ = window.paint_svg(
             place,
@@ -295,12 +318,25 @@ impl Glyph {
 
 impl RenderOnce for Glyph {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let ink = self.color.unwrap_or(look.ink.secondary);
+        if let Some(face) = self.sign.face() {
+            let drawn = self.size * self.sign.optical();
+            return img(ImageSource::Render(face))
+                .size(drawn)
+                .m((self.size - drawn) / 2.)
+                .flex_none()
+                // What can't be pressed is as faint as any other sign.
+                .when(ink == look.ink.faint, |el| el.opacity(0.4))
+                .into_any_element();
+        }
         self.sign
             .svg(self.size)
-            .text_color(self.color.unwrap_or(cx.look().ink.secondary))
+            .text_color(ink)
             .when(self.turned != 0., |el| {
                 el.with_transformation(gpui::Transformation::rotate(gpui::radians(self.turned)))
             })
+            .into_any_element()
     }
 }
 

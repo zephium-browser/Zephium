@@ -89,6 +89,7 @@ pub(in crate::shell) struct Work {
     pub queued: Vec<SharedString>,
     /// On its way to it, and seen at once.
     pub sending: Option<SharedString>,
+    pub signs: super::SignsIn,
     /// The person answered, and it has not said yet that it heard.
     pub answered: bool,
     /// What it changed in its last turn can be taken back.
@@ -107,18 +108,66 @@ pub(in crate::shell) struct Work {
     /// Where it serves a page, and the card that page is on.
     pub serves: Option<u16>,
     pub page: Option<CardId>,
-    /// That page lies at its right, and takes the place of what it did there.
+    /// The card it began with, where it went on on others since.
+    pub first: Option<CardId>,
+    /// The subject it began in, until the store tells of its card.
+    pub row: Option<crate::model::GroupId>,
+    /// That page lies right beside it, and goes where it goes.
     pub beside: bool,
+    /// It is no wider than this, where that page lies on a part of it.
+    pub narrow: Option<f32>,
     /// It works in its own window and came in by itself.
     pub visitor: bool,
     pub began: Option<Instant>,
     pub used: Option<(u64, u64)>,
+    /// What it says about itself beside the talk.
+    pub(super) facts: Facts,
     /// Since when each thing it is at now goes on.
     pub since: HashMap<agent::ItemId, Instant>,
     /// What was read of each message, and how much of it is on the screen.
     said: HashMap<agent::ItemId, Telling>,
     /// Counts up with everything that is told.
     pub count: u64,
+}
+
+/// What a program says about itself beside the talk.
+#[derive(Default)]
+pub(super) struct Facts {
+    /// The windows of the person's own plan with its maker.
+    pub limits: Vec<agent::Limit>,
+    /// What it can be told with a slash.
+    pub offers: Vec<agent::Offer>,
+    pub branch: Option<SharedString>,
+    pub pictures: HashMap<agent::ItemId, Vec<agent::Picture>>,
+    /// Where the talk stood after each turn, to go back to.
+    pub points: Vec<(TurnId, String)>,
+    /// So many tokens the last turn took, and how long.
+    pub spent: Option<(u64, Option<u64>)>,
+}
+
+impl Facts {
+    fn take(&mut self, known: &agent::Known) {
+        use agent::Known as K;
+        match known {
+            K::Spent {
+                input,
+                output,
+                duration_ms,
+                ..
+            } => self.spent = Some((input + output, *duration_ms)),
+            K::Limits(limits) => self.limits = limits.clone(),
+            K::Offered(offers) => self.offers = offers.clone(),
+            K::Folder { branch, .. } => self.branch = branch.clone().map(Into::into),
+            K::Pictures { item, pictures } => {
+                self.pictures.insert(item.clone(), pictures.clone());
+            }
+            K::Point { turn, point } => {
+                self.points.retain(|(known, _)| known != turn);
+                self.points.push((turn.clone(), point.clone()));
+            }
+            K::Compacted => {}
+        }
+    }
 }
 
 /// Where the changes of one stand that works in a copy of its own.
@@ -165,7 +214,10 @@ impl File {
     pub fn folder(&self) -> SharedString {
         let name = self.name().len();
         let folder = &self.path[..self.path.len() - name];
-        folder.trim_end_matches(['/', '\\']).to_owned().into()
+        crate::shell::display_path(folder)
+            .trim_end_matches(['/', '\\'])
+            .to_owned()
+            .into()
     }
     /// It is looked at and not read.
     pub fn shows(&self) -> bool {
@@ -455,6 +507,8 @@ pub(in crate::shell) enum Row {
     /// What was done between two things that were said, from the first to
     /// the last.
     Did(usize, usize),
+    /// A helper it sent, with what that one does.
+    Helper(usize),
     Plan(usize),
     Notice(usize),
     /// What was changed in the turn above was taken back.
@@ -465,18 +519,162 @@ pub(in crate::shell) enum Row {
     Asks,
     /// What can be done with it, and what waits for it.
     After,
-    /// The room the field stands over.
-    Foot,
+    /// That it goes on, while it tells nothing.
+    Works,
+    /// The files it changed, and the page it serves.
+    Changed,
 }
 
+impl Row {
+    /// What it shows first, where it shows something that was told.
+    pub fn item(self) -> Option<usize> {
+        match self {
+            Self::Asked(n)
+            | Self::Said(n, _)
+            | Self::Did(n, _)
+            | Self::Helper(n)
+            | Self::Plan(n)
+            | Self::Notice(n)
+            | Self::Undone(n) => Some(n),
+            Self::Brings => None,
+            Self::Sending | Self::Asks | Self::After | Self::Works | Self::Changed => {
+                Some(usize::MAX)
+            }
+        }
+    }
+}
+
+/// It said this itself. What its helpers say is told to it, not here.
 fn is_said(item: &Item) -> bool {
-    matches!(item.body, ItemBody::Agent { .. })
+    matches!(item.body, ItemBody::Agent { .. }) && item.parent.is_none()
 }
 
 const FULL: &str = "Full access";
 
 /// How a way of working is called. The usual ones have the same plain name for
 /// every maker.
+/// How thorough it can be told to be follows from the model it takes.
+pub(super) fn fits(can: &mut agent::Capabilities, model: Option<&String>) {
+    let chosen = can.models.iter().find(|m| Some(&m.id) == model);
+    if let Some(own) = chosen.filter(|m| !m.efforts.is_empty()) {
+        can.efforts = own.efforts.clone();
+    }
+}
+
+/// What a program calls the model it takes by itself.
+const USUAL: &str = "default";
+
+/// One model as a person looks for it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Listed {
+    pub id: String,
+    pub name: SharedString,
+    pub about: Option<SharedString>,
+    /// A newer one of its kind is there.
+    pub older: bool,
+}
+
+/// What a program can take, each once: the one it takes by itself first, and
+/// those a newer one took the place of last.
+pub(super) fn listed(models: &[agent::ModelChoice]) -> Vec<Listed> {
+    let (usual, others): (Vec<_>, Vec<_>) = models.iter().partition(|m| m.id == USUAL);
+    let mut all: Vec<Listed> = vec![];
+    for model in usual.into_iter().chain(others) {
+        let name = called(model);
+        if all.iter().any(|known| known.name == *name) {
+            continue;
+        }
+        let about = match behind(model) {
+            Some(_) => model.about.split_once(" · ").map_or("", |(_, about)| about),
+            None => &model.about,
+        };
+        let about = about.trim().trim_end_matches('.');
+        all.push(Listed {
+            id: model.id.clone(),
+            name: name.to_owned().into(),
+            about: (!about.is_empty()).then(|| about.to_owned().into()),
+            older: false,
+        });
+    }
+    let kinds: Vec<_> = all.iter().map(|one| kind(&one.name)).collect();
+    for (one, (of, which)) in all.iter_mut().zip(&kinds) {
+        one.older = kinds
+            .iter()
+            .any(|(kind, newer)| kind == of && newer > which);
+    }
+    all.sort_by_key(|one| one.older);
+    all
+}
+
+/// What it is of, and which one of those: "Opus 4.6" is the 4.6 of Opus.
+fn kind(name: &str) -> (String, Vec<u32>) {
+    let (mut of, mut which) = (String::new(), vec![]);
+    for word in name.split([' ', '-']) {
+        let numbers: Result<Vec<u32>, _> = word.split('.').map(str::parse).collect();
+        match numbers {
+            Ok(numbers) if which.is_empty() => which = numbers,
+            _ => {
+                of.push_str(&word.to_lowercase());
+                of.push(' ');
+            }
+        }
+    }
+    (of, which)
+}
+
+/// Its name with which one it is, wherever its program says that.
+fn called(model: &agent::ModelChoice) -> &str {
+    let label = model.label.trim();
+    let numbered = |name: &str| name.contains(|c: char| c.is_ascii_digit());
+    match behind(model) {
+        Some(name) if model.id == USUAL || !numbered(label) && name.starts_with(label) => name,
+        _ => label,
+    }
+}
+
+/// The model behind one that only stands for another, as its maker says it:
+/// "Opus 4.6 · For most work".
+fn behind(model: &agent::ModelChoice) -> Option<&str> {
+    let (name, _) = model.about.split_once(" · ")?;
+    (name.len() <= 32).then_some(name)
+}
+
+/// What a model is called. Never the name programs know it by.
+pub(super) fn model_name(can: &agent::Capabilities, id: &str) -> SharedString {
+    match can.models.iter().find(|m| m.id == id) {
+        Some(m) if !called(m).is_empty() => called(m).to_owned().into(),
+        _ => spoken(id).into(),
+    }
+}
+
+/// A name for programs as a person would say it: "maker/opus-4-6-20260205"
+/// is Opus 4.6.
+pub(in crate::shell) fn spoken(id: &str) -> String {
+    let id = id.rsplit('/').next().unwrap_or(id);
+    let id = id.split(['[', ':', '@']).next().unwrap_or(id);
+    let mut said = String::new();
+    let mut number = false;
+    for word in id.split(['-', '_']).filter(|w| !w.is_empty()) {
+        let digits = word.bytes().all(|b| b.is_ascii_digit());
+        // The day it came out.
+        if word == "claude" || digits && word.len() >= 6 {
+            continue;
+        }
+        match (said.is_empty(), number && digits) {
+            (true, _) => {}
+            (_, true) => said.push('.'),
+            _ => said.push(' '),
+        }
+        number = word.bytes().any(|b| b.is_ascii_digit());
+        // What nobody can say as a word is said letter by letter.
+        match !word.contains(['a', 'e', 'i', 'o', 'u', 'y']) && !number {
+            true => said.push_str(&word.to_uppercase()),
+            false => said.push_str(&capital(word)),
+        }
+    }
+    said
+}
+
 pub fn mode_name(can: &agent::Capabilities, id: &str) -> SharedString {
     match id {
         "ask" | "default" => "Ask first".into(),
@@ -538,13 +736,18 @@ impl Work {
             reads: 0,
             unread: vec![],
             sending: None,
+            signs: Default::default(),
             older: vec![],
             serves: None,
             page: None,
+            first: None,
+            row: None,
             beside: false,
+            narrow: None,
             visitor: false,
             began: None,
             used: None,
+            facts: Facts::default(),
             since: HashMap::new(),
             said: HashMap::new(),
             count: 0,
@@ -608,8 +811,8 @@ impl Work {
     pub fn configured(&mut self, change: &agent::ConfigChange) {
         match change {
             agent::ConfigChange::Model(id) => {
-                let named = self.can.models.iter().find(|m| m.id == *id);
-                self.model = named.map_or(id, |m| &m.label).clone().into();
+                self.model = model_name(&self.can, id);
+                fits(&mut self.can, Some(id));
             }
             agent::ConfigChange::Effort(effort) => self.effort = capital(effort),
             agent::ConfigChange::Mode(mode) => {
@@ -628,8 +831,7 @@ impl Work {
                 ..
             } => {
                 if let Some(id) = model {
-                    let named = capabilities.models.iter().find(|m| m.id == *id);
-                    self.model = named.map_or(id, |m| &m.label).clone().into();
+                    self.model = model_name(capabilities, id);
                 }
                 self.can = capabilities.clone();
                 // One that comes back asks first, whatever it was told before.
@@ -721,6 +923,13 @@ impl Work {
                     self.used = Some((*used, *window));
                 }
             }
+            SessionEvent::Known(known) => {
+                // How full it is, it says anew with its next turn.
+                if matches!(known, agent::Known::Compacted) {
+                    self.used = None;
+                }
+                self.facts.take(known);
+            }
             SessionEvent::LinkedInput { .. } | SessionEvent::TurnDiff { .. } => {}
         }
     }
@@ -752,6 +961,7 @@ impl Work {
                 run => Some(run),
             },
             end,
+            plainly: self.plainly(),
         }
     }
 
@@ -772,9 +982,12 @@ impl Work {
             State::Working { .. } | State::Stopping => RunState::Working(turning),
             State::NeedsYou { .. } => RunState::Waiting,
             State::Stopped(agent::StopReason::Person) => RunState::Stopped,
+            // That is for the person to do, and nothing went wrong.
+            State::Failed(agent::Failure::SignedOut) => RunState::Waiting,
             State::Failed(_) => RunState::Failed,
             State::Ready { .. } | State::Stopped(_) => match &self.ended {
                 Some(agent::TurnOutcome::Interrupted) => RunState::Stopped,
+                Some(agent::TurnOutcome::Failed(agent::Failure::SignedOut)) => RunState::Waiting,
                 Some(agent::TurnOutcome::Failed(_)) => RunState::Failed,
                 _ if !self.seen && self.wonders().is_some() => RunState::Waiting,
                 _ => RunState::Done,
@@ -848,9 +1061,9 @@ impl Work {
             )
         };
         let turn = self.turn();
-        let here = self.items.iter().rev();
+        let here = self.items.iter().rev().filter(|i| i.parent.is_none());
         let here = here.take_while(|i| turn.is_none_or(|t| i.turn == *t));
-        let mut here = here.filter(|i| acts(i) || matches!(i.body, ItemBody::Agent { .. }));
+        let mut here = here.filter(|i| acts(i) || is_said(i));
         let live = |i: &&Item| i.status == ItemStatus::Running;
         if let Some(item) = here.clone().filter(live).find(acts) {
             return self.did(item).into();
@@ -888,7 +1101,23 @@ impl Work {
             return "It stopped before this was done".into();
         }
         match failure {
-            F::SignedOut => format!("{who} is signed out. Sign in to it, then try again").into(),
+            F::SignedOut => match self.signs {
+                SignsIn::No => format!("{who} is signed out").into(),
+                SignsIn::Now => format!(
+                    "Sign in to {who} in the page that came up. It goes on by itself after that"
+                )
+                .into(),
+                SignsIn::Long(Some(command)) => format!(
+                    "Sign in to {who} in the page that came up. If there is none, “{command}” in a terminal does the same"
+                )
+                .into(),
+                SignsIn::Long(None) => format!("Still waiting for the sign-in to {who}").into(),
+                SignsIn::Failed(None) => format!("The sign-in to {who} did not finish").into(),
+                SignsIn::Failed(Some(command)) => format!(
+                    "Sign in to {who} in a terminal with “{command}”, then try again"
+                )
+                .into(),
+            },
             F::UsageLimit {
                 resets_at: Some(at),
             } => match until(at, &jiff::Zoned::now()) {
@@ -920,26 +1149,48 @@ impl Work {
         }
     }
 
-    /// What it changed last was taken back.
-    pub fn taken_back(&self) -> bool {
-        self.turn().is_some_and(|turn| self.undone.contains(turn))
-    }
-
-    /// Where it works and as what. The field says the second for the one that
-    /// is spoken to.
-    pub fn about(&self, spoken: bool) -> SharedString {
-        match (self.model.is_empty() || spoken, self.folder.is_empty()) {
-            (true, _) => self.place(),
-            (_, true) => self.model.clone(),
-            _ => format!("{}  ·  {}", self.place(), self.model).into(),
+    /// The folder it works for with its branch, and that it does so apart
+    /// from it.
+    pub fn place(&self) -> SharedString {
+        match (&self.copy, &self.facts.branch) {
+            (Copy::None, None) => self.folder.clone(),
+            (Copy::None, Some(branch)) => format!("{}  ·  {branch}", self.folder).into(),
+            _ => format!("{}, in its own copy", self.folder).into(),
         }
     }
 
-    /// The folder it works for, and that it does so apart from it.
-    fn place(&self) -> SharedString {
-        match self.copy {
-            Copy::None => self.folder.clone(),
-            _ => format!("{}, in its own copy", self.folder).into(),
+    /// What is left of the person's own plan with its maker: the window it is
+    /// counted in, and how much of that is used.
+    pub fn limits(&self) -> Vec<(SharedString, SharedString)> {
+        let now = jiff::Zoned::now();
+        let limits = self.facts.limits.iter().filter_map(|limit| {
+            let used = limit.used_percent?;
+            let name = match limit.window_minutes {
+                Some(m) if m >= 2 * 1440 => format!("{} days", m / 1440),
+                Some(m) if m >= 120 => format!("{} hours", m / 60),
+                Some(m) => format!("{m} minutes"),
+                None => limit.name.clone(),
+            };
+            let new = limit.resets_at.map(|at| at.to_string());
+            let new = new.and_then(|at| until(&at, &now));
+            let says = match new {
+                Some(new) => format!("{used} % used, new {new}"),
+                None => format!("{used} % used"),
+            };
+            Some((name.into(), says.into()))
+        });
+        limits.collect()
+    }
+
+    /// What its line is for now.
+    pub fn hint(&self) -> SharedString {
+        match (self.request(), self.works()) {
+            (Some(r), _) if matches!(r.kind, agent::RequestKind::Question { .. }) => {
+                "Or say it in your own words".into()
+            }
+            (Some(_), _) => "It waits for your answer first".into(),
+            (None, true) => format!("Tell {} something while it works", self.who).into(),
+            (None, false) => format!("What should {} do next?", self.who).into(),
         }
     }
 
@@ -969,30 +1220,21 @@ impl Work {
         })
     }
 
-    /// Nothing but what it was given to begin with was said to it yet.
-    pub fn first_turn(&self) -> bool {
-        let user = |i: &&Item| matches!(i.body, ItemBody::User { .. });
-        self.items.iter().filter(user).count() < 2
-    }
-
-    /// What came of it in one sentence, once it changed something.
-    pub fn came(&self) -> Option<SharedString> {
-        let over = !self.works() && self.request().is_none() && self.failure().is_none();
-        let ended = matches!(self.ended, None | Some(agent::TurnOutcome::Completed));
-        if !over || !ended || (self.files().is_empty() && !self.visitor) {
-            return None;
-        }
-        let ItemBody::Agent { markdown } = &self.said()?.body else {
-            return None;
-        };
-        agent::first_words(markdown).map(Into::into)
+    /// The first of what it said last, in plain words.
+    pub fn last_words(&self) -> Option<SharedString> {
+        let said = self.items.iter().rev().filter(|i| is_said(i));
+        let said = said.into_iter().find_map(|i| match &i.body {
+            ItemBody::Agent { markdown } => agent::first_words(markdown),
+            _ => None,
+        });
+        said.map(Into::into)
     }
 
     /// What it said last in this turn.
     pub fn said(&self) -> Option<&Item> {
         let turn = self.turn()?;
         let mut here = self.items.iter().rev().take_while(|i| i.turn == *turn);
-        here.find(|i| matches!(i.body, ItemBody::Agent { .. }) && !self.asked_as(i))
+        here.find(|i| is_said(i) && !self.asked_as(i))
     }
 
     /// These words are the question that stands open below, with its answers.
@@ -1006,8 +1248,7 @@ impl Work {
     /// Brings the words it writes onto the screen, a few more with every
     /// frame. True while some are left.
     pub fn write_on(&mut self, now: Instant, manner: Manner) -> bool {
-        let words = |i: &&Item| matches!(i.body, ItemBody::Agent { .. });
-        let Some(item) = self.items.iter().rev().find(words) else {
+        let Some(item) = self.items.iter().rev().find(|i| is_said(i)) else {
             return false;
         };
         let ItemBody::Agent { markdown } = &item.body else {
@@ -1066,8 +1307,12 @@ impl Work {
                 rows.extend(undone(turn).then_some(Row::Undone(n)));
                 (turn, plan) = (Some(&item.turn), None);
             }
+            if item.parent.is_some() {
+                continue;
+            }
             match &item.body {
                 ItemBody::User { .. } => rows.push(Row::Asked(n)),
+                ItemBody::Subagent { .. } => rows.push(Row::Helper(n)),
                 ItemBody::Agent { .. } if self.asked_as(item) => {}
                 ItemBody::Agent { .. } => {
                     let long = self.said.get(&item.id).map_or(0, Telling::long);
@@ -1098,8 +1343,22 @@ impl Work {
     /// What was done from the `first` to the `last` thing.
     pub fn stretch(&self, first: usize, last: usize) -> Vec<&Item> {
         let all = self.items.get(first..=last).unwrap_or_default().iter();
-        all.filter(|i| !matches!(i.body, ItemBody::Reasoning { .. }) && !self.is_asked(i))
+        let own = all.filter(|i| i.parent.is_none());
+        own.filter(|i| !matches!(i.body, ItemBody::Reasoning { .. }) && !self.is_asked(i))
             .collect()
+    }
+
+    /// What the helper that began with `n` did, and what it said last.
+    pub fn helped(&self, n: usize) -> (Vec<&Item>, Option<&Item>) {
+        let Some(helper) = self.items.get(n) else {
+            return (vec![], None);
+        };
+        let under = self.items[n..].iter();
+        let under = under.filter(|i| i.parent.as_deref() == Some(&helper.id));
+        let (said, did): (Vec<_>, Vec<_>) = under
+            .filter(|i| !matches!(i.body, ItemBody::Reasoning { .. } | ItemBody::User { .. }))
+            .partition(|i| matches!(i.body, ItemBody::Agent { .. }));
+        (did, said.last().copied())
     }
 
     fn in_project<'a>(&self, path: &'a str) -> &'a str {
@@ -1173,6 +1432,19 @@ impl Work {
         (!lines.is_empty()).then_some((at, lines))
     }
 
+    /// The files that are there since it was asked this.
+    pub fn born(&self, turn: &TurnId) -> HashSet<SharedString> {
+        let own = self.items.iter().filter(|i| i.turn == *turn);
+        let own = own.filter(|i| i.status == ItemStatus::Done);
+        let files = own.filter_map(|i| match &i.body {
+            ItemBody::FileChange { files } => Some(files),
+            _ => None,
+        });
+        let new = files.flatten().filter(|f| f.kind == FileChangeKind::Add);
+        new.map(|f| self.in_project(&f.path).to_owned().into())
+            .collect()
+    }
+
     /// The files it changed in all of its turns, each once, the newest last.
     pub fn files(&self) -> Vec<File> {
         let mut files: Vec<File> = Vec::new();
@@ -1222,6 +1494,57 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_is_never_called_by_the_name_programs_know() {
+        for (id, said) in [
+            ("claude-opus-4-6-20260205", "Opus 4.6"),
+            ("claude-haiku-4-5[1m]", "Haiku 4.5"),
+            ("maker/gpt-6.2-sol", "GPT 6.2 Sol"),
+            ("sonnet", "Sonnet"),
+        ] {
+            assert_eq!(model_name(&Default::default(), id), said);
+        }
+    }
+
+    #[test]
+    fn a_model_stands_once_and_an_older_one_behind_the_new() {
+        let model = |id: &str, label: &str, about: &str| agent::ModelChoice {
+            id: id.into(),
+            label: label.into(),
+            about: about.into(),
+            efforts: vec![],
+        };
+        let all = [
+            model("opus", "Opus 5.5", "Opus 5.5 · For complex work"),
+            model("default", "Default", "Opus 5.5 · For complex work."),
+            model("sonnet-5", "Sonnet 5", ""),
+            model("haiku", "Haiku", "Haiku 5.5 · Fastest for quick answers"),
+            model("haiku-4-5", "Haiku 4.5", "Fast"),
+            model("sonnet", "Sonnet 5.5", "For most work"),
+            model("sol", "GPT-6.2 Sol", ""),
+            model("luna", "GPT-6 Luna", ""),
+        ];
+        let listed = listed(&all);
+        let told = listed.iter().map(|l| (&*l.id, &*l.name, l.older));
+        assert_eq!(
+            told.collect::<Vec<_>>(),
+            [
+                ("default", "Opus 5.5", false),
+                ("haiku", "Haiku 5.5", false),
+                ("sonnet", "Sonnet 5.5", false),
+                ("sol", "GPT-6.2 Sol", false),
+                ("luna", "GPT-6 Luna", false),
+                ("sonnet-5", "Sonnet 5", true),
+                ("haiku-4-5", "Haiku 4.5", true),
+            ]
+        );
+        assert_eq!(listed[0].about.as_deref(), Some("For complex work"));
+        assert_eq!(
+            listed[1].about.as_deref(),
+            Some("Fastest for quick answers")
+        );
+    }
 
     #[test]
     fn a_command_is_named_by_what_it_does_first_and_hides_nothing() {
@@ -1301,6 +1624,7 @@ mod tests {
                     rev: 0,
                     status,
                     body,
+                    parent: None,
                 })
                 .collect();
             work.checked()

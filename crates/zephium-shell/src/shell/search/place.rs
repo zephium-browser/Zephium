@@ -4,9 +4,7 @@
 use super::*;
 use gpui::App;
 use url::Url;
-use zephium_canvas::model::search::{
-    self as model, Breadth, Cards, Group, Line, SheetPlace, SheetPlan,
-};
+use zephium_canvas::model::search::{self as model, Breadth, Cards, Group, SheetPlace, SheetPlan};
 use zephium_canvas::{clock, settle};
 use zephium_ui::movement::arrival;
 use zephium_ui::parts::found::{
@@ -14,29 +12,16 @@ use zephium_ui::parts::found::{
 };
 use zephium_ui::tokens::{text, ActiveLook};
 
-/// How wide the page last opened from a search is beside its list, in a
-/// window with little room, and the least and most it is high.
+/// How wide what a branch has grown to is at least, beside the thing, and the
+/// least and most it is high.
 const PAGE: f32 = 840.;
 const PAGE_HIGH: (f32, f32) = (560., 1100.);
 /// What is seen over it: the end of what lies before.
 const OVER: f32 = 64.;
-/// One of the others, and each of them once their search is folded.
-const SEAT: Point = Point::new(112., 84.);
-const SEAT_GAP: f32 = 8.;
-/// The same in the line of a folded search.
-const THUMB: Point = Point::new(60., 40.);
-const THUMB_GAP: f32 = 6.;
-/// A note has words, so it takes the place of two of them, and more under an
-/// open search.
-const OPEN_NOTE: Point = Point::new(320., 168.);
-/// More than these lie on the last one.
-const SEATS: usize = 3;
 /// How far the plain ground reaches beyond the words.
 const CLEAR: f32 = 48.;
 /// How many other times two sides met are told of.
 const MEETS: usize = 4;
-/// The line that stands for the days before.
-const EARLIER: f32 = 32.;
 
 /// What stands beside the pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +36,8 @@ pub(super) enum Beside {
     Asks,
     /// Its shops that are near.
     Near,
+    /// Those a page names as the best.
+    Picks,
 }
 
 impl Beside {
@@ -64,6 +51,7 @@ impl Beside {
             Self::Clips => "Videos",
             Self::Asks => "People ask",
             Self::Near => "Near you",
+            Self::Picks => "The best",
         }
     }
     /// The pages it stands for, where it does.
@@ -73,6 +61,7 @@ impl Beside {
             Self::Voices => Some(&sheet.voices),
             Self::Wares => Some(&sheet.wares),
             Self::Near => Some(&sheet.nearby),
+            Self::Picks => Some(&sheet.picks),
             _ => None,
         }
     }
@@ -87,11 +76,12 @@ impl Beside {
             Self::Clips => &sheet.clips[i].id,
             Self::Asks => &sheet.asks[i],
             Self::Near => &sheet.nearby[i].id,
+            Self::Picks => &sheet.picks[i].id,
         }
     }
     fn most(self) -> usize {
         match self {
-            Self::Offers => 5,
+            Self::Offers | Self::Picks => 5,
             Self::Added(_) => 6,
             Self::Voices | Self::Clips => 3,
             Self::About | Self::Wares | Self::Asks | Self::Near => 4,
@@ -107,6 +97,7 @@ impl Beside {
             (Self::Clips, sheet.clips.len()),
             (Self::Asks, sheet.asks.len()),
             (Self::Near, sheet.nearby.len()),
+            (Self::Picks, sheet.picks.len()),
         ];
         all.into_iter().filter(|(_, count)| *count > 0).collect()
     }
@@ -197,17 +188,6 @@ pub(super) struct Places {
     pub awaited: bool,
 }
 
-/// A search that is folded, as it lies in the column.
-pub(super) struct Folded {
-    /// Which of the trail.
-    pub at: usize,
-    /// The first search about the same thing, which it lies under.
-    pub follows: Option<usize>,
-    /// The other one that is told of in the same line.
-    pub twin: Option<usize>,
-    pub rect: Rect,
-}
-
 struct Glide {
     at: Instant,
     /// How long it takes.
@@ -251,16 +231,10 @@ pub(super) fn fades(passed: f32) -> (f32, f32) {
     (1. - out, 1. - come)
 }
 
-/// Everything here is measured from the column's corner.
+/// Everything here is measured from its corner.
 #[derive(Default)]
 pub(super) struct Laid {
-    pub folded: Vec<Folded>,
-    /// The pages that lie small in their lines, and the notes there.
-    pub tucked: Vec<CardId>,
-    noted: Vec<CardId>,
-    /// The line for the days before, and how many searches it stands for.
-    pub earlier: Option<(Rect, usize)>,
-    /// The open search: its corner and what stands around that.
+    /// Its corner and what stands around that.
     pub open: Option<(Point, SheetPlace)>,
     pub sides: Vec<(Beside, usize)>,
     pub below: Vec<Below>,
@@ -270,8 +244,6 @@ pub(super) struct Laid {
     pub form: Option<super::form::Formed>,
     /// Two that stand beside each other, where they do.
     pub halves: Option<super::pair::Halves>,
-    /// The names of their rows stand before the columns, or over them.
-    pub before: bool,
     /// How the steps stand, where they do.
     pub steps: super::steps::Form,
     /// The pictures of the band by their place in the sheet, and after them
@@ -288,32 +260,11 @@ pub(super) struct Laid {
     /// The pictures that have a place, there or not.
     pub kept: HashSet<Url>,
     pub spots: Arc<[(Spot, u64, Rect)]>,
-    /// Where the cards of the searches and the pages opened from them lie.
-    seats: Vec<(CardId, Rect)>,
-    /// The page beside the list, and the result that leads to it.
-    pub main: Option<(CardId, u64)>,
-    /// How wide what stands beside that page is.
+    /// How wide what stands beside a wall is.
     pub slim: f32,
     /// What the form was made of.
     pub drawn: Option<Arc<Sheet>>,
-    height: f32,
     glide: Option<Glide>,
-    /// The page that has just come, and what on the canvas it comes out of.
-    grows: Option<(CardId, Rect)>,
-    /// The page that was closed, on its way back there.
-    pub goes: Option<Goes>,
-    /// It was closed just now.
-    pub is_back: bool,
-}
-
-/// A closed page is whole until it is nearly back.
-const GONE: (f32, f32) = (0.9, 0.97);
-
-/// A page that was closed: from where it lay to what it was opened from.
-pub(super) struct Goes {
-    pub from: Rect,
-    pub to: Rect,
-    pub seen: Option<crate::shell::board::face::Seen>,
 }
 
 impl Laid {
@@ -330,25 +281,6 @@ impl Laid {
     /// The form that leaves, if one does.
     pub(super) fn leaves(&self) -> Option<&Was> {
         self.glide.as_ref()?.was.as_deref()
-    }
-
-    /// Where the page is that was closed, and how far it is still seen.
-    pub(super) fn going(&self) -> Option<(Rect, f32)> {
-        let (goes, passed) = (self.goes.as_ref()?, self.passed()?);
-        let at = Rect {
-            origin: goes.from.origin.lerp(goes.to.origin, passed),
-            size: goes.from.size.lerp(goes.to.size, passed),
-        };
-        Some((
-            at,
-            1. - ((passed - GONE.0) / (GONE.1 - GONE.0)).clamp(0., 1.),
-        ))
-    }
-
-    /// How much of the way has passed, while something is on it.
-    pub(super) fn passed(&self) -> Option<f32> {
-        let passed = self.glide.as_ref().map(Glide::passed);
-        passed.filter(|passed| *passed < 1.)
     }
 
     /// How far it is seen, and how far what comes in for it.
@@ -400,6 +332,59 @@ pub(super) fn when_settled(part: f32) -> f32 {
     to
 }
 
+/// Those of these, each from where it was to where it stands now, that would go
+/// over others on their way. What goes the same way goes together, and the
+/// largest of it is what the eye follows.
+fn crossing(all: &[(u64, Rect, Rect)]) -> HashSet<u64> {
+    type Way<'a> = &'a (u64, Rect, Rect);
+    let mut together: HashMap<(i32, i32), Vec<Way>> = HashMap::new();
+    for one in all {
+        let by = one.2.origin - one.1.origin;
+        let by = (by.x.round() as i32, by.y.round() as i32);
+        together.entry(by).or_default().push(one);
+    }
+    let area = |of: &Vec<Way>| of.iter().map(|w| w.1.size.x * w.1.size.y).sum::<f32>();
+    let mut together: Vec<_> = together.into_iter().collect();
+    together.sort_by(|(a, x), (b, y)| area(y).total_cmp(&area(x)).then(a.cmp(b)));
+    let meet = |one: Way, other: Way| {
+        [0.2, 0.4, 0.6, 0.8].into_iter().any(|t| {
+            let at = |way: Way| Rect {
+                origin: way.1.origin.lerp(way.2.origin, t),
+                size: way.1.size.lerp(way.2.size, t),
+            };
+            // Lines that only touch do not hide each other.
+            at(one).expand(Point::new(-3., -3.)).overlaps(at(other))
+        })
+    };
+    let (mut stays, mut out): (Vec<Way>, _) = (Vec::new(), HashSet::new());
+    for (_, group) in together {
+        let crosses = |one: &Way| stays.iter().any(|other| meet(one, other));
+        match group.iter().any(crosses) {
+            true => out.extend(group.iter().map(|way| way.0)),
+            false => stays.extend(group),
+        }
+    }
+    out
+}
+
+#[test]
+fn what_would_go_over_others_fades_from_place_to_place() {
+    let row = |x: f32, y: f32| Rect::new(x, y, 200., 40.);
+    // Two rows trade their places, and a third goes on beside them.
+    let all = [
+        (1, row(0., 0.), row(0., 100.)),
+        (2, row(0., 100.), row(0., 0.)),
+        (3, row(300., 0.), row(300., 100.)),
+    ];
+    // The larger group stays on its way.
+    assert_eq!(crossing(&all), HashSet::from([2]));
+    let all = [
+        (1, row(0., 0.), row(0., 60.)),
+        (2, row(0., 60.), row(0., 120.)),
+    ];
+    assert!(crossing(&all).is_empty());
+}
+
 /// What is over the open search at the least.
 pub(super) const AIR: f32 = 24.;
 
@@ -439,10 +424,10 @@ impl SearchLayer {
 
     /// The open search down to its last row, with as much of it as has room in
     /// the window. Beside a page and once more was asked for all of it stands.
-    fn fitted(&mut self, beside: bool, cx: &App) -> SheetPlace {
-        let mut plan = self.plan(beside, cx);
+    fn fitted(&mut self, cx: &App) -> SheetPlace {
+        let mut plan = self.plan(cx);
         let more = self.now.as_ref().is_some_and(|now| now.more);
-        if beside || more || self.is_wall() || self.sheet().is_none() {
+        if more || self.is_wall() || self.sheet().is_none() {
             return model::sheet(&plan);
         }
         let fit = model::fit(&plan, self.room.y - AIR);
@@ -455,7 +440,7 @@ impl SearchLayer {
             .collect();
         self.laid.fit = Some(fit);
         self.laid.below = self.below();
-        plan = self.plan(beside, cx);
+        plan = self.plan(cx);
         model::sheet(&plan)
     }
 
@@ -520,23 +505,11 @@ impl SearchLayer {
 
     /// Its pages stand as cards around the thing.
     pub(super) fn in_cards(&self) -> bool {
-        self.sheet().is_some_and(|sheet| sheet.thing) && !self.is_beside()
+        self.sheet().is_some_and(|sheet| sheet.thing) && !self.has_wall()
     }
 
-    /// A page lies open beside the list.
-    pub(super) fn is_beside(&self) -> bool {
-        self.laid.main.is_some() || self.has_wall()
-    }
-
-    /// The page beside the list is laid out for its place there, and not made
-    /// smaller.
-    pub fn seated(&self) -> Option<(CardId, f32)> {
-        let (card, _) = self.laid.main?;
-        Some((card, self.page_size().x))
-    }
-
-    /// The size of a page beside the list, so that both fill the window and
-    /// can be read.
+    /// The size of what a branch has grown to, so that it and the thing beside
+    /// it fill the window.
     pub(super) fn page_size(&self) -> Point {
         let (around, room) = (around() + self.laid.slim + model::BESIDE, self.room);
         let zoom = (room.x / (around + PAGE)).clamp(0.8, 1.);
@@ -579,7 +552,9 @@ impl SearchLayer {
     /// place would move what is read already.
     pub(super) fn is_late(&mut self) -> bool {
         let Some(now) = &self.now else { return false };
-        let other = self.other_at().map(|i| row_key(&self.trail[i]));
+        let other = self
+            .both()
+            .map(|[one, two]| row_key(one) ^ row_key(two).rotate_left(5));
         let of = row_key(&now.row) ^ other.unwrap_or_default().rotate_left(3);
         let since = self.laid.since.filter(|(there, _)| *there == of);
         let since = since.unwrap_or_else(|| (of, Instant::now()));
@@ -656,14 +631,8 @@ impl SearchLayer {
             }
             return cx.notify();
         }
-        if let Some(halves) = &mut self.laid.halves {
-            let mut is_seen = false;
-            for order in &mut halves.order {
-                let before = order.len();
-                order.retain(|(there, _)| there != url);
-                is_seen |= order.len() < before;
-            }
-            if is_seen {
+        if let Some(halves) = &self.laid.halves {
+            if halves.shows(url) {
                 self.lay(cx);
             }
             return;
@@ -724,7 +693,7 @@ impl SearchLayer {
         }
     }
 
-    fn plan(&self, beside: bool, cx: &App) -> SheetPlan {
+    fn plan(&self, cx: &App) -> SheetPlan {
         let (one, still) = (Scale(1.), Shelf::default());
         let Breadth {
             whole, list, side, ..
@@ -742,25 +711,20 @@ impl SearchLayer {
                 .collect(),
             ..SheetPlan::default()
         };
-        if beside {
-            plan.beside = self.page_size();
-        }
         let Some(sheet) = self.sheet() else {
             return plan;
         };
-        let told = if beside { model::SLIM } else { list };
-        let known = match self.breadth.known() {
-            _ if beside => told,
-            known => known.unwrap_or(whole),
-        };
+        let known = self.breadth.known().unwrap_or(whole);
         if let Some(weather) = &sheet.weather {
-            plan.course = self.course(one).map_or(0., |_| Course::HEIGHT);
+            plan.course = self
+                .course(self.breadth.list, one)
+                .map_or(0., |_| Course::HEIGHT);
             plan.days = Group {
                 rows: vec![Span::HEIGHT; weather.days.len()],
                 ..Group::default()
             };
             plan.short = true;
-            if let Some(head) = self.head(still, one).filter(|_| !beside) {
+            if let Some(head) = self.head(still, one) {
                 let marks = self.marks(one).into_iter();
                 plan.marks = marks.map(|mark| mark.width(cx)).collect();
                 plan.level = head.level(cx) - Mark::HEIGHT / 2. - 4.;
@@ -774,7 +738,7 @@ impl SearchLayer {
                 ..Group::default()
             };
         }
-        plan.words = self.told(one).map_or(0., |words| words.height(told, cx));
+        plan.words = self.told(one).map_or(0., |words| words.height(list, cx));
         plan.facts = self.facts(one).map_or(0., |facts| {
             let wide = if facts.rows { known } else { whole };
             facts.height(wide, cx)
@@ -799,8 +763,7 @@ impl SearchLayer {
         plan.all_jumps = self.now.as_ref().is_some_and(|now| now.ways);
         plan.rest = Self::rest(8, still, one).width(cx);
         let shown = &sheet.pages[..self.pages_shown(sheet)];
-        // Beside an open page there is only room for a list.
-        if sheet.thing && !beside {
+        if sheet.thing {
             let own = self.own_way(sheet, still, one);
             let first = sheet.first_pages().saturating_sub(sheet.apart());
             let (across, wide) = self.breadth.cards(first);
@@ -838,11 +801,11 @@ impl SearchLayer {
             plan.pages = shown.iter().enumerate().map(row).collect();
         }
         // Films the engine put first stand over the pages, in all the width.
-        let films_lead = sheet.films_lead && !beside && !self.is_wall();
+        let films_lead = sheet.films_lead && !self.is_wall();
         // Where there is no column beside the pages, and under a thing, films
         // stand beside each other.
         let under_thing = plan.cards.is_some();
-        let films_across = films_lead || under_thing || beside || self.breadth.is_one();
+        let films_across = films_lead || under_thing || self.breadth.is_one();
         let columns = self.laid.sides.iter();
         let columns = columns.filter(|(kind, _)| !(films_across && *kind == Beside::Clips));
         let side = match plan.cards {
@@ -854,7 +817,7 @@ impl SearchLayer {
         } else if films_lead || under_thing {
             model::watched(whole).1
         } else {
-            model::watched(if beside { model::SLIM } else { list }).1
+            model::watched(list).1
         };
         plan.side = self
             .laid
@@ -893,52 +856,6 @@ impl SearchLayer {
         plan
     }
 
-    /// The words of the search that others lie under.
-    pub(super) fn query_of(&self, first: usize) -> Option<&str> {
-        let row = match self.trail.get(first) {
-            Some(row) => row,
-            None => &self.now.as_ref()?.row,
-        };
-        Some(&row.search.query)
-    }
-
-    /// Every search in the order it lies in, each with the first one about
-    /// the same thing. The open one is numbered after the trail.
-    fn in_order(&self) -> Vec<(usize, Option<usize>)> {
-        let open = self.trail.len();
-        let mut all: Vec<(i64, usize, &Row)> = self
-            .trail
-            .iter()
-            .enumerate()
-            .map(|(i, row)| (row.time, i, row))
-            .collect();
-        if let Some(now) = &self.now {
-            all.push((now.row.time, open, &now.row));
-        }
-        all.sort_by_key(|(time, i, _)| (*time, *i));
-        let run = |i: usize| i == open && self.now.as_ref().is_some_and(|n| n.run);
-        let mut groups: Vec<(&Row, Vec<usize>)> = Vec::new();
-        for (_, i, row) in all {
-            let kin = groups.iter_mut().find(|(first, _)| {
-                !run(i)
-                    && first.search.mode == row.search.mode
-                    && zephium_search::alike(&first.search.query, &row.search.query)
-            });
-            match kin {
-                Some((_, rows)) => rows.push(i),
-                None => groups.push((row, vec![i])),
-            }
-        }
-        groups
-            .into_iter()
-            .flat_map(|(_, rows)| {
-                let first = rows[0];
-                rows.into_iter()
-                    .map(move |i| (i, (i != first).then_some(first)))
-            })
-            .collect()
-    }
-
     /// Lays everything out for what is known now. Whatever was there before
     /// and stands elsewhere slides.
     pub(super) fn lay(&mut self, cx: &mut Context<Self>) {
@@ -946,31 +863,7 @@ impl SearchLayer {
         self.lay_from(before, cx);
     }
 
-    /// The page that lies beside what is open, and the result that leads to it.
-    fn page_beside(&self) -> Option<(CardId, u64)> {
-        let now = self.now.as_ref()?;
-        if self.breadth.is_one() || self.both().is_some() || self.has_steps() {
-            return None;
-        }
-        let pages = || self.opened_from(&now.row).filter(|p| !p.placed);
-        let front = pages().find(|p| Some(p.card) == self.front);
-        let page = match self.has_wall() {
-            // It lies under the one that was opened last, or over all of them.
-            true => front.filter(|_| !self.walls.is_front())?,
-            false => front.or_else(|| pages().next())?,
-        };
-        Some((page.card, page.key))
-    }
-
     pub(super) fn lay_from(&mut self, before: HashMap<u64, Rect>, cx: &mut Context<Self>) {
-        let open_at = self.trail.len();
-        let today = rows::today();
-        let width = self.breadth.whole;
-        let main = self.page_beside();
-        let stood = self.laid.main;
-        let is_new = |(card, _): &(CardId, u64)| stood.is_none_or(|(old, _)| old != *card);
-        let comes = main.filter(is_new);
-        let comes = comes.and_then(|(card, key)| Some((card, self.slot_of(key)?)));
         let was = self.leave_form();
         // An answer stands alone until its pages are asked for.
         let more = self.now.as_ref().is_some_and(|n| n.more);
@@ -994,261 +887,35 @@ impl SearchLayer {
             self.laid.below = self.below();
             self.keep_places();
         }
-        self.laid.main = main;
-        let main = main.map(|(card, _)| card);
-        let mut place = match is_both {
+        let place = match is_both {
             true => self.lay_both(cx),
             false if self.now.is_none() => None,
             false if has_steps => self.lay_steps(cx),
-            false => match self.lay_form(main.is_some() || self.has_wall(), cx) {
+            false => match self.lay_form(self.has_wall(), cx) {
                 Some(place) => Some(place),
-                None => {
-                    self.laid.slim = model::SLIM;
-                    Some(self.fitted(main.is_some(), cx))
-                }
+                None => Some(self.fitted(cx)),
             },
         };
-        let open = self.now.iter().map(|now| &now.row);
-        let open = open.chain(self.other_at().and_then(|i| self.trail.get(i)));
-        let note = open.clone().find_map(|row| self.note_of(row));
-        let pages = open.flat_map(|row| self.opened_from(row));
-        let pages = pages.filter(|p| !p.placed).map(|p| p.card);
-        let others: Vec<CardId> = pages.filter(|c| Some(*c) != main).collect();
-        // The other pages lie under it, small.
-        let under = place.as_mut().map_or(Point::default(), |place| {
-            let under = match place.beside.size.y > 0. {
-                true => Point::new(place.beside.origin.x, place.beside.end().y + 2. * SEAT_GAP),
-                false => Point::new(0., place.size.y + 2. * SEAT_GAP),
-            };
-            let high = match note {
-                Some(_) => OPEN_NOTE.y,
-                None if others.is_empty() => return under,
-                None => SEAT.y,
-            };
-            place.size.y = place.size.y.max(under.y + high);
-            under
-        });
-
-        // What was only looked at on an earlier day shares one line. What
-        // was opened then still lies there.
-        let mut order = self.in_order();
-        order.retain(|(i, _)| !self.is_told_of(*i));
-        for (i, first) in &mut order {
-            // It lies under nothing that is told of elsewhere.
-            if first.is_some_and(|first| self.is_told_of(first)) || self.twin(*i).is_some() {
-                *first = None;
-            }
-        }
-        let old = |i: usize| {
-            self.trail
-                .get(i)
-                .is_some_and(|row| row.is_before(today) && !self.has_opened(row))
-        };
-        let hidden: HashSet<usize> = order
-            .iter()
-            .filter(|(i, _)| {
-                // Nothing that something newer lies under.
-                old(*i)
-                    && order
-                        .iter()
-                        .all(|(other, first)| *first != Some(*i) || old(*other))
-            })
-            .map(|(i, _)| *i)
-            .collect();
-        let count = hidden.len();
-        let shown: Vec<(usize, Option<usize>)> = order
-            .into_iter()
-            .filter(|(i, _)| self.earlier || !hidden.contains(i))
-            .collect();
-        let mut lines = Vec::new();
-        if count > 0 {
-            lines.push(Line {
-                height: EARLIER,
-                open: false,
-                follows: false,
-            });
-        }
-        for &(i, follows) in &shown {
-            let height = if i == open_at {
-                place.as_ref().map_or(0., |p| p.size.y)
-            } else {
-                self.strip(i, follows, Scale(1.))
-                    .map_or(0., |strip| strip.height())
-            };
-            lines.push(Line {
-                height,
-                open: i == open_at,
-                follows: follows.is_some(),
-            });
-        }
-        let taken: Vec<Rect> = self
-            .taken
-            .iter()
-            .map(|r| r.translated(Point::default() - self.origin))
-            .collect();
-        let mut tops = model::stack(&lines, width, &taken).into_iter();
-        self.laid.earlier = (count > 0).then(|| {
-            let top = tops.next().unwrap_or_default();
-            (Rect::new(-model::PAD, top, 320., EARLIER), count)
-        });
-        self.laid.folded.clear();
-        self.laid.tucked.clear();
-        self.laid.noted.clear();
-        self.laid.open = None;
-        self.laid.seats.clear();
-        let mut heights = lines[usize::from(count > 0)..].iter().map(|l| l.height);
-        for (i, follows) in shown {
-            let top = tops.next().unwrap_or_default();
-            let height = heights.next().unwrap_or_default();
-            if i == open_at {
-                if let Some(place) = place.clone() {
-                    self.laid.open = Some((Point::new(0., top), place));
-                }
-                continue;
-            }
-            let rect = Rect::new(-model::PAD, top, width + 2. * model::PAD, height);
-            let twin = self.twin(i);
-            let rows = || {
-                let rows = [Some(i), twin].into_iter().flatten();
-                rows.map(|i| &self.trail[i])
-            };
-            let left = self.strip(i, follows, Scale(1.));
-            let left = rect.origin.x + left.map_or(0., |strip| strip.pages(cx));
-            let y = top + (height - THUMB.y) / 2.;
-            let pages = rows().flat_map(|row| self.opened_from(row));
-            let pages = pages.filter(|p| !p.placed).enumerate().map(|(n, page)| {
-                let x = left + (THUMB.x + THUMB_GAP) * n.min(SEATS - 1) as f32;
-                (page.card, Rect::new(x, y, THUMB.x, THUMB.y))
-            });
-            let pages: Vec<(CardId, Rect)> = pages.collect();
-            // A note is told of in words.
-            let note = rows().find_map(|row| self.note_of(row));
-            let note = note.map(|card| (card, Rect::new(left, y, THUMB.x, THUMB.y)));
-            self.laid.tucked.extend(pages.iter().map(|(card, _)| *card));
-            self.laid.noted.extend(note.iter().map(|(card, _)| *card));
-            self.laid.seats.extend(note);
-            self.laid.seats.extend(pages);
-            self.laid.folded.push(Folded {
-                at: i,
-                follows,
-                twin,
-                rect,
-            });
-        }
-        if let Some((corner, place)) = &self.laid.open {
-            let main = main.map(|main| (main, within(*corner, place.beside)));
-            let first = note.map_or(under.x, |_| under.x + OPEN_NOTE.x + 2. * SEAT_GAP);
-            let note = note.map(|card| {
-                let at = Rect::new(under.x, under.y, OPEN_NOTE.x, OPEN_NOTE.y);
-                (card, within(*corner, at))
-            });
-            let small = others.into_iter().enumerate().map(|(n, card)| {
-                let x = first + (SEAT.x + SEAT_GAP) * n as f32;
-                (card, within(*corner, Rect::new(x, under.y, SEAT.x, SEAT.y)))
-            });
-            let seats = main.into_iter().chain(note).chain(small);
-            self.laid.seats.extend(seats);
-        }
-        self.seat_searches();
-        let at = |r: &Rect| r.end().y;
-        self.laid.height = self
-            .laid
-            .folded
-            .iter()
-            .map(|f| at(&f.rect))
-            .chain(
-                self.laid
-                    .open
-                    .iter()
-                    .map(|(corner, place)| corner.y + place.size.y),
-            )
-            .chain(self.laid.earlier.iter().map(|(r, _)| at(r)))
-            .fold(0., f32::max);
+        self.laid.open = place.map(|place| (Point::default(), place));
         self.name_spots();
         self.arrange_wall(cx);
-        let is_same = was.is_some() && self.laid.form.is_some();
         self.set_off(before, was, cx);
-        if main.is_some() {
-            self.laid.goes = None;
-        }
-        if comes.is_some() {
-            self.laid.grows = comes;
-        }
-        let closes = main.is_none() && is_same && !self.walls.is_front();
-        if let Some((card, key)) = stood.filter(|_| closes) {
-            self.laid.is_back = true;
-            let from = self.canvas.read(cx).shown(crate::shell::canvas_id(card));
-            let ways = from.zip(self.slot_of(key));
-            self.laid.goes = ways.map(|(from, to)| Goes {
-                from,
-                to,
-                seen: self.page_seen.take(),
-            });
-        }
         cx.emit(LaidOut);
         cx.notify();
-    }
-
-    /// The cards of the searches lie where their lines are.
-    fn seat_searches(&mut self) {
-        let folded = self.laid.folded.iter().flat_map(|f| {
-            let rows = [Some(f.at), f.twin].into_iter().flatten();
-            rows.map(|i| (&self.trail[i], f.rect))
-        });
-        let other = self.other_at().map(|i| &self.trail[i]);
-        let open = self.laid.open.iter().zip(&self.now);
-        let open = open.flat_map(|((corner, place), now)| {
-            let all = Rect::new(0., 0., place.size.x, place.size.y);
-            let all = within(*corner, all);
-            let rows = std::iter::once(&now.row).chain(other);
-            rows.map(move |row| (row, all))
-        });
-        let shown: Vec<(CardId, Rect)> = folded
-            .chain(open)
-            .flat_map(|(row, r)| row.cards.iter().map(move |card| (*card, r)))
-            .collect();
-        let line = self.laid.earlier.map(|(r, _)| r).into_iter();
-        let hidden = line.flat_map(|r| {
-            let cards = self.trail.iter().flat_map(|row| &row.cards);
-            let there = |card: &CardId| shown.iter().any(|(c, _)| c == card);
-            let away = cards.filter(move |c| !there(c));
-            away.map(move |c| (*c, r)).collect::<Vec<_>>()
-        });
-        let hidden: Vec<(CardId, Rect)> = hidden.collect();
-        self.laid.seats.extend(shown);
-        self.laid.seats.extend(hidden);
-    }
-
-    /// How much room `many` pages take in the line of a folded search.
-    pub(super) fn thumbs(many: usize) -> f32 {
-        match many.min(SEATS) {
-            0 => 0.,
-            many => many as f32 * (THUMB.x + THUMB_GAP) - THUMB_GAP,
-        }
-    }
-
-    /// What lies in a folded search and is drawn with it.
-    pub(in crate::shell) fn tucked(&self) -> impl Iterator<Item = CardId> + '_ {
-        self.laid.tucked.iter().chain(&self.laid.noted).copied()
     }
 
     /// Where the ground of the canvas is plain, so that nothing stands between
     /// the letters.
     pub(in crate::shell) fn clearing(&self) -> Option<Rect> {
-        let width = self.breadth.whole;
+        let all = self.bounds()?;
         let margin = around();
-        let all = Rect::new(-margin, 0., margin + width + model::PAD, self.laid.height);
-        self.is_shown()
-            .then(|| self.world(all.expand(Point::new(CLEAR, CLEAR))))
-    }
-
-    /// Where each search and each page opened from one is on the canvas.
-    pub(in crate::shell) fn seats(&self) -> Vec<(CardId, Rect)> {
-        self.laid
-            .seats
-            .iter()
-            .map(|(card, r)| (*card, self.world(*r)))
-            .collect()
+        let all = Rect::new(
+            all.origin.x - margin,
+            all.origin.y,
+            margin + all.size.x + model::PAD,
+            all.size.y,
+        );
+        Some(all.expand(Point::new(CLEAR, CLEAR)))
     }
 
     fn name_spots(&mut self) {
@@ -1257,13 +924,6 @@ impl SearchLayer {
         let open = self.now.as_ref().map_or(0, |now| row_key(&now.row));
         let salted =
             |kind: &str, id: &str| open.rotate_left(21) ^ key(kind) ^ key(id).rotate_left(7);
-        if let Some((rect, _)) = self.laid.earlier {
-            out.push((Spot::Past(self.trail.len()), key("earlier"), rect));
-        }
-        for folded in &self.laid.folded {
-            let row = &self.trail[folded.at];
-            out.push((Spot::Past(folded.at), row_key(row), folded.rect));
-        }
         if let (Some((corner, place)), Some(_)) = (&self.laid.open, self.both()) {
             let all = self.name_both().into_iter();
             out.extend(all.map(|(spot, id, r)| (spot, id, within(*corner, r))));
@@ -1302,7 +962,11 @@ impl SearchLayer {
                     Spot::Grow(i) => salted("grow", &i.to_string()),
                     Spot::Foot(i) => salted("foot", self.laid.below[i].key()),
                     Spot::Steps => salted("steps", ""),
+                    Spot::Brief => salted("brief", ""),
+                    Spot::All => salted("all", ""),
+                    Spot::By(i) => salted("by", &i.to_string()),
                     Spot::Own => salted("own", ""),
+                    Spot::Day(i) => salted("day", &i.to_string()),
                     _ => continue,
                 };
                 out.push((spot, id, r));
@@ -1366,16 +1030,6 @@ impl SearchLayer {
         let told = self.told_places();
         let all = spots.chain(told);
         all.map(|(id, rect)| (id, self.gliding(id, rect))).collect()
-    }
-
-    /// The page that sets out from what was pressed for it, once.
-    pub(in crate::shell) fn take_growing(&mut self) -> Option<(CardId, Rect)> {
-        self.laid.grows.take()
-    }
-
-    /// The page beside it was closed, told once.
-    pub(in crate::shell) fn take_back(&mut self) -> bool {
-        std::mem::take(&mut self.laid.is_back)
     }
 
     /// Where the words of the form stand, from the column's corner.
@@ -1514,6 +1168,9 @@ impl SearchLayer {
         was.folds = folds;
         was.leaves.clear();
         was.comes.clear();
+        let both = new.iter().filter(|_| !folds);
+        let both = both.filter_map(|(id, one)| Some((*id, old.get(id)?.at, one.at)));
+        let crossing = crossing(&both.collect::<Vec<_>>());
         for (id, one) in &new {
             let Some(before) = old.get(id) else {
                 was.comes.insert(*id);
@@ -1522,6 +1179,8 @@ impl SearchLayer {
             let to = match folds && !(before.own && one.own) {
                 // A straight way there would lead over the thing.
                 true => None,
+                // Nor may it lead over what goes elsewhere.
+                false if crossing.contains(id) => None,
                 false if before.face == one.face => continue,
                 false => Some(one.at),
             };
@@ -1576,116 +1235,36 @@ impl SearchLayer {
 
     /// The same place on the canvas.
     pub(super) fn world(&self, rect: Rect) -> Rect {
-        rect.translated(self.origin)
+        rect.translated(self.corner)
     }
 
-    /// The part of the canvas the column covers.
+    /// The part of the canvas it stands on.
     pub fn bounds(&self) -> Option<Rect> {
-        let width = self.breadth.whole;
-        self.is_shown()
-            .then(|| self.world(Rect::new(0., 0., width, self.laid.height)))
-    }
-
-    /// Every part of the canvas a search stands on.
-    pub fn taken(&self) -> Vec<Rect> {
-        let open = self.laid.open.iter();
-        let open = open.map(|(corner, place)| {
-            let all = Rect::new(0., 0., place.size.x, place.size.y);
-            within(*corner, all.union(place.beside))
-        });
-        let folded = self.laid.folded.iter().map(|f| f.rect);
-        let all = open.chain(folded).chain(self.laid.earlier.map(|(r, _)| r));
-        all.map(|r| self.world(r)).collect()
+        let (_, place) = self.laid.open.as_ref()?;
+        Some(self.world(Rect::new(0., 0., place.size.x, place.size.y)))
     }
 
     /// An arrival only counts once the result has actually been drawn.
     pub(in crate::shell) fn unseen(&self) -> bool {
-        self.now.is_some() && self.card().is_none_or(|id| !self.presented.contains(&id))
-    }
-
-    pub(super) fn open_in(&self, view: Rect) -> bool {
-        self.open_bounds()
-            .is_some_and(|r| view.overlaps(Rect::new(r.origin.x, r.origin.y, 1., 1.)))
-    }
-
-    /// The search that is open, with the page beside it.
-    pub(in crate::shell) fn open_bounds(&self) -> Option<Rect> {
-        let (corner, place) = self.laid.open.as_ref()?;
-        let mut size = place.size;
-        if place.beside.size.y > 0. {
-            size.x = size.x.max(place.beside.end().x);
-        }
-        Some(self.world(Rect::new(corner.x, corner.y, size.x, size.y)))
+        self.now.as_ref().is_some_and(|now| !now.presented)
     }
 
     /// What is looked at when a search opens: all of its width, down to its
-    /// last row. With a page beside it, the list and the page.
+    /// last row. A short one is seen a little over the middle of the window.
     pub fn first_view(&self) -> Option<Rect> {
-        let open = self.open_bounds()?;
-        if let Some((_, place)) = self.laid.open.as_ref().filter(|_| self.is_beside()) {
-            let top = place.beside.origin.y - OVER;
-            let width = around() + place.beside.end().x;
-            let height = place.beside.size.y + OVER;
-            let corner = open.origin + Point::new(-around(), top);
-            return Some(Rect::new(corner.x, corner.y, width, height));
-        }
-        let over = Point::new(around(), 0.);
+        let all = self.bounds()?;
+        let over = self.laid.form.as_ref().map_or(0., |formed| formed.over);
         Some(Rect::new(
-            open.origin.x - over.x,
-            open.origin.y,
-            open.size.x + over.x,
-            open.size.y,
+            all.origin.x - around(),
+            all.origin.y - over,
+            all.size.x + around(),
+            all.size.y + over,
         ))
-    }
-
-    /// The room that takes over what is asked now.
-    pub(super) fn line_over(&self) -> f32 {
-        let (open, today) = (self.trail.len(), rows::today());
-        let order = self.in_order();
-        let end = order.iter().position(|(i, _)| *i == open).unwrap_or(0);
-        let strip = order[..end].iter().rev().find_map(|&(i, first)| {
-            let row = self.trail.get(i)?;
-            let shown = !self.is_told_of(i) && (!row.is_before(today) || self.has_opened(row));
-            self.strip(i, first, Scale(1.)).filter(|_| shown)
-        });
-        strip.map_or(0., |strip| strip.height() + model::AROUND)
-    }
-
-    /// How far over the open one the line before it begins, so it is clear
-    /// that the last search is still there.
-    pub(in crate::shell) fn line_before(&self) -> Option<f32> {
-        if self.is_beside() {
-            return None;
-        }
-        let top = self.open_bounds()?.origin.y - self.origin.y;
-        let line = self
-            .laid
-            .folded
-            .iter()
-            .map(|f| f.rect)
-            .filter(|r| r.end().y <= top)
-            .map(|r| r.origin.y)
-            .reduce(f32::max)?;
-        // One that lies further off is not of this day.
-        Some(top - line).filter(|over| *over <= 90.)
     }
 
     /// The person has begun to look around in it.
     pub(in crate::shell) fn is_used(&self) -> bool {
         self.now.as_ref().is_some_and(|now| now.touched)
-    }
-
-    /// What is looked at when none is open: the folded ones, down to the last
-    /// where not all of them have room in `high`.
-    pub(in crate::shell) fn folded_view(&self, high: f32) -> Option<Rect> {
-        if self.laid.open.is_some() || !self.is_shown() {
-            return None;
-        }
-        let rects = self.laid.folded.iter().map(|f| f.rect);
-        let all = rects.reduce(|a, b| a.union(b))?;
-        let top = all.origin.y.max(all.end().y - high);
-        let size = Point::new(around() + self.breadth.whole, all.end().y - top);
-        Some(self.world(Rect::new(-around(), top, size.x, size.y)))
     }
 
     pub fn slot_of(&self, wanted: u64) -> Option<Rect> {

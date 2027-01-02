@@ -12,7 +12,6 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use zephium_canvas::model::Rect;
 use zephium_core::notes::{NoteCall, NoteQuery, NoteResponse, NoteSummary};
-use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::product::Book;
 use zephium_ui::movement::Opening;
 use zephium_ui::tokens::size;
@@ -23,34 +22,17 @@ use super::{side, Shell};
 use crate::model::{Ask, CanvasBounds as _, Intent, ResourceId, WorkspaceId};
 
 /// What an empty workspace remembers while it is one.
+#[derive(Default)]
 pub(super) struct Blank {
     /// The notes written last, for the workspace they were asked for.
     notes: Option<(WorkspaceId, Vec<NoteSummary>)>,
     listing: Option<gpui::Task<()>>,
     /// Its name, while it is written here.
     name: Option<(Entity<InputState>, Subscription)>,
-    /// Whether anything of another browser was brought over, once known.
-    brought: Option<bool>,
     /// Where the paper that is written on lies.
     sheet: Bounds<Pixels>,
     /// It is on its way from there to its place on the canvas.
     rise: Option<Rise>,
-    /// How far the papers have made room for what stands at the bottom.
-    sink: Opening,
-}
-
-impl Default for Blank {
-    fn default() -> Self {
-        Self {
-            notes: None,
-            listing: None,
-            name: None,
-            brought: None,
-            sheet: Bounds::default(),
-            rise: None,
-            sink: Opening::rise(),
-        }
-    }
 }
 
 struct Rise {
@@ -68,7 +50,6 @@ enum Way {
     Note,
     Paste,
     File,
-    Bring,
 }
 
 /// How far the way of a paper is when the others are out of sight.
@@ -91,16 +72,6 @@ impl Shell {
         self.blank.notes = Some((here, Vec::new()));
         self.blank.rise = None;
         self.board.borrow_mut().waits = false;
-        // Until then a paper is not offered that may have to go again.
-        self.browse_then(
-            Ask::Bookmarks(BookmarkAsk::Folder(None)),
-            |this, done, cx| {
-                let view = this.everyday.view.as_ref().filter(|_| done.is_ok());
-                this.blank.brought = view.map(|v| !v.bookmarks.value.rows.is_empty());
-                cx.notify();
-            },
-            cx,
-        );
         let query = NoteQuery {
             search: String::new(),
             trashed: false,
@@ -176,7 +147,6 @@ impl Shell {
         self.field.tile = None;
         match way {
             Way::Note => self.begin_note(cx),
-            Way::Bring => self.show_bringing(cx),
             Way::Paste => self.paste_in(window, cx),
             Way::File => self.choose_file(window, cx),
         }
@@ -185,14 +155,8 @@ impl Shell {
     /// The papers that wait to be used, after what is at hand. Once they are
     /// all taken, the same stands in a line under the name.
     fn blanks(&self, taken: usize) -> Vec<Way> {
-        let bring = self.blank.brought == Some(false) && !self.store.link.private;
-        let ways = Way::ALL.into_iter().chain(bring.then_some(Way::Bring));
-        ways.take(gather::MOST.saturating_sub(taken)).collect()
-    }
-
-    #[cfg(test)]
-    pub(in crate::shell) fn brings(&self) -> bool {
-        self.blank.brought.is_some()
+        let free = gather::MOST.saturating_sub(taken);
+        Way::ALL.into_iter().take(free).collect()
     }
 
     fn ways_here(&self, taken: usize) -> Vec<Way> {
@@ -222,7 +186,7 @@ impl Shell {
         let words = format!("# {}", self.own_name().unwrap_or_default());
         let fresh = crate::shell::note::is_blank(&words);
         self.then(
-            Ask::DropText(words, crate::model::Bounds::from_rect(rect)),
+            Ask::DropText(words, crate::model::Bounds::from_rect(rect), None),
             move |this, done, window, cx| {
                 let card = done.and_then(|done| done.card);
                 this.fresh_note = card.filter(|_| fresh);
@@ -258,7 +222,7 @@ impl Shell {
         self.notice("There is nothing copied that can be put here", cx);
     }
 
-    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -322,7 +286,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         // Nobody takes what is out of sight.
-        if self.blank.name.is_some() || self.blank.sink.heads_open() {
+        if self.blank.name.is_some() {
             return false;
         }
         let things = self.at_hand(cx);

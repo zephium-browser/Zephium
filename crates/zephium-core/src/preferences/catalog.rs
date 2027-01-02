@@ -164,6 +164,7 @@ catalog! {
         Shortcuts "search.shortcuts" Text, PreferenceValue::Text("".into()), check=|v|crate::search::ShortcutRegistry::from_setting(v).is_some() => "Assign short names to search destinations.";
         CustomSearch "search.custom-url" Text, PreferenceValue::Text("".into()), check=|v|v.is_empty() || crate::search::valid_template(v) => "Set the address template for a custom search.";
         Suggestions "search.suggestions" Switch, PreferenceValue::Switch(true) => "Request web suggestions while you type.";
+        ShortAnswers "search.short-answers" Switch, PreferenceValue::Switch(false) => "Answer a question in two sentences from the pages found.";
         CurrencyRates "search.currency-rates" Switch, PreferenceValue::Switch(true) => "Update exchange rates once a day for currency conversions.";
         History "search.history" Switch, PreferenceValue::Switch(true) => "Include visited pages in suggestions.";
     }
@@ -186,7 +187,9 @@ catalog! {
         ProxyAddress "network.proxy-address" Text, PreferenceValue::Text("".into()), check=|v|v.is_empty() || crate::proxy::parse_address(v).is_some() => "Enter the proxy host and port.";
         Protection "privacy.smartscreen" Switch, PreferenceValue::Switch(true), available=cfg!(windows) => "Check risky pages and downloads on Windows.";
         PageWords "history.page-words" Switch, PreferenceValue::Switch(true) => "Find pages in history and bookmarks by the words on them.";
+        ClearOnQuit "privacy.clear-on-quit" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=4 && v.lines().all(|l|super::CLEARED.contains(&l)) => "Choose what is cleared when Zephium quits.";
         KeepPasswords "passwords.offer" Switch, PreferenceValue::Switch(true) => "Offer to save a password after you sign in to a site.";
+        SystemTold "notice.system-told" Text, PreferenceValue::Text(String::new()), check=|v| v.len() <= 64 => "Remember which update of the system was mentioned.";
         Updates "updates.auto-check" Switch, PreferenceValue::Switch(true) => "Check for new versions automatically.";
     }
     "Performance" {
@@ -198,6 +201,7 @@ catalog! {
     "Work" {
         Outside "outside.enabled" Switch, PreferenceValue::Switch(false) => "Let outside agents ask for access.";
         OwnSetup "outside.own-setup" Lines, PreferenceValue::Text(String::new()), check=|v| v.lines().count()<=3 && v.lines().all(|l|matches!(l,"codex"|"claude"|"gemini")) => "Start these coding agents with your own setup.";
+        SessionTools "agents.workspace-tools" Switch, PreferenceValue::Switch(true) => "Let agents started on a canvas use its workspace.";
         Agents "ai.enabled" Switch, PreferenceValue::Switch(true) => "Make agent assistance available.";
         Work "work.enabled" Switch, PreferenceValue::Switch(true) => "Enable tools for work with agents.";
         Screenshots "work.screenshots" Switch, PreferenceValue::Switch(false) => "Allow page pictures in authorised work.";
@@ -207,6 +211,7 @@ catalog! {
         AnswerModel "work.answer-model" Text, PreferenceValue::Text(String::new()), check=|v| v.is_empty() || (v.len()<=160 && v.bytes().all(|c|c.is_ascii_graphic())) => "Choose the answering model.";
         Thinking "work.thinking" Choice(&["auto","low","medium","high","xhigh","max"]), PreferenceValue::Text("auto".into()) => "Set how hard the agent thinks.";
         Models "work.favourite-models" Lines, PreferenceValue::Text("".into()), check=models => "Show favourite models first in the picker.";
+        Coders "work.coders" Text, PreferenceValue::Text(String::new()), check=|v| v.len() <= 64 << 10 => "Keep how each coding agent was set last.";
         Notes "notes.enabled" Switch, PreferenceValue::Switch(true) => "Show notes in your workspace.";
         Tasks "tasks.enabled" Switch, PreferenceValue::Switch(true) => "Show tasks in your workspace.";
     }

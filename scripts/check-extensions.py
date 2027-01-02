@@ -10,6 +10,7 @@ import threading
 import zipfile
 
 from measure_support import temporary_profile
+import start_app
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -78,7 +79,7 @@ def main():
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            command = [binary, "--temporary", "--check-extensions"]
+            command = start_app.command(binary, "--temporary", "--check-extensions")
             subprocess.run([*command, f"http://127.0.0.1:{server.server_port}/"], env=env, check=True)
             print("Restoring the same temporary workspace", flush=True)
             subprocess.run(command, env=env, check=True)

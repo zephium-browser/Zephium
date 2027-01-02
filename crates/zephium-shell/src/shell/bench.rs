@@ -99,6 +99,99 @@ impl Bench {
     }
 
     #[cfg(test)]
+    /// Does this in the store, past what a window may ask for.
+    fn stores(&mut self, edit: m::Intent) -> anyhow::Result<Vec<zephium_core::product::Change>> {
+        use zephium_host::product::{CanvasEdit, Error};
+        let told = |e: Error| anyhow::anyhow!("{e:?}");
+        let product = self.product.clone();
+        let product = product.ok_or_else(|| anyhow::anyhow!("no product"))?;
+        let scope = self.read(|s| s.store.scope().0);
+        tokio::runtime::Handle::current().block_on(async {
+            // What the window saves by itself may come in between.
+            for _ in 0..20 {
+                let base = product.snapshot(scope).await.map_err(told)?.revision;
+                let edit = CanvasEdit::Intent(edit.clone());
+                match product.edit(scope, base, edit).await {
+                    Err(Error::Conflict) => {}
+                    kept => return Ok(kept.map_err(told)?.changes),
+                }
+            }
+            anyhow::bail!("others keep writing")
+        })
+    }
+
+    #[cfg(test)]
+    /// Opens something as `from` would, and says which it is.
+    pub(super) fn opens(&mut self, content: m::Open, from: m::Origin) -> anyhow::Result<CardId> {
+        use zephium_core::product::Change;
+        let made = self.stores(m::Intent::Open {
+            content,
+            origin: from,
+        })?;
+        let mut cards = made.iter().filter_map(|change| match change {
+            Change::Card(_, card) => Some(*card),
+            _ => None,
+        });
+        let card = cards.next().ok_or_else(|| anyhow::anyhow!("no card"))?;
+        self.settle(|_| true, |s| s.card(card).is_some())?;
+        Ok(card)
+    }
+
+    #[cfg(all(test, feature = "life-check"))]
+    /// The card of what a piece of work put up. It is only in this window.
+    pub(super) fn parted(&mut self, of: CardId) -> anyhow::Result<CardId> {
+        use std::sync::Arc;
+        use zephium_core::product::{Card, ResourceId};
+        let id = CardId::generate();
+        self.update(|s, _, _| {
+            let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
+            let work = canvas.run_cards.get(&of).cloned()?;
+            let made = Card {
+                id,
+                kind: CardKind::Answer(ResourceId::generate()),
+                origin: m::Origin::Agent(of),
+                ..work
+            };
+            Arc::make_mut(&mut canvas.run_cards).insert(id, made);
+            Some(id)
+        })?
+        .ok_or_else(|| anyhow::anyhow!("no such work"))
+    }
+
+    #[cfg(test)]
+    /// The card of a coding agent as the host makes it, without an agent
+    /// behind it. It stands in the row of `row`, or of what it was given.
+    pub(super) fn works(
+        &mut self,
+        title: &str,
+        given: &[CardId],
+        row: Option<CardId>,
+    ) -> anyhow::Result<CardId> {
+        use zephium_core::product::{Change, Owner};
+        let known: Vec<CardId> = self.read(|s| s.run_cards().keys().copied().collect());
+        let started = self.stores(m::Intent::StartRun {
+            owner: Owner::Agent,
+            title: title.to_owned(),
+            cards: given.to_vec(),
+        })?;
+        let run = started.iter().find_map(|change| match change {
+            Change::Task(id) => Some(*id),
+            _ => None,
+        });
+        let origin = row.or(given.first().copied());
+        self.stores(m::Intent::Open {
+            content: m::Open::Reference {
+                title: title.to_owned(),
+                kind: CardKind::AgentSession(run.ok_or_else(|| anyhow::anyhow!("no run"))?),
+            },
+            origin: origin.map_or(m::Origin::Field, m::Origin::Card),
+        })?;
+        let new = |s: &Shell| s.run_cards().keys().find(|c| !known.contains(c)).copied();
+        self.settle(|_| true, |s| new(s).is_some())?;
+        self.read(new).ok_or_else(|| anyhow::anyhow!("no card"))
+    }
+
+    #[cfg(test)]
     /// What ⌘0 shows, once the view has arrived.
     pub(super) fn everything(&mut self) -> anyhow::Result<(Camera, camera::Area)> {
         self.update(|s, _, cx| s.show_all(cx))?;
@@ -166,17 +259,32 @@ pub(super) fn window_saved(
     private: bool,
     test: impl FnOnce(&mut Bench) -> anyhow::Result<()>,
 ) -> anyhow::Result<bool> {
+    // No test and no picture can start a coding agent of this computer.
+    zephium_host::cards::outside::protocol::only_in(vec![]);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
     let (mut directory, temp) = ProfileDirectory::throwaway()?;
-    if stage.kept {
+    // A made-up life is written only into a profile that is thrown away.
+    #[cfg(all(test, debug_assertions, feature = "life-check"))]
+    let life = zephium_host::life::asked();
+    #[cfg(not(all(test, debug_assertions, feature = "life-check")))]
+    let life: Option<()> = None;
+    if stage.kept && life.is_none() {
         drop(directory);
         directory = ProfileDirectory::open(temp.path().to_owned())?;
     }
+    #[cfg(all(test, debug_assertions, feature = "life-check"))]
+    if let Some(size) = life {
+        runtime.block_on(zephium_host::life::furnish(size, &directory))?;
+    }
     let profile = runtime.block_on(Profile::prepare(directory))?;
+    #[cfg(all(test, debug_assertions, feature = "life-check"))]
+    if life.is_some() {
+        zephium_host::life::read_runs(&profile);
+    }
     let (owner, profile, _private_dir) = if private {
         let (dir, guard) = ProfileDirectory::throwaway()?;
         let child = runtime.block_on(profile.private(dir))?;

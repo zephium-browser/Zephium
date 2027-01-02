@@ -1,47 +1,26 @@
 //! The place where one speaks with one's agent, beside the canvas or a page:
-//! one field at the top beside its face, what waits for a yes hanging from
-//! it, and under it what was said, the newest first.
+//! what was said, the newest at the foot, and under it the one field, with
+//! what goes along with the words and what waits for a yes standing on it.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    deferred, div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, Styled as _, Window,
+    deferred, div, px, AnyElement, Context, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Styled as _, Window,
 };
 use zephium_ui::material::{Lit as _, Reach, Relief};
-use zephium_ui::parts::companion::{Made, Unsaid};
-use zephium_ui::parts::field::models::Models;
-use zephium_ui::parts::{
-    inline, Button, ButtonKind, ButtonSize, Handler, ListRow, Stand, StandMark, Typed as _,
-};
+use zephium_ui::parts::composer::Composer;
+use zephium_ui::parts::{inline, Button, ButtonKind, ButtonSize, ListRow, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
 
-use super::ask::Begins;
 use super::moves::folded;
 use crate::shell::answer::{self, RunIntent};
-use crate::shell::places::{words, Act, Need, TaskRow, TaskState};
+use crate::shell::places::{Act, Need};
 use crate::shell::status::{RunLine, NOT_SET_UP_LONG};
 use crate::shell::{creature, Chrome, Shell};
 
 /// How much of what would happen a person can see before saying yes.
 const FACTS: usize = 5;
-
-/// The creature, where there is nothing else.
-const HOME: f32 = 144.;
-
-/// So many days are left, in words.
-fn days_left(days: i32) -> SharedString {
-    const NAMES: [&str; 6] = ["Two", "Three", "Four", "Five", "Six", "Seven"];
-    match days {
-        ..0 => "Still to do".into(),
-        0 => "Due today".into(),
-        1 => "Due tomorrow".into(),
-        n => match NAMES.get(n as usize - 2) {
-            Some(name) => format!("{name} days left").into(),
-            None => "Next here".into(),
-        },
-    }
-}
 
 impl Shell {
     /// What waits for the person here, with its answers. While the agent's
@@ -84,54 +63,48 @@ impl Shell {
         )
     }
 
-    /// What moves here goes on: the room in the field, and what hangs from it.
+    /// What moves here goes on: what is heard, and what stands on the field.
     pub(in crate::shell) fn keep_hanging(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let alone = self.dialogue.read(cx).is_empty();
-        if self.companion.home.is_some() != alone {
-            let kin = creature::chosen();
-            let it = alone.then(|| creature::Creature::visiting(kin, gpui::px(HOME), cx));
-            self.companion.home = it;
-        }
+        self.keep_home(alone, cx);
         let reduce = self.reduce();
-        let writes = !self.typed_here(cx).is_empty() || self.picks_beside();
         let need = self.stop_need().filter(|_| !self.asked_in_talk());
         let hangs = need.is_some();
         if hangs {
             self.companion.need = need;
         }
+        let heard = self.heard_now(cx);
+        let hears = heard.is_some();
+        let asked = self.question_serial;
         let speech = &mut self.companion;
-        if speech.grows.heads_open() != writes {
-            speech.grows.turn(writes, reduce);
+        if let Some(heard) = heard {
+            (speech.heard, speech.before) = (heard, asked);
         }
+        if speech.hears.heads_open() != hears {
+            // What became a question stands at its place in the talk.
+            speech.hears.turn(hears, reduce || speech.before != asked);
+        }
+        let hearing = speech.hears.step(cx.background_executor().now());
+        let leads = speech.hears.heads_open();
+        self.dialogue.update(cx, |d, cx| d.hears(leads, cx));
+        let speech = &mut self.companion;
         if speech.hangs.heads_open() != hangs {
             speech.hangs.turn(hangs, reduce);
         }
         let now = cx.background_executor().now();
-        let grows = speech.grows.step(now);
-        if speech.hangs.step(now) || grows {
+        if speech.hangs.step(now) || hearing {
             w.request_animation_frame();
         } else if !hangs {
             speech.need = None;
         }
     }
 
-    /// On Windows the face stands above, beside the system's buttons.
-    fn field_wide(&self) -> Pixels {
-        let beside = match self.chrome {
-            Chrome::Mac => size::control_m() + space::s8(),
-            Chrome::Windows => gpui::px(0.),
-        };
-        size::agent() - space::s8() * 2. - beside
-    }
-
-    /// Where words are written. It is one line until there are any, and then
-    /// has room for what goes with them.
-    fn talk_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Where words are written, with what goes along with them above, and who
+    /// answers below.
+    fn talk_field(&self, w: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = self.companion.field()?;
-        let look = cx.look();
         let words = line.read(cx).value().trim().to_owned();
         let writes = !words.is_empty();
-        let grows = self.companion.grows.part();
         let agent = &self.connected.agent;
         let begins = agent.aside && agent.start.is_some();
         // Of several, each is stopped where it stands.
@@ -139,113 +112,89 @@ impl Shell {
             let mut here = self.works_here(cx);
             here.next().filter(|_| here.next().is_none())
         };
-        let aloud = self.on_shell(cx, |s, w, cx| s.toggle_voice(w, cx));
-        let aloud: Handler = std::rc::Rc::new(aloud);
-        // Both are there while the field grows, each under its own name.
-        let speak = |id: &'static str| {
-            let aloud = aloud.clone();
-            Button::icon(id, Sign::Speak, "Speak").on_press(move |w, cx| aloud(w, cx))
-        };
-        let rests = if begins || works.is_some() {
-            let serial = agent.serial();
-            Button::icon("talk-stop", Sign::Stop, "Stop").on_press(self.on_shell(
-                cx,
-                move |s, w, cx| match works {
-                    Some(key) if !begins => s.stop_here(key, w, cx),
-                    _ => s.run_intent(RunIntent::Stop(serial), w, cx),
-                },
-            ))
-        } else {
-            speak("talk-aloud")
-        };
-        // What stands at its end in one line, in the middle of that line.
-        let edge = (size::control_l() - size::control_m()) / 2.;
-        let rests = (grows < 1.).then(|| {
-            div()
-                .absolute()
-                .top(edge)
-                .right(edge)
-                .opacity(1. - grows)
-                .child(rests)
-        });
+        // Without a word there one talks; with some, one says the rest.
+        let name = if writes { "Dictate" } else { "Speak" };
+        let speak = Button::icon("talk-speak", Sign::Speak, name).on_press(self.on_shell(
+            cx,
+            move |s, w, cx| match writes {
+                true => s.toggle_voice(w, cx),
+                false => s.start_live(w, cx),
+            },
+        ));
+        let serial = agent.serial();
+        let stop = Button::icon("talk-stop", Sign::StopFilled, "Stop")
+            .kind(ButtonKind::Usual)
+            .on_press(self.on_shell(cx, move |s, w, cx| match works {
+                Some(key) if !begins => s.stop_here(key, w, cx),
+                _ => s.run_intent(RunIntent::Stop(serial), w, cx),
+            }));
+        let send = Button::icon("talk-send", Sign::Send, "Send")
+            .kind(ButtonKind::Main)
+            .on_press(self.on_shell(cx, |s, w, cx| s.converse(None, w, cx)));
         let names = self.mention_choices(&words).into_iter().enumerate();
-        let names: Vec<_> = names
-            .map(|(n, (id, name))| {
-                ListRow::new(("talk-mention", n), name)
-                    .on_press(self.on_shell(cx, move |s, w, cx| s.add_mention(id, w, cx)))
-            })
-            .collect();
-        let along = self.talk_along(writes, cx);
-        let tools = (grows > 0.).then(|| {
-            let send = Button::icon("talk-send", Sign::Send, "Send")
-                .kind(ButtonKind::Main)
-                .on_press(self.on_shell(cx, |s, w, cx| s.converse(None, w, cx)));
-            let row = div()
-                .flex()
-                .items_center()
-                .gap(space::s4())
-                .px(space::s6())
-                .pb(space::s6())
-                .child(self.can_add(cx))
-                .child(self.model_choice(true, false, cx))
-                .child(div().flex_1())
-                .child(speak("talk-speak"))
-                .child(send);
-            folded(grows, self.field_wide(), row)
+        let names = names.map(|(n, (id, name))| {
+            ListRow::new(("talk-mention", n), name)
+                .on_press(self.on_shell(cx, move |s, w, cx| s.add_mention(id, w, cx)))
+                .into_any_element()
         });
-        let line_high = text::body().line;
-        let corner = radius::card();
+        let names: Vec<_> = names.collect();
+        let written = inline::composer(line, creature::ask());
+        let (words, tools, ends) = match self.spoken_field(cx) {
+            Some(spoken) => {
+                // It keeps the keyboard, also while the voice is seen in its
+                // place.
+                let words = match writes {
+                    true => div().child(written),
+                    false => div()
+                        .relative()
+                        .child(div().absolute().inset_0().opacity(0.).child(written))
+                        .child(div().h(text::reading().line).child(spoken.shown)),
+                };
+                (words, vec![], spoken.acts)
+            }
+            None => {
+                let mut tools = vec![self.can_add(cx)];
+                tools.extend(self.sees_the_page(cx));
+                tools.extend(self.who_beside(cx));
+                let end = match (writes, begins || works.is_some()) {
+                    (true, _) => Some(send),
+                    (_, true) => Some(stop),
+                    _ => None,
+                };
+                let ends = std::iter::once(speak).chain(end);
+                let ends = ends.map(IntoElement::into_any_element).collect();
+                (div().child(written), tools, ends)
+            }
+        };
+        let words = words.capture_key_down(cx.listener(Self::talk_key));
         Some(
-            div()
-                .id("talk-field")
-                .relative()
-                .flex()
-                .flex_col()
-                .min_h(size::control_l())
-                .rounded(corner)
-                .bg(look.fill.quiet)
-                .lit(corner, look.edge(Relief::Field, Reach::Control))
-                .capture_key_down(cx.listener(Self::talk_key))
-                .child(
-                    div()
-                        .pl(space::s8())
-                        .pr(size::control_m() + edge * 2.)
-                        .py((size::control_l() - line_high) / 2.)
-                        .child(inline::field(line, creature::ask())),
-                )
-                .when(!along.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(space::s4())
-                            .px(space::s6())
-                            .pb(space::s6())
-                            .children(along),
-                    )
-                })
-                .when(!names.is_empty(), |el| {
-                    el.child(div().px(space::s4()).pb(space::s4()).children(names))
-                })
-                .children(tools)
-                .children(rests)
-                .into_any_element(),
+            Composer {
+                id: "talk-field".into(),
+                waits: vec![],
+                along: self.talk_along(cx),
+                names,
+                words: words.into_any_element(),
+                tools,
+                ends,
+                writes: self.speaks_here(w, cx),
+                bare: false,
+                focus: Some(std::rc::Rc::new(
+                    self.on_shell(cx, |s, w, cx| s.speak_here(w, cx)),
+                )),
+            }
+            .into_any_element(),
         )
     }
 
-    /// The list of who can answer, under the field it was opened from.
+    /// The list of who can answer, over the field it was opened from.
     fn picks_here(&self, room: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.picks_beside() {
             return None;
         }
         let look = cx.look();
-        let high = match self.without_models(cx).is_some() {
-            true => Models::height_without(),
-            false => Models::height(),
-        };
         let panel = div()
             .id("talk-models")
-            .h(high.min(room))
+            .h(self.models_high(cx).min(room))
             .overflow_hidden()
             .occlude()
             .bg(look.tone.overlay)
@@ -254,17 +203,17 @@ impl Shell {
             .capture_key_down(cx.listener(Self::models_key))
             .on_mouse_down_out(cx.listener(|s, _, w, cx| s.put_models_away(w, cx)))
             .child(self.models_card(cx));
-        let below = div()
+        let above = div()
             .absolute()
             .left_0()
             .right_0()
-            .top_full()
-            .pt(space::s8())
+            .bottom_full()
+            .pb(space::s8())
             .child(panel);
-        Some(deferred(below).into_any_element())
+        Some(deferred(above).into_any_element())
     }
 
-    /// What it is about to do that cannot be taken back. It hangs from the
+    /// What it is about to do that cannot be taken back. It stands on the
     /// field: a yes, a no, or other words.
     fn hanging(&self, need: &Need, cx: &mut Context<Self>) -> AnyElement {
         let look = cx.look();
@@ -317,9 +266,8 @@ impl Shell {
         let facts: Vec<_> = facts.collect();
         let corner = radius::window();
         div()
-            .pt(space::s8())
-            // Room for what it casts.
-            .pb(space::s24())
+            .pt(space::s16())
+            .pb(space::s8())
             .child(
                 div()
                     .id("talk-hangs")
@@ -366,129 +314,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// What is next in this workspace, where nothing is open or chosen.
-    fn next_here(&self) -> Option<&TaskRow> {
-        let here = self.workspace()?;
-        let tasks = self.places.tasks.tasks.iter();
-        tasks
-            .filter(|t| t.state == TaskState::Ready && !t.run && !t.agent && t.due.is_some())
-            .filter(|t| t.workspace.as_ref().is_some_and(|(id, _)| *id == here))
-            .min_by_key(|t| t.due)
-    }
-
-    /// Nothing was said and nothing is due: there is only the one who
-    /// listens. It wakes when somebody comes, and looks up from what it is
-    /// told.
-    fn waits_for_them(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(it) = self.companion.home.clone() else {
-            return div().into_any_element();
-        };
-        let still = cx.look().reduce_motion;
-        let state = match self.companion.grows.heads_open() || self.voice.held.is_some() {
-            true => creature::State::Reads,
-            false => creature::State::Rests,
-        };
-        // Told in the next frame: this one is being drawn.
-        if it.read(cx).state() != state {
-            let it = it.clone();
-            cx.defer(move |cx| it.update(cx, |it, cx| it.to(state, still, cx)));
-        }
-        let home = self.dialogue.read(cx).home(HOME, it);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(div().flex_grow(2.))
-            .child(home)
-            .child(div().flex_grow(3.))
-            .into_any_element()
-    }
-
-    /// Before anything was said: what they have before them, what one could
-    /// say of it, or what is next here.
-    fn beginning(&self, begins: Option<Begins>, cx: &mut Context<Self>) -> AnyElement {
-        let look = cx.look();
-        let head = |words: SharedString| {
-            div()
-                .lines(3)
-                .step(text::heading())
-                .text_color(look.ink.primary)
-                .child(words)
-        };
-        let place = div().flex().flex_col().px(space::s16()).gap(space::s12());
-        let Some(begins) = begins else {
-            let Some(task) = self.next_here() else {
-                return self.waits_for_them(cx);
-            };
-            let today = self.today();
-            let due = task.due.unwrap_or(today);
-            let left = (-1..8).find(|n| today.add_days(*n) == Some(due));
-            let left = left.unwrap_or(if due < today { -1 } else { 8 });
-            let (id, when) = (task.id, words::say_day(due, today));
-            return place
-                .child(head(days_left(left)))
-                .child(Made {
-                    gone: false,
-                    marks: vec![],
-                    id: "talk-next".into(),
-                    lead: StandMark::new(Stand::Todo)
-                        .size(size::icon_m())
-                        .into_any_element(),
-                    name: task.title.clone(),
-                    line: None,
-                    end: when.into(),
-                    lit: false,
-                    over: None,
-                    press: Some(std::rc::Rc::new(self.on_shell(cx, move |s, w, cx| {
-                        s.open_pin(id, w, cx);
-                    }))),
-                })
-                .into_any_element();
-        };
-        let asks = begins.asks.into_iter().enumerate().map(|(n, asks)| {
-            Unsaid::new(("talk-begin", n), asks)
-                .on_press(self.on_shell(cx, move |s, w, cx| {
-                    s.write_here(asks, w, cx);
-                    s.converse(None, w, cx);
-                }))
-                .into_any_element()
-        });
-        let mut asks: Vec<_> = asks.collect();
-        if let Some(to) = begins.works {
-            let (_, who) = crate::shell::sessions::known(&to);
-            asks.push(
-                Unsaid::new("talk-work", format!("Give it to {who}"))
-                    .on_press(self.on_shell(cx, move |s, w, cx| {
-                        let handed = crate::shell::sessions::Handed {
-                            to: to.clone(),
-                            words: String::new(),
-                            this: true,
-                        };
-                        s.give_over(handed, w, cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
-        place
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::s4())
-                    .child(
-                        div()
-                            .one_line()
-                            .step(text::body())
-                            .text_color(look.ink.secondary)
-                            .child(begins.line),
-                    )
-                    .child(head(begins.name)),
-            )
-            .child(div().flex().flex_col().children(asks))
-            .into_any_element()
-    }
-
     /// The words that are marked on the page, which a question would be about.
     fn marked_here(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.page_along()?;
@@ -522,15 +347,17 @@ impl Shell {
         )
     }
 
-    /// All of it, in a place this large. The face stands beside the field.
+    /// All of it, in a place this large. The face stands above it.
     pub(in crate::shell) fn speaking_place(
         &mut self,
         room: gpui::Size<Pixels>,
+        w: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.forget_left_out(cx);
         let look = cx.look();
         let pad = space::s8();
+        let wide = room.width - pad * 2.;
         let empty = self.dialogue.read(cx).is_empty();
         let says = self.page_says().map(|words| {
             div()
@@ -542,17 +369,29 @@ impl Shell {
         let waits = self.waits_here(cx);
         let hangs = self.companion.hangs.part();
         let need = self.companion.need.clone().filter(|_| hangs > 0.);
-        let need = need.map(|need| folded(hangs, room.width - pad * 2., self.hanging(&need, cx)));
+        let need = need.map(|need| folded(hangs, wide, self.hanging(&need, cx)));
         let marked = self.marked_here(cx);
+        let hears = self.companion.hears.part();
+        let heard = self.heard_here(cx).filter(|_| hears > 0.);
+        let heard = heard.map(|heard| {
+            let inside = div().pt(space::s24()).px(pad).child(heard);
+            folded(hears, wide, inside)
+        });
+        let unheard = self.unheard(cx);
+        let needs = self.voice_needs(wide, cx);
         let can_ask = !self.store.link.private;
-        let field = can_ask.then(|| self.talk_field(cx)).flatten();
-        let picks = self.picks_here(room.height - size::field_bar() * 2., cx);
-        let under = says.is_some() || marked.is_some() || waits.is_some();
+        let field = can_ask.then(|| self.talk_field(w, cx)).flatten();
+        let top = self.above_the_talk();
+        let picks = self.picks_here(room.height - top - size::field_bar() * 2., cx);
+        let over = says.is_some()
+            || marked.is_some()
+            || waits.is_some()
+            || unheard.is_some()
+            || needs.is_some();
         let body = match empty {
             // Later the answer itself says what comes next.
-            true if waits.is_none() && need.is_none() => {
-                let begins = self.begins_with(cx);
-                self.beginning(begins, cx)
+            true if waits.is_none() && need.is_none() && hears == 0. && unheard.is_none() => {
+                self.beginning(cx)
             }
             true => div().into_any_element(),
             false => self
@@ -565,17 +404,9 @@ impl Shell {
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .pt(space::s2())
-                    .pl(pad)
-                    .w(self.field_wide() + pad)
-                    .children(field)
-                    .children(picks),
-            )
-            .when(under, |el| {
+            .pt(top)
+            .child(div().flex_1().min_h_0().child(body))
+            .when(over, |el| {
                 el.child(
                     div()
                         .flex()
@@ -585,12 +416,31 @@ impl Shell {
                         .pt(space::s12())
                         .px(pad)
                         .children(says)
+                        .children(unheard.map(|it| div().px(pad).child(it)))
+                        .children(needs)
                         .children(marked)
                         .children(waits),
                 )
             })
+            .children(heard.map(|heard| div().flex_none().px(pad).child(heard)))
             .children(need.map(|need| div().flex_none().px(pad).child(need)))
-            .child(div().flex_1().min_h_0().pt(space::s24()).child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .pt(space::s12())
+                    .children(field)
+                    .children(picks),
+            )
             .into_any_element()
+    }
+
+    /// The room its face has over the talk. On Windows that is beside the
+    /// system's own buttons already.
+    fn above_the_talk(&self) -> Pixels {
+        match self.chrome {
+            Chrome::Mac => size::field_bar(),
+            Chrome::Windows => px(0.),
+        }
     }
 }

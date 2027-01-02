@@ -51,7 +51,7 @@ pub(super) fn translated(t: &Translation) -> Said {
     }
 }
 
-pub(super) fn row(id: String, url: Url, title: String) -> Page {
+pub(crate) fn row(id: String, url: Url, title: String) -> Page {
     Page {
         door: None,
         id,
@@ -150,6 +150,7 @@ impl Sheet {
                     .clone()
                     .map(|value| (value, good::votes(raters))),
                 picture: ware.picture.as_ref().map(picture),
+                offers: ware.used.then(|| crate::form::USED.to_owned()),
                 ask: Some(ware.name.clone()),
                 ..row(format!("ware-{i}"), ware.url.clone(), ware.name.clone())
             }

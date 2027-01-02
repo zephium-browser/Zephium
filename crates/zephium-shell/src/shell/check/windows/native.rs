@@ -1,8 +1,44 @@
 //! Short, independent Windows journeys in the check's throwaway profile.
 use super::*;
 use crate::shell::page_notices::Response;
+use crate::shell::tools::Tool;
+use zephium_ui::tokens::size;
+
+fn extensions_beside(s: &Shell) -> bool {
+    s.tools.tool == Tool::Extensions
+        && s.card_out()
+        && s.places.open != Some(places::Panel::Extensions)
+}
 
 impl<H: Capture> Check<'_, H> {
+    async fn side_width(&mut self, width: gpui::Pixels) -> Result<()> {
+        let value = PreferenceValue::Number(f32::from(width) as u16);
+        self.update(|s, _, cx| s.read_width(&value, cx))?;
+        let start = Instant::now();
+        while self.update(|s, _, _| s.tools.width() != width)? {
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "sidebar width did not settle"
+            );
+            self.pause(25).await;
+        }
+        Ok(())
+    }
+
+    async fn limits_picture(&mut self, name: &str) -> Result<bool> {
+        self.update(|s, w, _| {
+            s.extension_scroll().scroll_to_bottom();
+            w.refresh();
+        })?;
+        self.picture(name, None).await?;
+        self.update(|s, w, _| {
+            extensions_beside(s)
+                && w.debug_a11y_tree_json().is_some_and(|tree| {
+                    a11y::list_ends_with(&tree, "Extensions", places::extensions::WINDOWS_LIMITS)
+                })
+        })
+    }
+
     /// Keep all twelve controllers alive for shutdown, or let a hidden page
     /// run the script that sends the notice. This changes only the throwaway profile.
     pub(in crate::shell::check) async fn keep_fixture_awake(&mut self) -> Result<()> {
@@ -218,27 +254,18 @@ impl Walk<'_> {
     }
 
     pub(super) async fn extension_limits(&mut self) -> Result<()> {
-        self.at(0).update(|s, _, cx| s.show_extension(None, cx))?;
-        ensure!(
-            self.at(0)
-                .wait("extensions open", |s| s.places.open
-                    == Some(places::Panel::Extensions))
-                .await?
-        );
-        self.at(0).picture("windows-extension-limits", None).await?;
-        let visible = self.at(0).update(|_, w, _| {
-            w.debug_a11y_tree_json().is_some_and(|tree| {
-                [
-                    "Extension limits on Windows",
-                    "side panels",
-                    "native messaging",
-                    "new tab page",
-                ]
-                .iter()
-                .all(|word| tree.contains(*word))
-            })
-        })?;
-        ensure!(record("Windows limits visible", visible));
+        let mut main = self.at(0);
+        main.update(|s, _, cx| s.show_extension(None, cx))?;
+        ensure!(main.wait("extensions open", extensions_beside).await?);
+        let visible = main.limits_picture("windows-extension-limits").await?;
+        let width = main.update(|s, _, _| s.tools.settled_width())?;
+        let narrow = async {
+            main.side_width(size::card_least()).await?;
+            main.limits_picture("windows-extension-limits-narrow").await
+        }
+        .await;
+        main.side_width(width).await?;
+        ensure!(record("Windows limits visible", narrow? && visible));
         Ok(())
     }
 
@@ -248,7 +275,32 @@ impl Walk<'_> {
         ensure!(zephium_page_surface::check_fixture(profile, port));
         let url = format!("{}workflow", self.url);
         let page = self.at(0).enter(&url).await?;
-        self.at(0).click_page(page, &url, 60.).await?;
+        // A presented controller and a completed navigation do not prove the
+        // button has painted. Keep the URL check and send exactly one press.
+        let mut main = self.at(0);
+        main.before_press().await?;
+        let start = Instant::now();
+        let host = main.host()?;
+        let send = loop {
+            ensure!(
+                start.elapsed() < Duration::from_secs(3),
+                "notification paint"
+            );
+            if let Some(send) = host.borrow().press(page, Some(&url), 60.)? {
+                break send;
+            }
+            main.pause(35).await;
+        };
+        main.in_front()?;
+        let focused = main
+            .update(|s, _, _| {
+                let pages = s.pages.borrow();
+                (s.page_state(page).is_some_and(|p| !p.loading) && pages.ready_for_input(page))
+                    .then(|| pages.native_keyboard(page))
+            })?
+            .context("notification page no longer ready")?;
+        send()?;
+        println!("SEEN notification press painted=true focused_before={focused}");
         let question = |s: &Shell| {
             s.asking
                 .iter()
@@ -257,11 +309,35 @@ impl Walk<'_> {
                 })
                 .map(|q| q.id)
         };
-        ensure!(
-            self.at(0)
-                .wait("notification question", |s| question(s).is_some())
-                .await?
-        );
+        if !main
+            .wait("notification question", |s| question(s).is_some())
+            .await?
+        {
+            main.update(|s, _, _| {
+                let title = title(s, page);
+                // Only the fixture's fixed states may reach the check log.
+                if let Some((stage @ ("Request" | "Denied" | "Default" | "Exception"), bits)) =
+                    title.split_once(' ')
+                    && let [focus, gesture, visible, loaded] = bits.as_bytes()
+                    && bits.bytes().all(|b| matches!(b, b'0' | b'1'))
+                {
+                    println!(
+                        "SEEN notification {stage} focus={} gesture={} visible={} loaded={}",
+                        *focus == b'1',
+                        *gesture == b'1',
+                        *visible == b'1',
+                        *loaded == b'1'
+                    );
+                } else {
+                    println!(
+                        "SEEN notification fixture initial={} granted={}",
+                        title == "Coastal path",
+                        title == "Allowed"
+                    );
+                }
+            })?;
+            anyhow::bail!("notification question missing");
+        }
         self.at(0)
             .picture("windows-notification-question", Some(page))
             .await?;
@@ -354,5 +430,121 @@ impl Walk<'_> {
             );
         }
         Ok(())
+    }
+}
+
+impl Walk<'_> {
+    async fn pages_front(&mut self, field: bool) -> Result<()> {
+        let handle = self.eyes[0].handle;
+        handle.update(self.cx, |_, w, cx| {
+            cx.activate(true);
+            w.activate_window();
+        })?;
+        let start = Instant::now();
+        let mut opened = false;
+        while start.elapsed() < Duration::from_secs(4) {
+            if system::foreground(handle, self.cx)?
+                && handle.update(self.cx, |_, w, _| w.is_window_active())?
+            {
+                if !field {
+                    return Ok(());
+                }
+                if !opened {
+                    self.at(0).update(|s, w, cx| s.new_field(w, cx))?;
+                    system::focus_shell(handle, self.cx)?;
+                    opened = true;
+                }
+                if self.at(0).update(|s, w, cx| s.field.focused(w, cx))? {
+                    return Ok(());
+                }
+            }
+            self.pause(35).await;
+        }
+        self.told("pages-not-in-front").await?;
+        anyhow::bail!("not in front")
+    }
+
+    pub(super) async fn hidden_pages(&mut self, port: u16) -> Result<()> {
+        use crate::pages::runs::replay::hidden::{Case, Run};
+        use gpui::Focusable as _;
+        use zephium_page_surface::{check_reads, closed_reads};
+
+        self.pages_front(false).await?;
+        ensure!(self
+            .at(0)
+            .update(|s, _, _| s.store.link.temporary && !s.store.link.private)?);
+        ensure!(self.told("pages-control").await? == "ok");
+        let url = format!("{}window", self.url);
+        let page = self.at(0).enter(&url).await?;
+        ensure!(
+            self.at(0)
+                .wait("control presented", |s| {
+                    title(s, page) == "Walking map" && s.pages.borrow().presented(page)
+                })
+                .await?
+        );
+        ensure!(self.told("pages-shown").await? == "ok");
+        self.at(0).fresh().await?;
+        ensure!(
+            self.at(0)
+                .wait("run host ready", |s| s.runs().is_some())
+                .await?
+        );
+        self.pages_front(true).await?;
+        let lost = Rc::new(Cell::new(false));
+        let _focus = self.at(0).update(|s, w, cx| {
+            let field = s.field.input.read(cx).focus_handle(cx);
+            let lost = lost.clone();
+            cx.on_blur(&field, w, move |_, _, _| lost.set(true))
+        })?;
+        for (case, name) in [
+            (Case::Two, "pages-two"),
+            (Case::Stop, "pages-stop"),
+            (Case::Failed, "pages-failed"),
+            (Case::Quit, "pages-quit"),
+        ] {
+            let runs = self
+                .at(0)
+                .update(|s, _, _| s.runs())?
+                .context("missing runs")?;
+            ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+            ensure!(self.told(name).await? == "ok");
+            ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+            let expected = closed_reads() + if case == Case::Two { 2 } else { 1 };
+            let mut run = Run::start(runs, case, |partition| check_reads(partition, port))
+                .await
+                .ok()
+                .context("start read")?;
+            if matches!(case, Case::Stop | Case::Quit) {
+                ensure!(self.told("pages-loading").await? == "ok");
+                ensure!(!run.ended().ok().context("early end")? && closed_reads() != expected);
+                ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+                if case == Case::Quit {
+                    record("native complete", true);
+                    self.cx.update(crate::request_quit);
+                    // Keep the receiver alive while shutdown stops the run.
+                    let _ = tokio::time::timeout(Duration::from_secs(25), run.draining()).await;
+                    return Ok(());
+                }
+                run.stop().ok().context("stop read")?;
+            }
+            let start = Instant::now();
+            while !run.ended().ok().context("read outcome")? {
+                ensure!(start.elapsed() < Duration::from_secs(40), "run timeout");
+                self.pause(10).await;
+            }
+            let end = Instant::now();
+            while closed_reads() != expected {
+                ensure!(
+                    end.elapsed() < Duration::from_secs(2),
+                    "controller still open"
+                );
+                self.pause(5).await;
+            }
+            let elapsed = end.elapsed().as_micros();
+            ensure!(self.told(&format!("pages-closed-{elapsed}")).await? == "ok");
+            ensure!(!lost.get() && self.at(0).update(|s, w, cx| s.field.focused(w, cx))?);
+        }
+        anyhow::bail!("quit missed")
     }
 }

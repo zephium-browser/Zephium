@@ -15,11 +15,12 @@ use wry::WebViewExtWindows;
 pub struct MuteIntent {
     person: Cell<bool>,
     focus: Cell<bool>,
+    recovering: Cell<bool>,
 }
 
 impl MuteIntent {
     fn wanted(&self) -> bool {
-        self.person.get() || self.focus.get()
+        self.person.get() || self.focus.get() || self.recovering.get()
     }
 }
 
@@ -42,7 +43,27 @@ impl Drop for AudioObserver {
     }
 }
 
+pub(crate) struct RecoveryMute(ICoreWebView2_8, Rc<MuteIntent>);
+
+impl Drop for RecoveryMute {
+    fn drop(&mut self) {
+        self.1.recovering.set(false);
+        apply(&self.0, &self.1);
+    }
+}
+
 impl AudioObserver {
+    pub(crate) fn mute_for_recovery(&self) -> Option<RecoveryMute> {
+        if self.intent.recovering.replace(true) {
+            return None;
+        }
+        let guard = RecoveryMute(self.core.clone(), self.intent.clone());
+        apply(&self.core, &self.intent);
+        let mut muted = windows_core::BOOL::default();
+        // SAFETY: the observer owns this core on its UI thread.
+        (unsafe { self.core.IsMuted(&mut muted) }.is_ok() && muted.as_bool()).then_some(guard)
+    }
+
     #[cfg(feature = "agentic-browser")]
     pub(crate) fn mute_background(&self) -> bool {
         self.set_muted(true);
@@ -113,4 +134,24 @@ pub fn install_audio_observer(
         audio_token,
         muted_token,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MuteIntent;
+
+    #[test]
+    fn a_recovery_mute_preserves_changes_to_focus_and_personal_mute() {
+        let intent = MuteIntent::default();
+        intent.recovering.set(true);
+        assert!(intent.wanted());
+        intent.focus.set(true);
+        intent.recovering.set(false);
+        assert!(intent.wanted());
+        intent.person.set(true);
+        intent.focus.set(false);
+        assert!(intent.wanted());
+        intent.person.set(false);
+        assert!(!intent.wanted());
+    }
 }

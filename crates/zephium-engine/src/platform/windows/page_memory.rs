@@ -51,6 +51,14 @@ pub(crate) fn sample_renderers(
     environment: &ICoreWebView2Environment,
     done: impl FnOnce(Vec<(u64, Vec<u32>)>) + 'static,
 ) -> bool {
+    sample_renderer_data(environment, private_bytes, done)
+}
+
+pub(crate) fn sample_renderer_data<T: 'static>(
+    environment: &ICoreWebView2Environment,
+    read: fn(u32) -> Option<T>,
+    done: impl FnOnce(Vec<(T, Vec<u32>)>) + 'static,
+) -> bool {
     if let Some(identity) = identity(environment) {
         let exited = GPU_RESTARTING.with(|restarting| restarting.borrow().get(&identity).copied());
         if let Some(exited) = exited {
@@ -66,7 +74,7 @@ pub(crate) fn sample_renderers(
     let handler =
         GetProcessExtendedInfosCompletedHandler::create(Box::new(move |result, infos| {
             let renderers = match (result, infos) {
-                (Ok(()), Some(infos)) => renderers(&infos),
+                (Ok(()), Some(infos)) => renderers(&infos, read),
                 _ => Vec::new(),
             };
             done(renderers);
@@ -118,7 +126,10 @@ fn gpu_listed(environment: &ICoreWebView2Environment) -> bool {
     })
 }
 
-fn renderers(infos: &ICoreWebView2ProcessExtendedInfoCollection) -> Vec<(u64, Vec<u32>)> {
+fn renderers<T>(
+    infos: &ICoreWebView2ProcessExtendedInfoCollection,
+    read: fn(u32) -> Option<T>,
+) -> Vec<(T, Vec<u32>)> {
     let mut count = 0_u32;
     // SAFETY: a live collection from the completed query.
     if unsafe { infos.Count(&mut count) }.is_err() {
@@ -141,7 +152,7 @@ fn renderers(infos: &ICoreWebView2ProcessExtendedInfoCollection) -> Vec<(u64, Ve
         {
             continue;
         }
-        let Some(bytes) = u32::try_from(pid).ok().and_then(private_bytes) else {
+        let Some(value) = u32::try_from(pid).ok().and_then(read) else {
             continue;
         };
         let mut pages = Vec::new();
@@ -165,7 +176,7 @@ fn renderers(infos: &ICoreWebView2ProcessExtendedInfoCollection) -> Vec<(u64, Ve
                 }
             }
         }
-        renderers.push((bytes, pages));
+        renderers.push((value, pages));
     }
     renderers
 }

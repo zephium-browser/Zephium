@@ -34,6 +34,14 @@ impl Shell {
         self.run_cards().values().any(|card| !self.is_of_chat(card))
     }
 
+    /// The one that works on the canvas, also while the chat has another.
+    pub(super) fn canvas_agent(&self) -> Option<&Agent> {
+        match self.connected.agent.aside {
+            true => self.connected.behind.as_ref().map(|behind| &behind.0),
+            false => Some(&self.connected.agent),
+        }
+    }
+
     /// The chat takes the agent. What the canvas had stays there as it is.
     pub(super) fn turn_aside(&mut self, cx: &mut Context<Self>) {
         if self.connected.agent.permission.is_some() {
@@ -73,7 +81,7 @@ impl Shell {
             ..own
         };
         self.running = running;
-        self.island.open = false;
+        self.capsule.open = false;
         cx.notify();
         true
     }
@@ -94,10 +102,8 @@ impl Shell {
         }
         if !row.aside && !row.beside {
             // It is to stand on the canvas, and does so from here on.
+            self.take_to_hand(Some(key.run), cx);
             self.connected.behind = None;
-            self.show_answer(None, cx);
-            self.answer_layer
-                .update(cx, |l, cx| l.set_question(None, cx));
             let agent = &mut self.connected.agent;
             (agent.aside, agent.faces) = (false, true);
             (agent.projected, agent.page) = (None, None);
@@ -236,8 +242,16 @@ impl Shell {
         let Some(row) = row.filter(|row| row.waits_for().is_some()) else {
             return false;
         };
-        self.reply_to(row.key, words.to_owned(), w, cx);
+        let reply = self.reply_now(row.key, words.to_owned());
+        self.reply_to(row.key, reply, w, cx);
         true
+    }
+
+    /// Their words to it as it stands now, with what it asks.
+    pub(in crate::shell) fn reply_now(&self, key: runs::Key, words: String) -> runs::Reply {
+        let row = self.store.state.runs.entries.get(&key.run);
+        let to = row.and_then(|row| row.waits_for().cloned());
+        runs::Reply { words, to }
     }
 
     /// Their reply to what this one asked or answered. It is given where they
@@ -245,7 +259,7 @@ impl Shell {
     pub(in crate::shell) fn reply_to(
         &mut self,
         key: runs::Key,
-        words: String,
+        reply: runs::Reply,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -264,9 +278,9 @@ impl Shell {
         } else if self.connected.agent.key != Some(key) {
             self.select_agent(key.run, w, cx);
         }
-        let said = words.clone().into();
+        let said = reply.words.clone().into();
         self.dialogue.update(cx, |d, _| d.say_more(key.run, said));
-        self.go_through_again(words, w, cx);
+        self.go_through_again(reply, w, cx);
     }
 
     /// Opens the chat where this was said.

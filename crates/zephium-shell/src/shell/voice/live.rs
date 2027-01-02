@@ -1,8 +1,11 @@
 use super::*;
 use gpui::SharedString;
+pub(super) mod points;
+mod said;
 mod view;
 mod work;
 use crate::pages::runs::Selection;
+use crate::shell::connect::agent::{Whose, With};
 use status::RunLine;
 use view::Snapshot;
 use zephium_host::voice::live::{Action, Event, Failure, Session, Status};
@@ -15,9 +18,16 @@ pub(super) struct Active {
     /// Connected, so there is something to mute.
     open: bool,
     history: String,
+    /// What is said and answered now. What was before stands in the talk.
+    now: said::Exchange,
+    /// It was told something of theirs.
+    private: bool,
+    /// Where they talk.
+    scope: zephium_core::product::Scope,
     incomplete: bool,
     draft: Option<SharedString>,
     proposal: Option<work::Proposal>,
+    points: points::Points,
     /// The system asks for the microphone, or did until just now.
     asks: Asks,
     /// Its words were cut off, and what the person says instead isn't known yet.
@@ -123,7 +133,6 @@ impl Turn {
 const REFUSED: &str = "Couldn’t do that here.";
 /// A microphone nobody speaks into is a forgotten one.
 const QUIET: Duration = Duration::from_secs(120);
-const CUT: &str = "Stopped. Listening";
 
 /// It stays on the canvas and can be taken back.
 fn stays(action: Action) -> bool {
@@ -136,6 +145,7 @@ fn stays(action: Action) -> bool {
             | Action::Task
             | Action::Find
             | Action::Arrange
+            | Action::Hide
     )
 }
 
@@ -144,6 +154,7 @@ fn label(action: Action) -> &'static str {
         Action::Find => "Finding the card…",
         Action::Answer => "Answering…",
         Action::Close => "Closing…",
+        Action::Hide => "Hiding it…",
         Action::Save => "Review what to keep",
         Action::Assign => "Planning work…",
         Action::Search => "Searching…",
@@ -167,7 +178,7 @@ fn issue(f: Failure) -> &'static str {
         Failure::Limit => "This talk reached its limit.",
         Failure::Protocol => "Live voice couldn’t continue.",
         Failure::Device(Fault::Unsupported) => "Choose a microphone with echo cancellation.",
-        Failure::Device(f) => island::voice::help(f).0,
+        Failure::Device(f) => capsule::voice::help(f).0,
         Failure::Quiet => "It was quiet, so I stopped listening.",
         Failure::Stopped => "Voice stopped.",
     }
@@ -246,11 +257,8 @@ impl Shell {
     }
 
     fn attach_live(&mut self, session: Session, cx: &mut Context<Self>) {
-        let line = cx.new(|_| Spoken {
-            loud: [0.; 5],
-            words: "Connecting…".into(),
-            own: true,
-        });
+        let line = cx.new(|_| Spoken::new("Connecting…"));
+        self.voice.wave = Some(self.sounds_like(&line, cx));
         self.voice.live = Some(Active {
             session,
             line: line.clone(),
@@ -258,6 +266,9 @@ impl Shell {
             muted: false,
             open: false,
             history: String::new(),
+            now: Default::default(),
+            private: false,
+            scope: self.store.scope().0,
             incomplete: false,
             draft: None,
             asks: Asks::No,
@@ -265,6 +276,7 @@ impl Shell {
             replied: false,
             limits: None,
             proposal: None,
+            points: Default::default(),
             answer: None,
             heard: Instant::now(),
         });
@@ -350,8 +362,12 @@ impl Shell {
                 }
                 if zephium_host::voice::contains_recognized_secret(&words) {
                     active.incomplete |= complete;
-                    return;
+                    return self.said_secret(own, cx);
                 }
+                self.said_words(own, &words, complete, cx);
+                let Some(active) = &mut self.voice.live else {
+                    return;
+                };
                 if complete {
                     if own && let Some(t) = &mut active.turn {
                         t.view.heard = words.clone();
@@ -369,14 +385,17 @@ impl Shell {
                 // What was heard is written down slowly. It no longer takes the
                 // place of the answer.
                 if own && active.replied {
+                    line.update(cx, |l, cx| {
+                        l.hears(words.into());
+                        cx.notify()
+                    });
                     return;
                 }
                 active.replied |= !own;
                 let words: SharedString = words.into();
                 active.draft = Some(words.clone());
                 line.update(cx, |l, cx| {
-                    l.words = words;
-                    l.own = own;
+                    l.says(words, own);
                     cx.notify()
                 });
                 return;
@@ -384,12 +403,15 @@ impl Shell {
             Event::Waiting => {
                 active.turn = None;
                 active.draft = None;
-                "Listening"
+                if active.answer.is_none() {
+                    self.let_go_points(cx);
+                }
+                spoken::LISTENS
             }
             Event::Interrupted => {
                 active.draft = None;
                 active.cut = true;
-                CUT
+                spoken::CUT
             }
             Event::Usage(_) => return,
             Event::Connecting(again) => {
@@ -406,6 +428,8 @@ impl Shell {
             }
             Event::Hearing => {
                 active.replied = false;
+                self.said_again();
+                self.follow_hand(w, cx);
                 let point =
                     (self.place == Place::Canvas).then(|| self.drop_world(w.mouse_position(), cx));
                 let turn = Turn::capture(self, point, cx);
@@ -416,9 +440,9 @@ impl Shell {
                     active.turn = Some(turn)
                 }
                 if self.voice.live.as_ref().is_some_and(|a| a.cut) {
-                    CUT
+                    spoken::CUT
                 } else {
-                    "Listening"
+                    spoken::LISTENS
                 }
             }
             Event::Listening(value) => {
@@ -427,17 +451,17 @@ impl Shell {
                 if !was_muted && (active.draft.is_some() || active.cut) {
                     if line.read(cx).loud != levels {
                         line.update(cx, |l, cx| {
-                            l.loud = levels;
+                            l.sounds(levels);
                             cx.notify()
                         })
                     }
                     return;
                 }
-                "Listening"
+                spoken::LISTENS
             }
             Event::Sounding(value) => {
                 line.update(cx, |l, cx| {
-                    l.loud = value;
+                    l.sounds(value);
                     cx.notify()
                 });
                 return;
@@ -450,9 +474,19 @@ impl Shell {
             Event::Thinking | Event::Speaking => {
                 let own = matches!(event, Event::Thinking);
                 active.replied |= !own;
+                let active = match own {
+                    true => {
+                        self.leave_hand();
+                        let Some(active) = self.voice.live.as_mut() else {
+                            return;
+                        };
+                        active
+                    }
+                    false => active,
+                };
                 if active.draft.is_some() && line.read(cx).own == own {
                     line.update(cx, |l, cx| {
-                        l.loud = levels;
+                        l.quiet();
                         cx.notify()
                     });
                     return;
@@ -460,7 +494,7 @@ impl Shell {
                 if own {
                     "Thinking…"
                 } else {
-                    "Speaking"
+                    spoken::SPEAKS
                 }
             }
             Event::Call(call) => {
@@ -469,6 +503,7 @@ impl Shell {
                 }
                 active.replied = true;
                 let text = label(call.action);
+                self.said_call(cx);
                 let turn = self.voice.live.as_mut().and_then(|a| a.turn.take());
                 let mut status = Status::Unavailable;
                 if let Some(turn) = turn.filter(|t| t.valid(self, cx)) {
@@ -481,6 +516,7 @@ impl Shell {
                         }
                     }
                 }
+                self.said_done(call.action, status);
                 call.finish(status);
                 if matches!(status, Status::Unavailable) {
                     REFUSED
@@ -492,7 +528,7 @@ impl Shell {
                 self.cancel_voice(cx);
                 if reason != Failure::Stopped {
                     let setting = match reason {
-                        Failure::Device(f @ Fault::MicrophoneDenied) => island::voice::help(f).1,
+                        Failure::Device(f @ Fault::MicrophoneDenied) => capsule::voice::help(f).1,
                         _ => "",
                     };
                     let again = match reason {
@@ -509,9 +545,16 @@ impl Shell {
             return;
         }
         line.update(cx, |l, cx| {
-            l.words = words.into();
-            l.loud = levels;
-            l.own = words != "Speaking";
+            let own = words != spoken::SPEAKS;
+            if own != l.own || matches!(words, "Thinking…" | "Microphone off") {
+                l.quiet();
+            }
+            (l.words, l.own, l.said) = (words.into(), own, false);
+            if words == spoken::LISTENS || words == spoken::CUT {
+                l.sounds(levels);
+            } else {
+                l.loud = levels;
+            }
             cx.notify()
         });
         if let Some(active) = &mut self.voice.live
@@ -569,9 +612,8 @@ impl Shell {
                 wanted.origin = Point::new(beside.end().x + gap, beside.origin.y);
             }
         }
-        let mut taken = self.search.read(cx).taken();
         let others = self.cards().iter().filter(|c| c.id != id);
-        taken.extend(others.map(|c| c.bounds.rect()));
+        let mut taken: Vec<_> = others.map(|c| c.bounds.rect()).collect();
         taken.extend(self.answer_room(cx));
         let at = zephium_canvas::model::search::free_place(wanted, &taken, gap / 2.);
         if self.place != Place::Canvas {
@@ -587,6 +629,25 @@ impl Shell {
         let to = camera::reveal(camera, at.expand(Point::new(gap, gap)), self.area());
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         Status::Submitted
+    }
+
+    /// The cards of these numbers, where they point at each or have chosen it.
+    fn cards_named(&self, refs: &[&str], turn: &Turn) -> Option<Vec<Selection>> {
+        let each = refs.iter().map(|reference| {
+            let card = turn.view.get(self, reference, &turn.selected)?;
+            let meant = turn.view.is_pointed(card)
+                || turn.selected.iter().any(|s| s.card == card)
+                || turn.view.get(self, "this", &turn.selected) == Some(card);
+            if !meant || turn.page.is_some_and(|page| page != card) {
+                return None;
+            }
+            Some(Selection {
+                card,
+                changed: *self.store.state.canvas.bindings.cards.get(&card)?,
+                quote: None,
+            })
+        });
+        each.collect()
     }
 
     fn act_live(
@@ -617,6 +678,7 @@ impl Shell {
         }
         match action {
             Action::Answer => return self.answer_live(&turn.view, text, cx),
+            Action::Hide => return self.hide_spoken(text, turn.page, cx),
             Action::Save | Action::Coding | Action::Assign => {
                 return self.propose_voice(action, text, w, cx)
             }
@@ -697,46 +759,29 @@ impl Shell {
             Action::Task => self.voice_task(&text.replace('\n', " "), cx),
             Action::Arrange => return self.arrange_live(text, &turn, w, cx),
             Action::Read | Action::Agent => {
-                if crate::shell::watch::request(text).is_some() {
+                let (refs, text) = points::named(text);
+                if text.is_empty() || crate::shell::watch::request(text).is_some() {
                     return Status::Unavailable;
                 }
-                let mut text = text;
-                if action == Action::Read {
-                    let reference = if let Some((id, question)) =
-                        text.split_once('\n').filter(|(id, _)| id.starts_with('@'))
-                    {
-                        text = question;
-                        Some(id)
-                    } else if turn.selected.is_empty() {
-                        Some("this")
-                    } else {
-                        None
-                    };
-                    if let Some(reference) = reference {
-                        let Some(card) = turn.view.get(self, reference, &turn.selected) else {
-                            return Status::Unavailable;
-                        };
-                        if turn.page.is_some_and(|page| page != card)
-                            || !(turn.selected.iter().any(|x| x.card == card)
-                                || turn.view.get(self, "this", &turn.selected) == Some(card))
-                            || text.trim().is_empty()
-                            || crate::shell::watch::request(text).is_some()
-                        {
-                            return Status::Unavailable;
-                        }
-                        let Some(&changed) = self.store.state.canvas.bindings.cards.get(&card)
-                        else {
-                            return Status::Unavailable;
-                        };
-                        turn.selected = vec![Selection {
-                            card,
-                            changed,
-                            quote: None,
-                        }];
-                    }
-                } else {
+                let (pieces, mut cards): (Vec<_>, Vec<_>) =
+                    refs.into_iter().partition(|r| r.starts_with('#'));
+                let Some(meant) = self.meant(turn.page, &pieces) else {
+                    return Status::Unavailable;
+                };
+                if !pieces.is_empty() {
+                    // They mean these, whatever is selected.
+                    turn.quote = None;
+                } else if action == Action::Agent && cards.is_empty() {
                     turn.quote = None;
                     turn.selected.clear();
+                } else if cards.is_empty() && turn.selected.is_empty() {
+                    cards.push("this");
+                }
+                if !cards.is_empty() {
+                    let Some(named) = self.cards_named(&cards, &turn) else {
+                        return Status::Unavailable;
+                    };
+                    turn.selected = named;
                 }
                 if action == Action::Read && turn.selected.is_empty() {
                     return Status::Unavailable;
@@ -749,15 +794,35 @@ impl Shell {
                     }
                 }
                 let serial = self.question_serial;
-                if !self.replies(text, w, cx) {
-                    let about = (turn.selected, false, self.aside_out());
+                if self.aside_out() {
+                    // Who is named there gets it only after a look.
+                    if self.hands_on(text).is_some() {
+                        return Status::Unavailable;
+                    }
+                    self.voice.meant = meant;
+                    self.converse(Some((text.to_owned(), Whose::Put)), w, cx);
+                    self.voice.meant = Default::default();
+                } else if !self.replies(text, w, cx) {
+                    if let (Some(quote), Some(first)) = (meant.quote, turn.selected.first_mut()) {
+                        first.quote = Some(quote);
+                    }
+                    let about = With {
+                        selected: turn.selected,
+                        aside: self.aside_out(),
+                        picked: meant.picked,
+                        ..Default::default()
+                    };
                     self.begin_agent(text.to_owned(), None, about, w, cx);
                 }
                 if self.question_serial == serial {
                     return Status::Unavailable;
                 }
                 if let Some(active) = &mut self.voice.live {
-                    active.answer = Some(self.question_serial)
+                    let line = active.line.clone();
+                    active.answer = Some(self.question_serial);
+                    if self.voice_here() {
+                        line.update(cx, |l, _| l.taken());
+                    }
                 }
             }
 

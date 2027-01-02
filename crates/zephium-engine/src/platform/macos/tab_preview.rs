@@ -6,8 +6,10 @@ use objc2_web_kit::WKSnapshotConfiguration;
 use std::{cell::RefCell, ffi::c_void, panic::AssertUnwindSafe, ptr::NonNull};
 use wry::WebViewExtMacOS;
 
-const LIMIT: usize = 80 * 1024;
-pub(super) const MAX_SIDE: usize = 480;
+/// The store takes no more for a picture of a page.
+const LIMIT: usize = 128 * 1024;
+/// A page stands this wide on a canvas that is seen at its own size.
+const MAX_SIDE: usize = 1024;
 
 #[link(name = "ImageIO", kind = "framework")]
 unsafe extern "C-unwind" {
@@ -126,7 +128,12 @@ fn encode_image(cg: &CGImage, quality: Option<f64>) -> Option<Vec<u8>> {
     (finalized && !bytes.is_empty()).then_some(bytes)
 }
 
-pub(super) fn snapshot_width(size: objc2_foundation::NSSize, scale: f64) -> Option<f64> {
+/// So wide that no side has more than `most` pixels.
+pub(super) fn snapshot_width(
+    size: objc2_foundation::NSSize,
+    scale: f64,
+    most: usize,
+) -> Option<f64> {
     if ![size.width, size.height, scale]
         .iter()
         .all(|v| v.is_finite() && *v > 0.0)
@@ -134,7 +141,7 @@ pub(super) fn snapshot_width(size: objc2_foundation::NSSize, scale: f64) -> Opti
         return None;
     }
     // WebKit rounds the snapshot's dimensions to backing pixels.
-    let side = (MAX_SIDE - 2) as f64;
+    let side = (most - 2) as f64;
     let fit = (side / (size.width.max(size.height) * scale)).min(1.0);
     let pixels = (size.width * scale * fit).floor();
     if pixels < 1.0 {
@@ -254,7 +261,7 @@ pub(crate) fn capture(
         }
         return snapshot(&page, &configuration, done, |cg| encode_image(cg, None));
     }
-    let Some(width) = snapshot_width(bounds.size, scale) else {
+    let Some(width) = snapshot_width(bounds.size, scale, MAX_SIDE) else {
         done(None);
         return;
     };

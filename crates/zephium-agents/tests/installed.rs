@@ -1,3 +1,6 @@
+//! Starts every coding agent that is installed here, on the person's own plan.
+//! It runs only where somebody asks for that by name, with
+//! `ZEPHIUM_REAL_AGENTS=1`, and never by accident.
 #![cfg(any(target_os = "macos", windows))]
 
 use std::time::Duration;
@@ -7,6 +10,10 @@ use zephium_agents::*;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "uses the person's installed agents and plan"]
 async fn one_short_turn_each() {
+    if std::env::var_os("ZEPHIUM_REAL_AGENTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: ZEPHIUM_REAL_AGENTS=1 is not set");
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     #[cfg(target_os = "macos")]
     install_process_groups(&root.path().join("groups")).unwrap();

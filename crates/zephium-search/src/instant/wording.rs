@@ -1,4 +1,4 @@
-use super::figures::{bare, marks, written};
+use super::figures::{marks, written};
 use super::*;
 
 fn place(name: &str, index: usize) -> String {
@@ -65,10 +65,39 @@ fn cents(n: i64) -> String {
 }
 
 impl InstantAnswer {
+    /// A sum in the money the person pays with, as round as a rate of another
+    /// day allows, and written as they do: "2,540 zł".
+    pub fn rough(&self) -> Option<String> {
+        let Self::Currency {
+            number,
+            code,
+            as_of,
+        } = self
+        else {
+            return None;
+        };
+        let sum: f64 = number.parse().ok()?;
+        let step = 10f64.powi((sum.abs().max(1.).log10().floor() as i32 - 2).max(0));
+        let said = Self::Currency {
+            number: format!("{:.0}", (sum / step).round() * step),
+            code: code.clone(),
+            as_of: *as_of,
+        };
+        let said = said.local();
+        let said = said.split(" · ").next()?;
+        let home = crate::Home::get().filter(|home| home.currency == *code);
+        let sign = home.and_then(|home| home.signs.into_iter().next());
+        Some(said.replace(code, sign.as_deref().unwrap_or(code)))
+    }
+
     /// In the person's language, with the numbers as their region writes them.
     pub fn local(&self) -> String {
+        self.local_with(marks())
+    }
+
+    fn local_with(&self, marks: (char, char)) -> String {
         let locale = sys_locale::get_locale();
-        self.worded(locale.as_deref().unwrap_or("en"), false, marks())
+        self.worded(locale.as_deref().unwrap_or("en"), false, marks)
     }
     /// The window can request the underlying precision on expansion. Without
     /// a region, the language says how numbers look.
@@ -231,7 +260,9 @@ pub struct Quick {
 
 impl InstantAnswer {
     pub fn quick(&self, input: &str) -> Quick {
-        let local = self.local();
+        let marks = marks();
+        let local = self.local_with(marks);
+        let bare = |number: &str| number.replace('.', &marks.0.to_string());
         let mut card = Quick {
             from: None,
             label: String::new(),
@@ -283,7 +314,7 @@ impl InstantAnswer {
                         } else {
                             unit.to_owned()
                         };
-                        Some(format!("{} {label}", written(&number, marks())))
+                        Some(format!("{} {label}", written(&number, marks)))
                     })
                     .unwrap_or_else(|| input.trim().to_owned());
                 card.from = Some(("From".into(), source));
@@ -306,9 +337,9 @@ impl InstantAnswer {
             // Not cut out of the sentence: a region may put a space inside a
             // number.
             Self::Tip { tip, total } => {
-                card.from = Some(("Tip".into(), written(&cents(*tip), marks())));
+                card.from = Some(("Tip".into(), written(&cents(*tip), marks)));
                 card.label = "Total".into();
-                card.value = written(&cents(*total), marks());
+                card.value = written(&cents(*total), marks);
                 card.copy = bare(&cents(*total));
             }
             Self::Sum(s) => card.copy = bare(&s.trim_start_matches("≈ ").replace('−', "-")),

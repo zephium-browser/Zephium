@@ -2051,6 +2051,14 @@ impl EngineHost {
             builder = builder.with_user_agent(crate::platform::imp::safari_user_agent());
         }
 
+        #[cfg(target_os = "windows")]
+        let clicks = super::downloads::Click::default();
+        #[cfg(windows)]
+        let download_gate = self
+            .downloads
+            .as_ref()
+            .filter(|_| !workflow)
+            .map(Rc::downgrade);
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let capture = super::page_open::SelectionMenu::new(
             partition,
@@ -2132,8 +2140,7 @@ impl EngineHost {
                     ))
                     .with_geolocation_handler(super::panels::location(location));
             }
-            let observe_clicks = self.downloads.is_some() && !workflow;
-            let clicks = super::downloads::Click::default();
+            let observe_clicks = download_gate.is_some();
             let resource_save = Rc::new(super::page_open::ResourceSave::default());
             {
                 let menu_permit = event_permit.clone();
@@ -2155,7 +2162,7 @@ impl EngineHost {
                     admitted
                 });
             }
-            if let Some(downloads) = self.downloads.as_ref().filter(|_| !workflow) {
+            if let Some(downloads) = download_gate.clone() {
                 let click = clicks.clone();
                 let save = resource_save.clone();
                 let save_permit = event_permit.clone();
@@ -2171,7 +2178,6 @@ impl EngineHost {
                         );
                     save.authorize(&save_navigation, foreground)
                 });
-                let downloads = Rc::downgrade(downloads);
                 let download_permit = event_permit.clone();
                 let download_intent = download_surface_intent.clone();
                 let download_navigation = navigation.clone();
@@ -2222,6 +2228,7 @@ impl EngineHost {
             if let Some(environment) = cached_environment {
                 builder = builder.with_environment(environment);
             }
+            let observed = clicks.clone();
             let early = starting.clone();
             let init_step = step.clone();
             builder = builder.with_controller_initialization_hook(move |environment, core| {
@@ -2232,7 +2239,7 @@ impl EngineHost {
                 crate::reputation::configure(core)?;
                 if observe_clicks {
                     init_step.set("download");
-                    clicks.observe(core)?;
+                    observed.observe(core)?;
                 }
                 init_step.set("view-init");
                 Ok(())
@@ -2698,6 +2705,8 @@ impl EngineHost {
         #[cfg(target_os = "windows")]
         {
             use wry::WebViewBuilderExtWindows;
+            builder =
+                builder.with_deferred_controller_hide(crate::platform::imp::preview::after_conceal);
             let Ok(host) = self.chrome.host(id.get(), native_popup) else {
                 if report_failure {
                     event_permit.emit(&self.sink, EngineEvent::ViewCreationFailed { id: id.get() });
@@ -2707,6 +2716,7 @@ impl EngineHost {
             if let Some(host) = host {
                 builder = builder.with_composition_host(host);
             }
+            clicks.hear(self.chrome.press(id.get()));
         }
         #[cfg(any(windows, target_os = "macos"))]
         let _construction = crate::ViewConstruction::begin()?;
@@ -3107,6 +3117,16 @@ impl EngineHost {
             // with the built-in one off, WebView2 commits a blank document.
             if unsafe { view.webview().Settings() }
                 .and_then(|settings| unsafe {
+                    // Wry has installed both the default denial and DownloadStarting.
+                    // Only a controller with that gate may pass the native limiter.
+                    #[cfg(all(debug_assertions, feature = "check-app"))]
+                    let download_gate = download_gate.filter(|_| !voice_check);
+                    if let Some(gate) = download_gate {
+                        let permit = event_permit.clone();
+                        super::site_permissions::route_downloads(&view.webview(), move || {
+                            gate.upgrade().is_some() && permit.active_token().is_some()
+                        })?;
+                    }
                     super::panels::screen(
                         &view.webview(),
                         panels.clone().filter(|_| card_location),
@@ -3299,6 +3319,8 @@ impl EngineHost {
                 }
             };
         #[cfg(target_os = "windows")]
+        let preview = crate::platform::imp::preview::Preview::attach(&view);
+        #[cfg(windows)]
         let process_failure_permit = crash_permit.clone();
         #[cfg(target_os = "windows")]
         let (responsiveness_permit, responsiveness_id, responsiveness_sink) =
@@ -3725,6 +3747,12 @@ impl EngineHost {
             suspend_deadline: None,
             #[cfg(target_os = "windows")]
             suspend_attempt: None,
+            #[cfg(windows)]
+            preview,
+            #[cfg(all(windows, debug_assertions, feature = "measure"))]
+            last_show: Rc::default(),
+            #[cfg(all(windows, debug_assertions, feature = "measure"))]
+            last_suspend: Cell::new(None),
             #[cfg(target_os = "windows")]
             results_capture: None,
             site_scope,
@@ -4335,7 +4363,6 @@ pub(super) fn raw_content_permission_on(
         | Kind::Midi
         | Kind::Sensors
         | Kind::LocalFonts
-        | Kind::AutomaticDownloads
             if windows =>
         {
             wry::PermissionResponse::Prompt

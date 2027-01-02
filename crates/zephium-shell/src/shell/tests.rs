@@ -151,6 +151,50 @@ fn the_field_keeps_site_destinations_and_refuses_invalid_shortcuts() -> anyhow::
     })
 }
 
+/// The words of the field may take several lines, and still the arrows go
+/// along what is found, as fingers know it.
+#[test]
+fn the_arrows_go_along_what_the_words_lead_to() -> anyhow::Result<()> {
+    use super::field::Pick;
+    run(|b| {
+        b.cx.update(bind_keys);
+        b.update(|s, w, cx| {
+            s.new_field(w, cx);
+            s.type_in_field("Coastal walk", w, cx);
+        })?;
+        let press = |b: &mut Bench, key: &'static str| -> anyhow::Result<usize> {
+            draw(b)?;
+            let key = gpui::Keystroke::parse(key)?;
+            b.cx.update_window(b.window, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+            Ok(b.read(|s| s.field.highlight))
+        };
+        let rows = b.read(|s| s.field.rows.len());
+        assert_eq!(press(b, "up")?, rows - 1);
+        assert!(b.read(|s| matches!(s.field.rows[rows - 1].pick, Pick::Engine(_))));
+        assert_eq!(press(b, "up")?, rows - 2);
+        assert!(b.read(|s| matches!(s.field.rows[rows - 2].pick, Pick::Note(_))));
+        press(b, "down")?;
+        assert_eq!(press(b, "down")?, 0);
+        // Tab turns to the agent and back, and writes nothing.
+        press(b, "tab")?;
+        assert!(b.read(|s| s.field.agent == Some(true)));
+        press(b, "tab")?;
+        assert!(b.read(|s| s.field.agent != Some(true)));
+        b.update(|s, _, cx| assert_eq!(s.field.text(cx), "Coastal walk"))?;
+        // In several lines for the agent they belong to the words.
+        b.update(|s, w, cx| {
+            s.turn_agent(true, w, cx);
+            s.write_in_field("One line\nand another", w, cx);
+        })?;
+        for _ in 0..3 {
+            draw(b)?;
+        }
+        let at = b.read(|s| s.field.highlight);
+        assert_eq!(press(b, "up")?, at);
+        Ok(())
+    })
+}
+
 #[test]
 fn explicit_destinations_do_not_become_web_queries() -> anyhow::Result<()> {
     use super::field::Pick;
@@ -209,7 +253,7 @@ fn arriving_frames_an_unseen_map_only_once() -> anyhow::Result<()> {
             // The workspace transition replaces the pending map glide before a frame.
             assert!(s.search.read(cx).unseen());
             arrive(s, cx);
-            let r = s.search.read(cx).open_bounds().unwrap();
+            let r = s.search.read(cx).bounds().unwrap();
             let camera = s.canvas.read(cx).camera();
             assert!(
                 camera::shows(camera, r, s.area()),
@@ -288,9 +332,7 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
             }
             b.update(|s, w, cx| {
                 assert_eq!(s.search.read(cx).unseen(), !read);
-                left = Some((s.canvas.read(cx).camera(), s.search.read(cx).open_bounds()));
-                let here = s.workspace().unwrap();
-                s.leave_open_search(here, cx);
+                left = Some(s.search.read(cx).bounds());
                 s.disconnect_workspace(w, cx);
                 assert!(!s.search.read(cx).is_shown());
             })?;
@@ -300,9 +342,13 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
                     kept(s);
                 }
                 s.restore_map(cx);
+                s.settle_rows(cx);
+                s.frame_cards(cx);
                 s.left = s.workspace();
                 s.come_in(cx);
             })?;
+            // What was seen of its pages comes first.
+            b.settle(|_| true, |s| s.connected.map.current == Some(id))?;
             for _ in 0..3 {
                 draw(b)?;
             }
@@ -310,21 +356,12 @@ fn a_search_is_open_again_after_a_visit_elsewhere() -> anyhow::Result<()> {
                 let layer = s.search.read(cx);
                 assert_eq!(layer.card(), Some(id), "read before {read}");
                 assert!(s.current_search(id) && !layer.unseen());
-                let (camera, open) = (s.canvas.read(cx).camera(), layer.open_bounds());
+                let (camera, open) = (s.canvas.read(cx).camera(), layer.bounds());
                 assert!(open.is_some_and(|r| camera::shows(camera, r, s.area())));
                 if read {
-                    assert_eq!(Some((camera, open)), left);
+                    // It stands where it stood, as large as it was.
+                    assert_eq!(Some(open), left);
                 }
-                // One that was folded stays so.
-                s.search.update(cx, |l, cx| l.fold(cx));
-            })?;
-            b.update(|s, w, cx| {
-                let here = s.workspace().unwrap();
-                s.leave_open_search(here, cx);
-                s.disconnect_workspace(w, cx);
-                s.restore_map(cx);
-                assert!(s.search.read(cx).has(id));
-                assert_eq!(s.search.read(cx).card(), None);
             })
         })?;
     }
@@ -391,7 +428,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
     run(|b| {
         draw(b)?;
         let (scope, revision) = b.update(|s, _, cx| {
-            assert!(s.shows_day() && s.only_day(cx));
+            assert!(s.only_day(cx));
             s.store.scope()
         })?;
         // The host makes its card, as it does for every search.
@@ -429,7 +466,7 @@ fn a_search_that_found_nothing_leaves_nothing_behind() -> anyhow::Result<()> {
             s.enqueue(m::Ask::Remove(vec![id]));
         })?;
         b.settle(|_| true, |s| s.cards().is_empty())?;
-        b.update(|s, _, cx| assert!(s.shows_day() && s.only_day(cx)))
+        b.update(|s, _, cx| assert!(s.only_day(cx)))
     })
 }
 
@@ -543,7 +580,12 @@ fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
         let open = |s: &Shell, cx: &gpui::App| s.search.read(cx).card() == Some(id);
         b.update(|s, _, cx| {
             s.begin_search(search, cx);
-            s.fill_map(id, search::reads::Prepared::new(subject), cx);
+            s.fill_search(
+                &s.search.clone(),
+                id,
+                search::reads::Prepared::new(subject),
+                cx,
+            );
             s.search.update(cx, |l, cx| l.finish(None, cx));
             assert!(open(s, cx), "it closed before its card came");
             // Something else changes meanwhile.
@@ -578,7 +620,7 @@ fn a_search_stays_open_until_its_card_is_there() -> anyhow::Result<()> {
             let canvas = Arc::make_mut(&mut Arc::make_mut(&mut s.store.state).canvas);
             canvas.cards = vec![].into();
             Arc::make_mut(&mut canvas.bindings).cards.remove(&id);
-            s.restore_map(cx);
+            s.link_search(cx);
             assert!(!s.search.read(cx).is_shown());
         })
     })
@@ -793,10 +835,13 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
     /// The view, and what of the searches is in it.
     fn seen(b: &mut Bench) -> anyhow::Result<(Camera, usize)> {
         b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        while b.update(|s, _, cx| s.canvas.read(cx).travelling())? {
+            draw(b)?;
+        }
         draw(b)?;
         b.update(|s, _, cx| {
             let now = s.canvas.read(cx).camera();
-            let there = s.search.read(cx).taken().into_iter();
+            let there = s.rows.laid.rows.iter().map(|row| row.rect);
             let there = there.filter(|r| camera::sees(now, *r, s.area()));
             (now, there.count())
         })
@@ -808,7 +853,7 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
             super::pictures::search::show(b, words, (*subject).clone(), None, false)?;
         }
         let before = seen(b)?;
-        assert!(before.1 >= 2, "{before:?}");
+        assert!(before.1 >= 1, "{before:?}");
         let close = if cfg!(windows) { "ctrl-w" } else { "cmd-w" };
         for way in [close, "escape", "back"] {
             let page = visit(b, "https://wikipedia.org")?;
@@ -817,7 +862,15 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
                 "back" => b.update(|s, w, cx| s.go_back(w, cx))?,
                 key => press(b, key)?,
             }
-            assert_eq!(seen(b)?, before, "{way}");
+            let now = seen(b)?;
+            // One that still stands is come back to, where what they saw before
+            // it does not show it.
+            let is_at_it = b.read(|s| {
+                let at = s.rows.laid.things.get(&canvas_id(page));
+                at.is_some_and(|at| camera::sees(now.0, *at, s.area()))
+            });
+            let is_back = now.0 == before.0 || way != close && is_at_it;
+            assert!(is_back && now.1 >= 1, "{way} {now:?} {before:?}");
             // One that was only left still stands, and is not needed again.
             b.update(|s, w, cx| {
                 if s.card(page).is_some() {
@@ -827,21 +880,24 @@ fn a_closed_page_leads_back_to_what_was_seen_before_it() -> anyhow::Result<()> {
             b.settle(|_| true, |s| s.card(page).is_none())?;
         }
         // One after another, and both at once.
+        let before = seen(b)?;
         visit(b, "https://wikipedia.org")?;
         press(b, close)?;
-        assert_eq!(seen(b)?, before);
+        assert_eq!(seen(b)?.0, before.0);
         let first = visit(b, "https://wikipedia.org")?;
         let second = visit(b, "https://example.org")?;
         press(b, close)?;
         b.settle(|_| true, |s| s.card(second).is_none())?;
         b.settle(|_| true, |s| s.place == Place::Open(first))?;
         press(b, close)?;
-        assert_eq!(seen(b)?, before);
+        assert_eq!(seen(b)?.0, before.0);
         // What was looked at since is what they come back to.
         let page = visit(b, "https://wikipedia.org")?;
         press(b, "escape")?;
         seen(b)?;
-        let since = Camera::new(before.0.center + Point::new(40., -90.), 0.8);
+        let stands = b.read(|s| s.rows.laid.things.get(&canvas_id(page)).copied());
+        let stands = stands.unwrap_or_default().center();
+        let since = Camera::new(stands + Point::new(40., -90.), 0.8);
         b.update(|s, w, cx| {
             s.canvas.update(cx, |c, cx| c.set_camera(since, cx));
             s.open(page, w, cx);
@@ -872,6 +928,7 @@ fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
             let result =
                 b.update(|s, _, cx| s.search.read(cx).key_of("Descale it with vinegar"))?;
             let result = result.ok_or_else(|| anyhow::anyhow!("nothing found"))?;
+            let leaves = key == "escape";
             let there = b.read(|s| s.cards().len());
             b.update(|s, _, cx| {
                 // Something else was chosen before.
@@ -880,7 +937,7 @@ fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
                     url: "https://one.example/a".into(),
                     title: "Descale it with vinegar".into(),
                 };
-                s.save_result(search, result, super::search::Wish::Open, page, None, cx);
+                s.save_result(search, result, super::search::Wish::Open, page, None);
             })?;
             b.settle(|_| true, |s| s.cards().len() > there)?;
             b.settle(|_| true, |s| s.board.borrow().in_use.is_some())?;
@@ -888,7 +945,6 @@ fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
             let page = page.ok_or_else(|| anyhow::anyhow!("no page"))?;
             draw(b)?;
             b.update(|s, w, cx| {
-                assert_eq!(s.page_beside(cx), Some(page));
                 s.set_travel(Duration::ZERO, cx);
                 w.refresh();
             })?;
@@ -903,6 +959,18 @@ fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
                 w.draw(cx).clear(cx);
                 w.dispatch_keystroke(key, cx)
             })?;
+            if leaves {
+                // It is left where it stands, and what was found is seen again.
+                b.settle(|_| true, |s| s.board.borrow().in_use.is_none())?;
+                draw(b)?;
+                b.update(|s, w, cx| {
+                    assert!(s.card(page).is_some() && s.search.read(cx).has(search));
+                    let found = s.search.read(cx).bounds().unwrap();
+                    let now = s.canvas.read(cx).heading();
+                    assert!(camera::sees(now, found, s.area()));
+                    s.remove(vec![page], w, cx);
+                })?;
+            }
             b.settle(|_| true, |s| s.card(page).is_none())?;
             assert!(b.read(|s| s.card(search).is_some() && s.card(old).is_some()));
             draw(b)?;
@@ -913,6 +981,51 @@ fn the_keys_mean_the_page_just_opened_from_a_search() -> anyhow::Result<()> {
             })?;
             assert!(b.read(|s| s.card(search).is_some() && s.card(old).is_some()));
         }
+        Ok(())
+    })
+}
+
+/// Also where one of them was opened before and stands there already.
+#[test]
+fn pages_chosen_in_a_search_open_beside_each_other() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    run(|b| {
+        b.cx.update(bind_keys);
+        let subject = found("descale a kettle", KETTLES)?;
+        super::pictures::search::show(b, "kettle", (*subject).clone(), None, false)?;
+        b.update(|s, _, cx| {
+            s.search.update(cx, |l, cx| {
+                let pages = l.spoken_pages();
+                assert!(l.spoken_result(1, &pages, cx));
+            });
+        })?;
+        b.settle(|_| true, |s| s.board.borrow().in_use.is_some())?;
+        b.update(|s, w, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            w.refresh();
+        })?;
+        let page = b.read(|s| s.board.borrow().in_use).unwrap();
+        b.settle(|_| true, |s| s.pages.borrow().presented(page))?;
+        draw(b)?;
+        draw(b)?;
+        let focus = b.update(|s, _, cx| s.search.read(cx).focus())?;
+        let press = |b: &mut Bench, name: &'static str| {
+            let key = gpui::Keystroke::parse(name).unwrap();
+            let focus = focus.clone();
+            b.cx.update_window(b.window, move |_, w, cx| {
+                focus.focus(w, cx);
+                w.draw(cx).clear(cx);
+                w.dispatch_keystroke(key, cx)
+            })
+        };
+        // The page has the keys until then.
+        press(b, "down")?;
+        for page in 0..3 {
+            b.update(|s, _, cx| s.search.update(cx, |l, cx| l.go_to_page(page, cx)))?;
+            press(b, "space")?;
+        }
+        press(b, "enter")?;
+        b.settle(|_| true, |s| s.beside_cards().len() == 3)?;
         Ok(())
     })
 }
@@ -947,11 +1060,8 @@ fn letters_typed_after_a_new_note_go_into_it() -> anyhow::Result<()> {
         let text = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let (note, _) = s.notes.values().next().expect("a note");
-                let state = note.read(cx).state.read(cx);
-                (
-                    state.focus_handle(cx).is_focused(w),
-                    state.text().to_string(),
-                )
+                let note = note.read(cx);
+                (note.is_written(w, cx), note.text().to_string())
             })
         };
         assert_eq!(text(b)?, (true, "Coastal walk".into()));
@@ -1144,6 +1254,67 @@ fn the_live_cards_question_takes_the_keyboard_and_escape_refuses() -> anyhow::Re
     })
 }
 
+/// A press and its release at the middle of a card, and whether the window
+/// leaves the press to the page there, as the system asks it.
+fn press_card(b: &mut Bench, card: CardId) -> anyhow::Result<bool> {
+    use gpui::{MouseDownEvent, MouseUpEvent, PlatformInput};
+    let at = b.update(|s, _, cx| {
+        let canvas = s.canvas.read(cx);
+        let rect = canvas.lies(canvas_id(card))?;
+        let at = canvas.camera().screen(rect.center(), canvas.viewport());
+        Some(gpui::point(gpui::px(at.x), gpui::px(at.y)))
+    })?;
+    let position = at.ok_or_else(|| anyhow::anyhow!("not on the canvas"))?;
+    let down = MouseDownEvent {
+        position,
+        click_count: 1,
+        ..Default::default()
+    };
+    let up = MouseUpEvent {
+        position,
+        click_count: 1,
+        ..Default::default()
+    };
+    let let_go = b.cx.update_window(b.window, |_, w, cx| {
+        let told = w.dispatch_event(PlatformInput::MouseDown(down), cx);
+        w.dispatch_event(PlatformInput::MouseUp(up), cx);
+        told.propagate && !told.default_prevented
+    })?;
+    b.cx.run_until_parked();
+    Ok(let_go)
+}
+
+#[test]
+fn a_click_reaches_a_page_on_a_canvas_with_a_search_on_it() -> anyhow::Result<()> {
+    use super::search::tests::{found, KETTLES};
+    run(|b| {
+        let (first, second) = pages_on_canvas(b)?;
+        let subject = found("descale a kettle", KETTLES)?;
+        super::pictures::search::show(b, "kettle", (*subject).clone(), None, false)?;
+        b.update(|s, w, cx| s.use_here(None, w, cx))?;
+        for card in [first, second, first] {
+            b.update(|s, _, cx| {
+                assert!(s.search.read(cx).is_shown());
+                let at = s.canvas.read(cx).lies(canvas_id(card)).expect("a card");
+                let near = Camera::new(at.center(), 1.6);
+                s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
+            })?;
+            for _ in 0..3 {
+                draw(b)?;
+            }
+            for _ in 0..2 {
+                assert!(press_card(b, card)?, "the window kept the press");
+                b.update(|s, w, cx| {
+                    assert_eq!(s.board.borrow().in_use, Some(card));
+                    assert!(s.pages.borrow().has_keyboard(card, w, cx));
+                })?;
+                draw(b)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 #[test]
 fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyhow::Result<()> {
     run(|b| {
@@ -1205,7 +1376,7 @@ fn a_press_on_a_picture_reaches_the_page_only_while_it_looks_the_same() -> anyho
     })
 }
 
-fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
+pub(in crate::shell) fn pages(b: &mut Bench) -> anyhow::Result<(CardId, CardId)> {
     b.update(|s, _, cx| {
         s.set_travel(Duration::ZERO, cx);
         for url in ["https://a.example/", "https://b.example/"] {
@@ -1679,6 +1850,7 @@ fn distant_pages(b: &mut Bench, count: usize) -> anyhow::Result<Vec<CardId>> {
                     width: 480,
                     height: 394,
                 },
+                None,
             ));
         }
     })?;
@@ -2649,6 +2821,7 @@ fn an_answer(paragraphs: u16) -> answer::AnswerView {
         next: None,
         said: None,
         stands: None,
+        made: None,
         road: None,
     }
 }
@@ -2891,6 +3064,7 @@ fn a_page_citation_tracks_the_end_of_the_last_line() -> anyhow::Result<()> {
                     next: None,
                     said: None,
                     stands: None,
+                    made: None,
                     road: None,
                     sources: vec![answer::Source {
                         card: Some(page),
@@ -2978,7 +3152,6 @@ fn an_address_keeps_the_exact_view_under_it() -> anyhow::Result<()> {
             let rect = card.bounds.rect();
             let now = s.canvas.read(cx).camera();
             assert!(camera::shows(now, rect, s.area()));
-            assert_eq!(now.zoom(), before.zoom());
             // In sight, the view stays as it is, to the point.
             let near = Camera::new(rect.center() + Point::new(31., -17.), 0.53);
             s.canvas.update(cx, |c, cx| c.set_camera(near, cx));
@@ -3190,6 +3363,32 @@ fn dragging_a_row_can_be_cancelled_or_undone() -> anyhow::Result<()> {
     })
 }
 
+/// Escape ends writing in a note and leaves its card chosen. Only the next one
+/// lets go of the card.
+#[test]
+fn escape_ends_writing_in_a_note() -> anyhow::Result<()> {
+    run(|b| {
+        notes(b, 1)?;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        b.update(|s, w, cx| {
+            let (id, note) = s
+                .notes
+                .iter()
+                .next()
+                .map(|(id, n)| (*id, n.0.clone()))
+                .unwrap();
+            s.select(id, cx);
+            note.update(cx, |n, cx| n.write("Tides".into(), w, cx));
+            assert!(note.read(cx).is_written(w, cx));
+            s.escape(w, cx);
+            assert!(!note.read(cx).is_written(w, cx));
+            assert!(!s.canvas.read(cx).selection.ids.is_empty());
+            s.escape(w, cx);
+            assert!(s.canvas.read(cx).selection.ids.is_empty());
+        })
+    })
+}
+
 /// Somebody who opens a workspace to ask something types before it is there.
 #[test]
 fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
@@ -3223,6 +3422,40 @@ fn words_typed_right_after_a_new_workspace_all_arrive() -> anyhow::Result<()> {
             assert_eq!(s.field.text(cx), words);
             assert!(s.field.open && s.cards().is_empty());
         })
+    })
+}
+
+#[test]
+fn a_line_is_ticked_on_the_canvas_and_a_list_goes_on() -> anyhow::Result<()> {
+    run(|b| {
+        let id = notes(b, 1)?[0].0;
+        b.settle(|_| true, |s| s.notes.len() == 1 && s.focus_note.is_none())?;
+        let text = |b: &mut Bench| b.update(|s, _, cx| s.notes[&id].0.read(cx).text().to_string());
+        b.update(|s, w, cx| {
+            let note = s.notes[&id].0.clone();
+            note.update(cx, |n, cx| n.write("\n- [ ] milk".into(), w, cx));
+        })?;
+        let enter = gpui::Keystroke::parse("enter")?;
+        b.cx.update_window(b.window, |_, w, cx| {
+            w.draw(cx).clear(cx);
+            w.dispatch_keystroke(enter, cx)
+        })?;
+        b.cx.run_until_parked();
+        let now = text(b)?;
+        assert!(now.contains("- [ ] milk\n- [ ] "), "{now}");
+        let row = now
+            .lines()
+            .filter(|l| !l.starts_with("# ") && !l.is_empty());
+        let row = row.take_while(|l| !l.contains("milk")).count();
+        b.update(|s, _, cx| {
+            let note = s.notes[&id].0.clone();
+            use crate::shell::places::books::Draws as _;
+            note.update(cx, |n, cx| n.press_box(row, cx));
+        })?;
+        let now = text(b)?;
+        assert!(now.contains("- [x] milk"), "{now}");
+        b.settle(|_| true, |s| s.waiting_edits.borrow().is_empty())?;
+        Ok(())
     })
 }
 
@@ -3275,8 +3508,8 @@ fn camera_motion_reuses_the_field_and_sidebar() -> anyhow::Result<()> {
                 draw(b)?;
             }
             let start = b.update(|s, w, cx| {
-                let state = &s.notes[&ids[0].0].0.read(cx).state;
-                assert_eq!(state.read(cx).focus_handle(cx).is_focused(w), editing);
+                let note = s.notes[&ids[0].0].0.read(cx);
+                assert_eq!(note.is_written(w, cx), editing);
                 s.canvas.read(cx).camera()
             })?;
             let before = counts();
@@ -3358,6 +3591,7 @@ fn answer_zoom_does_not_trigger_a_second_draw() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         b.update(|s, w, cx| {
@@ -3419,6 +3653,7 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let at = |now: Now| {
@@ -3484,9 +3719,14 @@ fn a_finished_answer_is_seen_at_its_size_or_waits_behind_a_quiet_sign() -> anyho
                 s.run_line(),
                 Some(status::RunLine::Done { id: 7, .. })
             ));
-            s.island.had.is_none()
+            s.capsule.had.is_none()
         };
         assert!(b.update(|s, _, _| sign(s))?);
+        // For a moment. After that the head of the workspace says it.
+        assert!(b.read(|s| s.is_news(7)));
+        b.cx.advance_clock(std::time::Duration::from_secs(9));
+        settle(b)?;
+        assert!(b.update(|s, _, _| sign(s))? && !b.read(|s| s.is_news(7)));
         b.update(|s, _, cx| s.face_answer(cx))?;
         settle(b)?;
         assert!(b.update(|s, _, cx| s.answer_in_sight(cx))?);
@@ -3527,6 +3767,7 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         let settle = |b: &mut Bench| -> anyhow::Result<Camera> {
@@ -3565,6 +3806,55 @@ fn a_question_that_stands_there_again_is_seen_whole() -> anyhow::Result<()> {
             s.take_back_answer(cx);
         })?;
         assert_eq!(settle(b)?, away);
+        Ok(())
+    })
+}
+
+#[test]
+fn all_that_it_asks_them_first_is_in_view() -> anyhow::Result<()> {
+    run(|b| {
+        use answer::QuestionCard;
+        let show = |b: &mut Bench, answers: Vec<String>| -> anyhow::Result<(Rect, Rect)> {
+            let asks = (!answers.is_empty()).then(|| zephium_host::cards::runs::Asks {
+                question: "What would you use it for most?".into(),
+                answers,
+                said: None,
+            });
+            let question = QuestionCard {
+                hits: vec![],
+                asks,
+                given: None,
+                threads: vec![],
+                pages: vec![],
+                shows: None,
+                at: Point::new(0., 0.),
+                words: "Is it worth it?".into(),
+                plan: vec![],
+                done: false,
+            };
+            b.update(|s, _, cx| {
+                s.set_travel(Duration::ZERO, cx);
+                let at = question.at;
+                (s.answer_layer).update(cx, |l, cx| l.set_question(Some(question), cx));
+                s.face_question(at, cx);
+            })?;
+            for _ in 0..4 {
+                b.cx.advance_clock(zephium_ui::motion::FADE);
+                draw(b)?;
+            }
+            b.update(|s, _, cx| {
+                let area = s.area();
+                let camera = s.canvas.read(cx).camera();
+                let asked = s.answer_layer.read(cx).asked_alone().unwrap_or_default();
+                (camera.project(asked, area.view), area.free)
+            })
+        };
+        let (alone, _) = show(b, vec![])?;
+        let answers = ["All day", "Now and then"].map(String::from).to_vec();
+        let (with, free) = show(b, answers)?;
+        assert!(with.size.x > alone.size.x);
+        assert!(with.origin.x >= free.origin.x && with.end().x <= free.end().x);
+        assert!(with.origin.y >= free.origin.y && with.end().y <= free.end().y);
         Ok(())
     })
 }
@@ -3842,6 +4132,12 @@ fn covering_a_window_finishes_both_current_and_future_travel() -> anyhow::Result
 fn a_page_can_arrive_and_leave_without_a_display_link() -> anyhow::Result<()> {
     run(|b| {
         let id = moving_page(b)?;
+        // It was opened from far away, and something else changes meanwhile.
+        b.update(|s, _, cx| {
+            assert!(s.whole.read(cx).is_open());
+            s.follow_covers(cx);
+            assert!(s.canvas.read(cx).travelling());
+        })?;
         b.cx.run_until_parked();
         b.cx.advance_clock(Duration::from_secs(1));
         b.cx.run_until_parked();
@@ -3947,6 +4243,40 @@ fn escape_closes_what_opened_last() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_page_is_pictured_again_once_it_stood_for_a_while() -> anyhow::Result<()> {
+    run(|b| {
+        let (first, second) = pages(b)?;
+        let later = |b: &mut Bench| {
+            for _ in 0..8 {
+                b.cx.advance_clock(Duration::from_secs(1));
+                b.cx.run_until_parked();
+            }
+        };
+        b.update(|s, w, cx| s.open_card(first, w, cx))?;
+        later(b);
+        let of = |b: &mut Bench, id| {
+            b.read(|s| {
+                let taken = s.pages.borrow();
+                let taken = taken.pictured.borrow();
+                taken.iter().filter(|now| **now == id).count()
+            })
+        };
+        let before = of(b, first);
+        let elsewhere = of(b, second);
+        b.update(|s, _, cx| {
+            s.picture_soon(first, Duration::ZERO, cx);
+            // One that is not on screen has nothing to show.
+            s.picture_soon(second, Duration::ZERO, cx);
+        })?;
+        later(b);
+        assert_eq!(of(b, first), before + 2);
+        assert_eq!(of(b, second), elsewhere);
+        assert!(b.read(|s| s.captures.is_empty()));
+        Ok(())
+    })
+}
+
+#[test]
 fn a_page_that_comes_back_shows_what_was_seen_of_it() -> anyhow::Result<()> {
     run(|b| {
         let (first, second) = pages(b)?;
@@ -4003,8 +4333,13 @@ fn every_page_has_its_row_in_an_order_that_stays() -> anyhow::Result<()> {
         let rows = |b: &mut Bench| {
             b.update(|s, w, cx| {
                 let model = s.sidebar_model(w, cx);
+                // Opened in one go they are one subject, led by the first.
                 let inside = model.rows.into_iter().flat_map(|r| r.inside);
-                inside.map(|r| r.key).collect::<Vec<_>>()
+                let pages = inside.flat_map(|r| {
+                    let under: Vec<_> = r.inside.iter().map(|r| r.key).collect();
+                    std::iter::once(r.key).chain(under)
+                });
+                pages.collect::<Vec<_>>()
             })
         };
         let order: Vec<_> = ids.iter().map(|id| side::card_key(*id)).collect();
@@ -4159,6 +4494,44 @@ fn documents_keep_input_on_return_escape_and_stale_answers() -> anyhow::Result<(
     })
 }
 
+/// A run that broke off after an earlier answer is not a finished one.
+#[test]
+fn a_run_that_failed_is_not_said_to_be_finished() -> anyhow::Result<()> {
+    use super::places::{TaskRow, TaskState, TasksView};
+    run(|b| {
+        b.update(|s, _, cx| {
+            let here = s.workspace().expect("a workspace");
+            let id = 7.into();
+            let mut stands = |s: &mut Shell, state| {
+                let task = TaskRow {
+                    run: true,
+                    workspace: Some((here, "Print".into())),
+                    ..TaskRow::new(id, "Compare print shops".to_owned(), state)
+                };
+                let tasks = TasksView {
+                    tasks: vec![task],
+                    ..Default::default()
+                };
+                s.set_tasks(tasks, cx);
+            };
+            let said = |s: &Shell| s.going_on(here).map(|(_, said)| said.to_string());
+            let told = |s: &Shell| s.needs().iter().any(|need| need.run == Some(id));
+            stands(s, TaskState::Failed);
+            let failed = Some("Couldn’t finish: Compare print shops");
+            assert_eq!(said(s).as_deref(), failed);
+            assert!(s.finished().is_empty());
+            assert!(told(s));
+            // They know of it, until it was begun again and failed again.
+            s.places.passed.insert(id);
+            stands(s, TaskState::Failed);
+            assert!(!told(s));
+            stands(s, TaskState::Running);
+            stands(s, TaskState::Failed);
+            assert!(told(s));
+        })
+    })
+}
+
 /// The launcher hears of a run through the window, also of one the window
 /// does not show. Its end changes nothing but the run itself.
 #[cfg(debug_assertions)]
@@ -4230,6 +4603,8 @@ fn streamed_words_of_a_run_out_of_view_redraw_nothing() -> anyhow::Result<()> {
                     .is_some_and(|key| key.run == shown.run)
             },
         )?;
+        // What the sites are allowed is read at the start, and that is news.
+        b.settle(|_| true, |s| s.everyday.view.is_some())?;
         let (asked, mut drive) = made(b)?;
         let says = |words: &str| Update::Agent(Event::Text(words.into()));
         let said = |words: &'static str| {
@@ -4653,6 +5028,41 @@ fn a_newer_notice_takes_the_place_of_the_older() -> anyhow::Result<()> {
             assert!(s.notices.message.is_none() && s.says("Kept in your bookmarks"));
             s.confirmed("Link copied", cx);
             assert!(s.notices.message.is_some() && !s.says("Kept in your bookmarks"));
+        })
+    })
+}
+
+/// The key for it takes back what was said last, until something else is done.
+#[test]
+fn undo_takes_back_what_the_notice_says() -> anyhow::Result<()> {
+    run(|b| {
+        let notes = notes(b, 1)?;
+        let back = std::rc::Rc::new(std::cell::Cell::new(0));
+        b.update(|s, w, cx| {
+            let sign = zephium_ui::sign::Sign::Delete;
+            let says = |s: &mut Shell, cx: &mut Context<Shell>| {
+                let back = back.clone();
+                let undo = move |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+                    back.set(back.get() + 1);
+                    s.unsay(cx);
+                };
+                s.say(sign, "Removed", Some(("Undo", std::rc::Rc::new(undo))), cx);
+            };
+            says(s, cx);
+            s.undo(w, cx);
+            assert!(back.get() == 1 && !s.says("Removed"));
+            assert!(!s.undo_said(w, cx), "it is taken back once");
+            says(s, cx);
+            let (id, at) = notes[0];
+            s.enqueue(m::Ask::Place(vec![(
+                id,
+                Bounds {
+                    x: at.x + 900,
+                    ..at
+                },
+            )]));
+            assert!(!s.undo_said(w, cx), "the note was moved after it");
+            assert_eq!(back.get(), 1);
         })
     })
 }

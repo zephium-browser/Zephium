@@ -11,6 +11,8 @@ pub mod motion;
 pub mod outside;
 pub mod pages;
 mod person;
+#[cfg(windows)]
+pub use person::read as read_region;
 mod shell;
 pub mod system;
 #[cfg(all(debug_assertions, feature = "check-app"))]
@@ -21,8 +23,8 @@ pub use shell::measure;
 #[cfg(target_os = "macos")]
 pub use shell::install_menus;
 pub use shell::{
-    actions, answer, ask, bind_keys, civil, downloads, flow, island, places, search, Chrome,
-    Command, SearchAsked, Shell,
+    actions, answer, ask, bind_keys, capsule, civil, downloads, flow, island, places, search,
+    Chrome, Command, SearchAsked, Shell,
 };
 
 /// Leave the current window update before asking the desktop to drain all

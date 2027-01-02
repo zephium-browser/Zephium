@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Direct3D11::{D3D11_RLDO_DETAIL, ID3D11Debug};
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, S_OK},
         Graphics::{
             Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
             Direct3D11::{
@@ -58,7 +58,7 @@ use windows::{
             },
         },
     },
-    core::{HSTRING, Interface},
+    core::{HRESULT, HSTRING, Interface},
 };
 
 use crate::FontRenderingParams;
@@ -77,6 +77,7 @@ enum RenderTargetKind {
     Window {
         hwnd: HWND,
         disable_direct_composition: bool,
+        topmost: bool,
     },
     /// A texture that is read back or discarded, never presented.
     #[cfg(any(test, feature = "headless-renderer"))]
@@ -225,6 +226,7 @@ impl D3D11Renderer {
         hwnd: HWND,
         directx_devices: &DirectXDevices,
         disable_direct_composition: bool,
+        topmost: bool,
         font_rendering_params: FontRenderingParams,
         invalidate_devices: Arc<AtomicBool>,
     ) -> Result<Self> {
@@ -235,6 +237,7 @@ impl D3D11Renderer {
             RenderTargetKind::Window {
                 hwnd,
                 disable_direct_composition,
+                topmost,
             },
             directx_devices,
             font_rendering_params,
@@ -393,6 +396,10 @@ impl D3D11Renderer {
 
     #[inline]
     pub(crate) fn present(&mut self) -> Result<()> {
+        self.present_frame(None)
+    }
+
+    fn present_frame(&mut self, scene: Option<&Scene>) -> Result<()> {
         let swap_chain = self
             .resources
             .as_ref()
@@ -400,7 +407,9 @@ impl D3D11Renderer {
             .swap_chain
             .as_ref()
             .context("offscreen renderers have no swap chain to present")?;
-        let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
+        let result = present_with_underlay(scene, || unsafe {
+            swap_chain.Present(0, DXGI_PRESENT(0))
+        });
         #[allow(
             irrefutable_let_patterns,
             reason = "fast: one variant without headless-renderer"
@@ -498,7 +507,7 @@ impl D3D11Renderer {
         if !crate::fast::partial::draw(self, scene, background_appearance)? {
             self.render(scene, clear_color(background_appearance))?;
         }
-        self.present()
+        self.present_frame(Some(scene))
     }
 
     /// Clear the render target to `clear_color` and encode every
@@ -1011,6 +1020,84 @@ impl D3D11Renderer {
         Ok(())
     }
 
+    /// Zephium: sample the window between draws, without submitting work.
+    #[cfg(feature = "test-support")]
+    pub fn measure_storage(&self, record: &mut dyn FnMut(&'static str, usize)) {
+        use windows::Win32::Graphics::Dxgi::{
+            IDXGIAdapter3, IDXGIDevice1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+            DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+        };
+        fn bytes<T>(buffer: &StructuredBuffer<T>) -> usize {
+            buffer.capacity * size_of::<T>()
+        }
+        let p = &self.pipelines;
+        let instances = bytes(&p.shadow_pipeline.instances)
+            + bytes(&p.quad_pipeline.instances)
+            + bytes(&p.path_tile_pipeline.instances)
+            + bytes(&p.path_curves)
+            + bytes(&p.path_paints)
+            + bytes(&p.underline_pipeline.instances)
+            + bytes(&p.mono_sprites.instances)
+            + bytes(&p.subpixel_sprites.instances)
+            + bytes(&p.poly_sprites.instances)
+            + bytes(&p.cutout_pipeline.instances);
+        record("instance_buffer_bytes", instances);
+        let atlas = self.atlas.state.lock();
+        let (pool, staging) = atlas.backend.fast_pool.retained_bytes();
+        let mut textures = std::collections::HashSet::new();
+        let (mut images, mut other, mut pixels) = (0, 0, 0);
+        for (key, tile) in atlas.measured_tiles() {
+            let image = matches!(key, gpui::AtlasKey::Image(_));
+            if image {
+                let size = tile.bounds.size;
+                pixels += size.width.0 as usize * size.height.0 as usize * 4;
+            }
+            if textures.insert(tile.texture_id) {
+                let bytes = atlas.texture_bytes(tile.texture_id);
+                if image {
+                    images += bytes;
+                } else {
+                    other += bytes;
+                }
+            }
+        }
+        drop(atlas);
+        record("atlas_pooled_bytes", pool);
+        record("atlas_staging_bytes", staging);
+        record("atlas_all_image_bytes", images);
+        record("atlas_image_tile_bytes", pixels);
+        record("atlas_other_bytes", other);
+        let Some(devices) = &self.devices else { return };
+        let Some(resources) = &self.resources else {
+            return;
+        };
+        let base = usize::from(resources.swap_chain.is_some());
+        let chains = base + self.fast_composition.overlay_count();
+        let surface = self.width as usize * self.height as usize * 4;
+        record("swap_chains", chains);
+        record("swap_buffer_bytes", chains * BUFFER_COUNT * surface);
+        let depth = usize::from(resources.depth_stencil_view.is_some());
+        record("depth_buffer_bytes", depth * surface);
+        // SAFETY: query live interfaces on the renderer's thread.
+        if let Ok(device) = devices.device.cast::<IDXGIDevice1>()
+            && let Ok(limit) = unsafe { device.GetMaximumFrameLatency() }
+        {
+            record("frame_latency_limit", limit as usize);
+        }
+        if let Ok(adapter) = devices.adapter.cast::<IDXGIAdapter3>() {
+            for (name, group) in [
+                ("gpu_local_bytes", DXGI_MEMORY_SEGMENT_GROUP_LOCAL),
+                ("gpu_nonlocal_bytes", DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL),
+            ] {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                // SAFETY: the adapter writes one memory report.
+                if unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.is_ok() {
+                    record(name, info.CurrentUsage as usize);
+                }
+            }
+        }
+    }
+
     /// Returns the specifications of the GPU used by this renderer.
     pub fn gpu_specs(&self) -> Result<GpuSpecs> {
         let devices = self.devices.as_ref().context("devices missing")?;
@@ -1063,6 +1150,7 @@ impl DirectXResources {
             RenderTargetKind::Window {
                 hwnd,
                 disable_direct_composition: true,
+                ..
             } => Some(create_swap_chain(
                 &devices.dxgi_factory,
                 &devices.device,
@@ -1192,9 +1280,9 @@ impl DirectXRenderPipelines {
 }
 
 impl DirectComposition {
-    fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
+    fn new(dxgi_device: &IDXGIDevice, hwnd: HWND, topmost: bool) -> Result<Self> {
         let comp_device = get_comp_device(dxgi_device)?;
-        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, false) }?;
+        let comp_target = unsafe { comp_device.CreateTargetForHwnd(hwnd, topmost) }?;
         let comp_visual = unsafe { comp_device.CreateVisual() }?;
 
         Ok(Self {
@@ -1528,6 +1616,7 @@ fn create_direct_composition(
     let RenderTargetKind::Window {
         hwnd,
         disable_direct_composition: false,
+        topmost,
     } = target
     else {
         return Ok(None);
@@ -1541,11 +1630,26 @@ fn create_direct_composition(
         .as_ref()
         .context("DirectComposition needs a swap chain")?;
     let composition =
-        DirectComposition::new(dxgi_device, hwnd).context("Creating DirectComposition")?;
+        DirectComposition::new(dxgi_device, hwnd, topmost).context("Creating DirectComposition")?;
     composition
         .set_swap_chain(swap_chain)
         .context("Setting swap chain for DirectComposition")?;
     Ok(Some(composition))
+}
+
+fn present_with_underlay(scene: Option<&Scene>, present: impl FnOnce() -> HRESULT) -> HRESULT {
+    let Some(scene) = scene else {
+        return present();
+    };
+    scene.update_underlay(gpui::UnderlayPhase::Before);
+    let result = present();
+    // Occlusion is a success status but does not confirm a swap.
+    scene.update_underlay(if result == S_OK {
+        gpui::UnderlayPhase::Presented
+    } else {
+        gpui::UnderlayPhase::Failed
+    });
+    result
 }
 
 /// The color a window's frame starts from before the scene is drawn.
@@ -2073,5 +2177,61 @@ pub(crate) mod shader_resources {
             "gpui_renderer_d3d11 was built without compiled shaders; see build.rs"
         );
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn rounded_window_retries_the_underlay_after_occlusion(cx: &mut gpui::TestAppContext) {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui::UnderlayPhase::{Before, Failed, Presented};
+    use gpui::{
+        div, px, AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
+        UnderlayPhase, Window,
+    };
+    use windows::Win32::Foundation::DXGI_STATUS_OCCLUDED;
+
+    struct View(Option<Rc<RefCell<Vec<UnderlayPhase>>>>);
+
+    impl Render for View {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            if let Some(phases) = self.0.take() {
+                window.on_underlay_present(1, move |phase| phases.borrow_mut().push(phase));
+            }
+            div()
+                .size(px(64.))
+                .rounded(px(24.))
+                .overflow_hidden()
+                .child(div().size_full().bg(gpui::black()))
+        }
+    }
+
+    for redraw in [false, true] {
+        let phases = Rc::new(RefCell::new(Vec::new()));
+        let handle = cx.add_window(|_, _| View(Some(phases.clone())));
+        cx.update_window(handle.into(), |_, window, cx| {
+            let scene = window.painted_scene();
+            assert!(!scene.layers.frames.is_empty());
+            let result = present_with_underlay(Some(scene), || {
+                assert_eq!(*phases.borrow(), [Before]);
+                DXGI_STATUS_OCCLUDED
+            });
+            assert_eq!(result, DXGI_STATUS_OCCLUDED);
+            assert_eq!(*phases.borrow(), [Before, Failed]);
+
+            if redraw {
+                window.draw(cx).clear(cx);
+            }
+            let scene = window.painted_scene();
+            let result = present_with_underlay(Some(scene), || {
+                assert_eq!(*phases.borrow(), [Before, Failed, Before]);
+                S_OK
+            });
+            assert_eq!(result, S_OK);
+            assert_eq!(present_with_underlay(Some(scene), || S_OK), S_OK);
+            assert_eq!(*phases.borrow(), [Before, Failed, Before, Presented]);
+        })
+        .unwrap();
     }
 }

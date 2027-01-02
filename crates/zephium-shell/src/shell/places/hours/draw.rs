@@ -2,17 +2,17 @@ use super::super::act;
 use super::focus::say_long as duration;
 use super::*;
 use gpui::{
-    div, prelude::FluentBuilder as _, AnyElement, InteractiveElement, IntoElement, ParentElement,
-    Pixels, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder as _, AnyElement, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled,
 };
 use zephium_core::preferences::{Preference as P, PreferenceValue as V};
 use zephium_ui::{
     parts::{
-        place, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem, Opens,
+        place, tile, Body, Button, ButtonKind, ButtonSize, Lead, Menu, MenuButton, MenuItem, Opens,
         Typed as _,
     },
     sign::Sign,
-    tokens::{line, radius, size, space, text, ActiveLook as _},
+    tokens::{line, radius, size, space, text, ActiveLook as _, Look},
 };
 
 fn row() -> gpui::Div {
@@ -221,7 +221,7 @@ impl Shell {
         let inner = if side {
             width - space::s8() * 2.
         } else {
-            place::content_width(width).min(size::place())
+            place::content_width(width)
         };
         let mut content = stack().w(inner).gap(space::s16()).child(
             stack()
@@ -284,20 +284,13 @@ impl Shell {
             };
             stack()
                 .child(empty)
-                .child(self.breakdown(cx))
-                .into_any_element()
-        } else if wide {
-            div()
-                .flex()
-                .gap(space::s32())
-                .child(self.chart(w, cx).flex_1())
-                .child(self.breakdown(cx).flex_1())
+                .child(self.breakdown(wide, cx))
                 .into_any_element()
         } else {
             stack()
-                .gap(space::s24())
-                .child(self.chart(w, cx))
-                .child(self.breakdown(cx))
+                .gap(if wide { space::s32() } else { space::s24() })
+                .child(self.chart(wide, w, cx))
+                .child(self.breakdown(wide, cx))
                 .into_any_element()
         };
         div()
@@ -344,7 +337,19 @@ const DAYS: [&str; 7] = [
     "Sunday",
 ];
 
-fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
+/// What the period before is called that this one is held against. Of a day
+/// that isn't over, only as much counts as there was of it by now.
+fn week_before(week: bool, previous: i32, date: zephium_core::tasks::Date) -> String {
+    let day = DAYS[date.weekday() as usize % 7];
+    match (week, previous) {
+        (true, 0) => "last week by now".into(),
+        (true, _) => "the week before".into(),
+        (false, 0) => format!("last {day} by now"),
+        (false, _) => format!("the {day} before"),
+    }
+}
+
+fn insight(data: &Overview, values: &[i64], total: i64, before: &str) -> Option<String> {
     if total < 60000 {
         return None;
     }
@@ -357,7 +362,7 @@ fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
     }
     if data.last_week > 0 && (total - data.last_week).abs() >= 60000 {
         return Some(format!(
-            "{} {} than the week before.",
+            "{} {} than {before}.",
             duration((total - data.last_week).abs()),
             if total > data.last_week {
                 "more"
@@ -369,8 +374,55 @@ fn insight(data: &Overview, values: &[i64], total: i64) -> Option<String> {
     (values.len() == 24 && values[..12].iter().sum::<i64>() > total / 2)
         .then(|| "Most of this time was before noon.".into())
 }
+/// All that has no colour of its own in the bars.
+fn other_ink(look: &Look) -> Hsla {
+    look.ink.primary.opacity(0.12)
+}
+
+/// So much of a bar's place is left between it and the next.
+const APART: f32 = 0.74;
+
 impl Shell {
-    fn chart(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    /// The sites that took most of the time, in the colour each is known by.
+    fn site_inks(&self, look: &Look) -> Vec<(&str, Hsla)> {
+        let sites = self.places.hours.data.report.sites.iter();
+        // What has no colour is told apart by how light it is.
+        let mut plain = [0.62, 0.46, 0.34, 0.26].into_iter();
+        let sites = sites.filter(|site| !site.series.is_empty());
+        let sites = sites.map(|site| {
+            let all = match self.site_lead(&format!("https://{}", site.site), &site.site) {
+                Lead::Picture(icon) => tile::colours(&icon),
+                _ => Vec::new(),
+            };
+            (site.site.as_str(), all)
+        });
+        let mut sites: Vec<_> = sites.enumerate().collect();
+        // Who has one colour only is asked first, so that each has its own.
+        sites.sort_by_key(|(n, (_, all))| (all.is_empty(), all.len(), *n));
+        let alike = |a: f32, b: f32| (a - b).abs().min(1. - (a - b).abs()) < 0.07;
+        let mut inks: Vec<(usize, &str, Hsla)> = Vec::new();
+        for (n, (site, all)) in sites {
+            let taken = |ink: &Hsla| {
+                let mut inks = inks.iter();
+                inks.any(|(_, _, old)| old.s > 0. && alike(old.h, ink.h))
+            };
+            // They stand beside each other, so none shouts.
+            let ink = all.into_iter().find(|ink| !taken(ink)).map(|ink| Hsla {
+                s: ink.s.min(0.68),
+                l: ink.l.clamp(0.5, 0.62),
+                ..ink
+            });
+            let ink = ink.unwrap_or_else(|| {
+                let plain = plain.next().unwrap_or(0.26);
+                look.ink.primary.opacity(plain)
+            });
+            inks.push((n, site, ink));
+        }
+        inks.sort_by_key(|(n, ..)| *n);
+        inks.into_iter().map(|(_, site, ink)| (site, ink)).collect()
+    }
+
+    fn chart(&self, wide: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let look = cx.look();
         let h = &self.places.hours;
         let values: Vec<_> = h
@@ -382,10 +434,13 @@ impl Shell {
             .collect();
         let peak = values.iter().copied().max().unwrap_or_default();
         let total = values.iter().sum::<i64>();
+        let ago = if h.week { 0 } else { h.previous };
+        let date = self.today().add_days(-ago).unwrap_or(self.today());
+        let before = week_before(h.week, h.previous, date);
         let mut column = stack()
             .child(div().step(text::display()).child(duration(total)))
             .children(
-                insight(&h.data, &values, total)
+                insight(&h.data, &values, total, &before)
                     .map(|sentence| div().text_color(look.ink.secondary).child(sentence)),
             );
         let (start, end) = if h.week {
@@ -400,7 +455,10 @@ impl Shell {
                 (values.iter().rposition(|v| *v > 0).unwrap_or_default() + 2).min(values.len()),
             )
         };
-        let height = space::s32() * 3.;
+        let height = space::s32() * if wide { 6. } else { 3. };
+        let inks = self.site_inks(&look);
+        let sites = &h.data.report.sites;
+        let other = other_ink(&look);
         let held = h
             .bars
             .get_or_init(|| cx.focus_handle().tab_index(0).tab_stop(true))
@@ -467,13 +525,20 @@ impl Shell {
             if selected {
                 caption = says.clone()
             }
-            let color = if selected {
-                look.ink.primary
-            } else if ms == 0 {
-                look.ink.faint
-            } else {
-                look.ink.secondary
-            };
+            // Each site with its part, what took most of the day first.
+            let mut left = ms;
+            let mut parts: Vec<(f32, Hsla)> = Vec::new();
+            for (name, ink) in &inks {
+                let site = sites.iter().find(|site| site.site == *name);
+                let took = site.and_then(|site| site.series.get(i)).copied();
+                let took = took.unwrap_or(0).min(left);
+                left -= took;
+                parts.push((took as f32 / peak as f32, *ink));
+            }
+            parts.push((left as f32 / peak as f32, other));
+            let parts = parts.into_iter().filter(|(part, _)| *part > 0.004);
+            let parts: Vec<_> = parts.collect();
+            let dim = h.selected.is_some() && !selected;
             bars = bars.child(
                 div()
                     .id(("hour", i))
@@ -491,11 +556,23 @@ impl Shell {
                     .justify_center()
                     .child(
                         div()
-                            .rounded(radius::row())
-                            .w(gpui::relative(0.74))
-                            .max_w(size::control_l())
-                            .bg(color)
-                            .h((height * (ms as f32 / peak as f32)).max(line::edge())),
+                            .flex()
+                            .flex_col_reverse()
+                            .gap(line::edge())
+                            .w(gpui::relative(APART))
+                            .max_w(size::control_l() * 2.)
+                            .when(dim, |el| {
+                                el.opacity(zephium_ui::tokens::opacity::disabled())
+                            })
+                            .when(parts.is_empty(), |el| {
+                                el.child(div().h(line::edge()).bg(look.ink.faint))
+                            })
+                            .children(parts.into_iter().map(|(part, ink)| {
+                                div()
+                                    .h((height * part - line::edge()).max(line::edge()))
+                                    .rounded(radius::mark().min(height * part / 2.))
+                                    .bg(ink)
+                            })),
                     )
                     .on_hover(cx.listener(move |s, on: &bool, _, cx| {
                         let h = &s.places.hours;
@@ -541,17 +618,28 @@ impl Shell {
         );
         column
     }
-    fn breakdown(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn breakdown(&self, wide: bool, cx: &mut Context<Self>) -> gpui::Div {
         let look = cx.look();
         let h = &self.places.hours;
         // Keep the previous rows in place until the requested slice arrives.
         let pending = h.selected.is_some() && h.read.is_some();
         let data = h.detail.as_ref().unwrap_or(&h.data);
-        let mut lists = stack().gap(space::s24()).opacity(if pending {
-            zephium_ui::tokens::opacity::disabled()
-        } else {
-            1.
-        });
+        let inks = self.site_inks(&look);
+        let hours = h.data.report.buckets.iter().enumerate();
+        let hours = hours.filter(|(i, _)| h.selected.is_none_or(|one| one as usize == *i));
+        let whole: i64 = hours.map(|(_, b)| b.browse_ms + b.work_ms).sum();
+        let mut lists = div()
+            .flex()
+            .min_w_0()
+            .map(|el| match wide {
+                true => el.items_start().gap(space::s32() * 1.5),
+                false => el.flex_col().gap(space::s24()),
+            })
+            .opacity(if pending {
+                zephium_ui::tokens::opacity::disabled()
+            } else {
+                1.
+            });
         if !data.rounds.is_empty() {
             let mut rounds =
                 stack().child(div().step(text::label()).child("Finished focus rounds"));
@@ -568,21 +656,20 @@ impl Shell {
                     );
                 }
             }
-            lists = lists.child(rounds);
+            lists = lists.child(rounds.when(wide, |el| el.flex_1()));
         }
-        for sites in [false, true] {
+        for sites in [true, false] {
             if !sites && h.site.is_some() {
                 continue;
             }
-            let mut list =
-                stack()
-                    .gap(space::s2())
-                    .child(div().step(text::label()).child(if sites {
-                        "Sites"
-                    } else {
-                        "Workspaces"
-                    }));
-            let items = if sites {
+            let mut list = stack().gap(space::s2()).when(wide, |el| el.flex_1()).child(
+                div().pb(space::s4()).step(text::title()).child(if sites {
+                    "Sites"
+                } else {
+                    "Workspaces"
+                }),
+            );
+            let mut items = if sites {
                 data.report
                     .sites
                     .iter()
@@ -591,34 +678,78 @@ impl Shell {
             } else {
                 data.workspaces.iter().map(|(k, m)| (k, *m)).collect()
             };
+            // What was on no site is part of the bars, so it is named too.
+            let cut = data.report.sites.len() >= zephium_core::time::MAX_REPORT_SITES;
+            let here = if cut { "Everywhere else" } else { "In Zephium" };
+            let here = here.to_owned();
+            if sites && h.site.is_none() {
+                let named: i64 = items.iter().map(|(_, ms)| *ms).sum();
+                let left = whole - named;
+                if left >= 60_000 {
+                    items.push((&here, left));
+                    items.sort_by_key(|(_, ms)| std::cmp::Reverse(*ms));
+                }
+            }
             if items.is_empty() {
                 continue;
             }
+            let most = items.iter().map(|(_, ms)| *ms).max().unwrap_or(1).max(1);
             for (i, (name, ms)) in items.into_iter().enumerate() {
-                let lead = if sites {
+                let on_site = sites && !std::ptr::eq(name, &here);
+                let lead = if sites && !on_site {
+                    Lead::Sign(Sign::Home)
+                } else if sites {
                     self.site_lead(&format!("https://{name}"), name)
                 } else {
                     Lead::Sign(Sign::Canvas)
                 };
                 let site = name.clone();
                 let week = h.week;
+                let plain = match sites {
+                    true => other_ink(&look),
+                    false => look.ink.primary.opacity(0.3),
+                };
+                let ink = inks.iter().find(|(of, _)| sites && of == name);
+                let ink = ink.map_or(plain, |(_, ink)| *ink);
+                let part = ms as f32 / most as f32;
                 list = list.child(
                     row()
                         .id(("time-share", i * 2 + usize::from(sites)))
-                        .gap(space::s8())
-                        .h(size::row())
+                        .gap(space::s12())
+                        .h(size::table_row() + space::s4())
                         .mx(-space::s8())
                         .px(space::s8())
                         .rounded(radius::row())
                         .child(lead.draw(look.ink.secondary, &look))
-                        .child(div().min_w_0().flex_1().one_line().child(name.clone()))
                         .child(
                             div()
-                                .figures()
-                                .text_color(look.ink.secondary)
-                                .child(duration(ms)),
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(space::s4())
+                                .child(
+                                    row()
+                                        .child(
+                                            div().min_w_0().flex_1().one_line().child(name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .figures()
+                                                .step(text::label())
+                                                .text_color(look.ink.secondary)
+                                                .child(duration(ms)),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .h(space::s4())
+                                        .w(gpui::relative(part.max(0.01)))
+                                        .rounded(space::s2())
+                                        .bg(ink),
+                                ),
                         )
-                        .when(sites && h.site.is_none(), |el| {
+                        .when(on_site && h.site.is_none(), |el| {
                             el.role(gpui::Role::Button)
                                 .aria_label(format!("{name}, {}", duration(ms)))
                                 .tab_index(0)

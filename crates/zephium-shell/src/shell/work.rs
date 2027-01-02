@@ -1,11 +1,8 @@
 //! What goes on and who does it, in one form for every place it stands in:
 //! the day, a workspace, the hours and a task.
 
-use std::sync::Arc;
-
 use gpui::{
-    div, AnyElement, Context, IntoElement, ParentElement as _, Pixels, RenderImage, SharedString,
-    Styled,
+    div, AnyElement, Context, IntoElement, ParentElement as _, Pixels, SharedString, Styled,
 };
 use zephium_ui::maker::{Maker, MakerMark};
 use zephium_ui::parts::{RunMark, RunState, Turning};
@@ -85,6 +82,9 @@ impl At {
     }
 }
 
+/// What is said of work that failed, wherever it is told.
+pub(super) const FAILED: &str = "Couldn’t finish it";
+
 /// One piece of work, as it stands now.
 #[derive(Clone, Debug)]
 pub(super) struct Job {
@@ -140,15 +140,10 @@ pub(super) fn mark(doer: &Face, at: At, side: Pixels, look: &Look) -> AnyElement
 /// So many questions of connected programs are read at once.
 const ASKING: usize = 16;
 
-/// When the person was last away, so that they can be told what they missed.
 #[derive(Default)]
 pub(super) struct Work {
-    came: bool,
-    /// They left the window, and have not come back.
-    left: Option<i64>,
-    away: Option<i64>,
     key: Option<(p::Scope, p::Revision, Date, Option<Date>)>,
-    spans: Vec<p::WorkSpan>,
+    pub spans: Vec<p::WorkSpan>,
     /// The same of a day further away, while the hours show it.
     shown: Option<(Date, Vec<p::WorkSpan>)>,
     /// What was given to somebody and is not over, or was not long ago.
@@ -174,44 +169,9 @@ impl Work {
         self.item(task)
             .is_some_and(|item| item.run.is_some() && item.assignment.doer != p::Doer::Person)
     }
-    /// The person gave this run a task.
-    pub fn was_given(&self, run: ResourceId) -> bool {
-        self.given.iter().any(|item| item.run == Some(run))
-    }
 }
 
-/// Being away for less than this is no absence.
-const ABSENT: i64 = 20 * 60 * 1000;
-
 impl Shell {
-    pub(super) fn came_or_went(&mut self, here: bool) {
-        let now = self.clock_ms();
-        if !here {
-            self.work.left.get_or_insert(now);
-            return;
-        }
-        // The app was closed: what they opened last is when they left.
-        let places = &self.store.state.places;
-        let last = || places.active.iter().filter_map(|row| row.opened_ms).max();
-        let first = !std::mem::replace(&mut self.work.came, true);
-        let left = self.work.left.take().or_else(|| last().filter(|_| first));
-        if let Some(left) = left.filter(|left| now - left >= ABSENT) {
-            self.work.away = Some(left);
-        }
-    }
-
-    /// Since when they were away, while that is still today or last night.
-    pub(super) fn away_since(&self) -> Option<i64> {
-        #[cfg(test)]
-        if let Some(pretend) = &self.work.pretend {
-            return pretend.away;
-        }
-        let today = self.today();
-        self.work.away.filter(|ms| {
-            spot(*ms).is_some_and(|(day, _)| day == today || day.add_days(1) == Some(today))
-        })
-    }
-
     pub(super) fn minute_now(&self) -> u16 {
         minute(self.clock_ms()).unwrap_or_default()
     }
@@ -270,15 +230,6 @@ impl Shell {
         self.work.spans.iter().find(of).and_then(|s| self.job(s))
     }
 
-    /// Whether it goes on in a program of its own, where it is answered too.
-    pub(super) fn runs_elsewhere(&self, run: ResourceId) -> bool {
-        let mut spans = self.work.spans.iter();
-        spans.any(|span| {
-            span.source == p::Proof::Run(run)
-                && matches!(span.doer, p::Doer::Offered(_) | p::Doer::Session(_))
-        })
-    }
-
     /// The mark of whoever does this run, and of nobody else.
     pub(super) fn run_mark(
         &self,
@@ -312,7 +263,10 @@ impl Shell {
             id,
             title: span.title.clone().into(),
             doer: self.doer(&span.doer, id),
-            at: At::of(span.state),
+            at: match self.coder_asks(id) {
+                true => At::Asks,
+                false => At::of(span.state),
+            },
             line: span.line.clone().into(),
             from: Some(span.start_ms),
             to: span.end_ms,
@@ -320,15 +274,19 @@ impl Shell {
         })
     }
 
-    /// A picture of what came of it, where it left one.
-    pub(super) fn outcome_picture_of(&self, run: ResourceId) -> Option<Arc<RenderImage>> {
-        #[cfg(test)]
-        if let Some(pretend) = &self.work.pretend {
-            return pretend.pictures.get(&run).cloned();
-        }
-        let mut tasks = self.places.tasks.tasks.iter();
-        let outcome = tasks.find(|t| t.id == run)?.outcome.as_ref()?;
-        outcome.picture.clone()
+    /// Whether a coding agent waits for an answer. The window hears that from
+    /// it before the list of work does.
+    pub(super) fn coder_asks(&self, run: ResourceId) -> bool {
+        let asks = Some(RunState::Waiting);
+        let mut rows = self
+            .working
+            .rows
+            .iter()
+            .filter(|(_, told)| told.run == asks);
+        rows.any(|(card, _)| {
+            let card = self.run_cards().get(card);
+            card.is_some_and(|c| c.kind == p::CardKind::AgentSession(run))
+        })
     }
 
     pub(super) fn doer(&self, doer: &p::Doer, id: ResourceId) -> Doer {
@@ -440,7 +398,6 @@ impl Shell {
                     _ => None,
                 });
                 cx.notify();
-                s.day_layer.update(cx, |_, cx| cx.notify());
             });
         }));
     }
@@ -470,10 +427,8 @@ pub(super) fn spot(ms: i64) -> Option<(Date, u16)> {
 #[cfg(test)]
 pub(super) struct Pretend {
     pub now: i64,
-    pub away: Option<i64>,
     pub jobs: Vec<Job>,
     pub asks: Vec<Asked>,
-    pub pictures: std::collections::HashMap<ResourceId, Arc<RenderImage>>,
 }
 
 #[cfg(test)]

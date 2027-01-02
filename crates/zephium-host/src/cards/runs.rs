@@ -3,13 +3,17 @@ mod owner;
 pub(crate) use owner::Book;
 pub(super) use owner::{recover, AtWork};
 pub use owner::{DecisionView, Fate, Line, RunAsk, RunView, RunsView};
+mod beside;
 mod browser;
 pub mod desk;
 mod guest;
 pub(crate) mod hands;
+pub(super) mod known;
 mod pages;
 mod real;
 mod reply;
+#[cfg(any(test, feature = "pages-check"))]
+pub mod saved;
 pub(super) use guest::Guests;
 pub use pages::public_page;
 pub(super) use real::Sites;
@@ -41,11 +45,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 use zephium_core::ids::ItemId;
 use zephium_core::ports::engine::Partition;
 use zephium_engine::{page_reader, WebviewEngine};
+pub use zephium_product::workspace::blocks;
 pub use zephium_product::workspace::hands as own;
 pub use zephium_product::workspace::{
-    currency, regional, Activity, Asks, Block, Cell, Control, ControlFormat, Document, Effect,
-    Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Request, Result, Selection,
-    Source,
+    currency, regional, regional_english, Activity, Asks, Block, Cell, Control, ControlFormat,
+    Document, Effect, Error, Event, Fetch, Input, Key, Op, Output, Part, Permission, Picked, Reply,
+    Request, Result, Said, Selection, Source,
 };
 pub use zephium_product::workspace::{
     spoken, taken, Basis, By, Chapter, Cost, Costs, Day, Drawn, Hand, Item, Known, Layout, Leg,
@@ -363,10 +368,29 @@ impl Runs {
         }
         Ok(selected)
     }
+    /// What these pages say to a question, in two sentences of ours. It is no
+    /// run: one call that somebody asked for, and nothing of it is kept.
+    pub async fn brief(
+        &self,
+        question: &str,
+        pages: &[(String, String)],
+    ) -> Option<Vec<zephium_product::workspace::Sentence>> {
+        self.allowed().ok()?;
+        let disabled = self.jobs.until_disabled(true);
+        tokio::select! {
+            biased;
+            _ = disabled => None,
+            said = async {
+                let model = self.model().await.ok()?;
+                let said = zephium_product::workspace::brief(&model, question, pages);
+                said.await.ok()
+            } => said,
+        }
+    }
     async fn continue_run(
         &self,
         key: Key,
-        reply: Option<String>,
+        reply: Option<Reply>,
     ) -> std::result::Result<Session, StartError> {
         self.allowed()?;
         self.check(key)?;
@@ -457,8 +481,13 @@ impl Runs {
     /// What the person changes in a finished answer themselves.
     async fn by_hand(&self, key: Key, hand: &Hand) -> Result<()> {
         self.check(key)?;
+        let service = self.at_rest();
+        // One from outside may still be at work. What was kept last decides.
+        if service.outside(key).await? {
+            return service.by_hand(key, hand).await;
+        }
         let _owner = self.claim(key.run)?;
-        self.at_rest().resume(key).await?.by_hand(hand).await
+        service.resume(key).await?.by_hand(hand).await
     }
     async fn undone(&self, key: Key, many: usize) -> Result<()> {
         self.check(key)?;
@@ -485,7 +514,7 @@ impl Runs {
     }
     async fn launch(
         &self,
-        input: std::result::Result<(Request, p::Revision), (Key, Option<String>)>,
+        input: std::result::Result<(Request, p::Revision), (Key, Option<Reply>)>,
         model: LeadModel,
         selected: HashMap<CardId, Page>,
     ) -> Result<Session> {

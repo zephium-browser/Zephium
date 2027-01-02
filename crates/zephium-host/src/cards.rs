@@ -13,6 +13,7 @@ macro_rules! policy_step {
     };
 }
 
+mod leaving;
 pub mod outside;
 mod pages;
 mod pressure;
@@ -76,6 +77,14 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
+/// What the opening frame needs before the workspace is ready.
+#[derive(Default)]
+pub struct OpeningWindow {
+    pub frame: Option<SavedWindow>,
+    #[cfg(windows)]
+    pub look: crate::settings::Settings,
+}
+
 impl SessionMarker {
     pub async fn finish(self) -> bool {
         tokio::task::spawn_blocking(move || std::fs::remove_file(self.0))
@@ -104,6 +113,7 @@ pub struct Profile {
     pub profiles: crate::profiles::ProfileOwner,
     retirement: crate::profiles::Native,
     pub bookmarks: crate::bookmarks::Bookmarks,
+    pub looks: crate::looks::Looks,
     pub memory: crate::memory::Memories,
     pub(crate) zoom: Arc<crate::page_tools::Zoom>,
     pub settings: crate::settings::SettingsOwner,
@@ -223,7 +233,7 @@ pub(crate) fn load_permissions(
 
 fn registry(
     store: &SqliteStore,
-    layout: Option<oneshot::Sender<Option<SavedWindow>>>,
+    layout: Option<oneshot::Sender<OpeningWindow>>,
 ) -> Result<(PersistedProfile, Vec<SavedWindow>)> {
     let mut load = store.load_session();
     if matches!(load, SessionLoad::Absent) {
@@ -266,7 +276,14 @@ fn registry(
         .and_then(|w| state.profiles.iter().find(|p| p.id == w.scope.profile))
         .cloned()
         .unwrap_or(selected);
-    let _ = layout.send(saved.first().cloned());
+    let _ = layout.send(OpeningWindow {
+        frame: saved.first().cloned(),
+        #[cfg(windows)]
+        // Only the profile owner can claim settings without a prefix.
+        look: Profile::settings_prefix(store, initial.id, true)
+            .map(|prefix| crate::settings::opening(store, initial.id, &prefix))
+            .unwrap_or_default(),
+    });
     Ok((initial, saved))
 }
 
@@ -285,7 +302,7 @@ impl Profile {
     /// Windows also decodes the release record behind the opening window.
     pub async fn prepare_for_shell(
         dir: ProfileDirectory,
-        layout: oneshot::Sender<Option<SavedWindow>>,
+        layout: oneshot::Sender<OpeningWindow>,
     ) -> Result<Self> {
         // Cache presence is a hint only. The normal worker still validates
         // the entire record and falls back to authenticated sources.
@@ -455,7 +472,7 @@ impl Profile {
         mut dir: ProfileDirectory,
         sibling: Option<(Arc<SqliteStore>, ProfileId, crate::profiles::OpenProfiles)>,
         owner: Option<&Self>,
-        layout: Option<oneshot::Sender<Option<SavedWindow>>>,
+        layout: Option<oneshot::Sender<OpeningWindow>>,
     ) -> Result<Self> {
         crate::network::install();
         let private = owner.is_some();
@@ -485,7 +502,7 @@ impl Profile {
                         if let Some(gate) = gate {
                             gate.acquire(|| {
                                 if let Some(layout) = layout.take() {
-                                    let _ = layout.send(None);
+                                    let _ = layout.send(OpeningWindow::default());
                                 }
                             })?;
                             source = crate::migration::original_folder();
@@ -568,6 +585,7 @@ impl Profile {
                     crate::profiles::new(store.clone(), partition.profile(), retirement, open, {
                         Box::new(move |gone| {
                             crate::passwords::forget(&root, gone, &*passwords)
+                                && crate::looks::forget(&root, gone)
                                 && (temporary
                                     || cfg!(test)
                                     || zephium_credentials::running_identity().is_none()
@@ -575,6 +593,7 @@ impl Profile {
                                         gone,
                                         crate::settings::provider::Edit::Remove,
                                     )
+                                    .and_then(|_| crate::settings::services::forget(gone))
                                     .is_ok())
                         })
                     })?;
@@ -673,6 +692,19 @@ impl Profile {
             policy,
             controls,
             bookmarks: crate::bookmarks::new(store.clone(), partition.profile()),
+            looks: {
+                let engine = validator.clone();
+                let id = partition.profile();
+                crate::looks::new(
+                    (!private).then(|| crate::looks::file(&dir.path, id)),
+                    Box::new(move |site, css| {
+                        use zephium_core::ports::engine::Engine as _;
+                        if let Some(engine) = engine.get().and_then(Weak::upgrade) {
+                            engine.set_page_style(id, site.to_owned(), css);
+                        }
+                    }),
+                )
+            },
             memory: crate::memory::new(store.clone(), product.clone(), &own, private),
             jobs: Arc::new(workflows::Jobs::new(settings.feed())),
             settings,
@@ -779,7 +811,7 @@ impl Profile {
         progress.check(drained);
         progress.enter(ShutdownStep::Services);
         let drained = tokio::time::timeout_at(deadline.into(), async {
-            let (a, b, c, d, e, f, g) = tokio::join!(
+            let (a, b, c, d, e, f, g, h) = tokio::join!(
                 async {
                     if let Some(d) = Arc::into_inner(self.downloads) {
                         d.drain().await
@@ -792,16 +824,17 @@ impl Profile {
                 self.controls.drain(),
                 self.profiles.drain(),
                 self.extensions.drain(),
-                self.passwords.drain()
+                self.passwords.drain(),
+                self.looks.drain()
             );
-            progress.check(a && b && c && d && e && f && g);
+            progress.check(a && b && c && d && e && f && g && h);
             progress.enter(ShutdownStep::Zoom);
             let z = if let Some(z) = Arc::into_inner(self.zoom) {
                 z.drain().await
             } else {
                 false
             };
-            a && b && c && d && e && f && g && z
+            a && b && c && d && e && f && g && h && z
         })
         .await
         .unwrap_or(false)
@@ -995,6 +1028,8 @@ pub struct CardHost {
     /// Newer versions of the extensions from the store.
     updates: Option<tokio::task::JoinHandle<()>>,
     watches: Option<tokio::task::JoinHandle<()>>,
+    /// What was done on a canvas long ago gets shorter.
+    folds: Option<tokio::task::JoinHandle<()>>,
     startup: tokio::task::JoinHandle<()>,
     search: Search,
 }
@@ -1307,6 +1342,10 @@ impl CardHost {
         self.engine.set_parent(window)
     }
     #[cfg(windows)]
+    pub fn set_memory_pressure(&self, level: MemoryPressure) {
+        self.engine.set_memory_pressure(level);
+    }
+    #[cfg(windows)]
     pub fn running_downloads(&self) -> Option<Vec<(ProfileId, zephium_core::ids::DownloadId)>> {
         self.engine.running_downloads()
     }
@@ -1394,6 +1433,10 @@ impl CardHost {
         );
         drop(registry);
         engine.prepare_profile(profile.partition);
+        for (site, css) in profile.looks.latest().value.sheets() {
+            use zephium_core::ports::engine::Engine as _;
+            engine.set_page_style(id, site, css);
+        }
         template.follow_passwords(&tx);
         let admission = tokio::sync::watch::channel(None).0;
         let search = Search::new(
@@ -1430,6 +1473,7 @@ impl CardHost {
             public,
             profile.jobs.stopping.subscribe(),
         );
+        let folds = (!profile.private).then(|| tokio::spawn(profile.product().folds()));
         let pressure = primary.then(|| tokio::spawn(pressure::monitor(tx.clone())));
         let mut shutdown = profile.jobs.stopping.subscribe();
         let startup = tokio::spawn({
@@ -1512,6 +1556,7 @@ impl CardHost {
             schedules,
             updates,
             watches,
+            folds,
             outside,
             search,
         })
@@ -1569,6 +1614,9 @@ impl CardHost {
             task.abort();
         }
         if let Some(task) = self.updates {
+            task.abort();
+        }
+        if let Some(task) = self.folds {
             task.abort();
         }
         if let Some(task) = self.schedules {
@@ -1762,14 +1810,24 @@ mod tests {
     async fn quit_during_seed_helper_releases_the_cache_for_restart() {
         let (dir, root) = ProfileDirectory::throwaway().unwrap();
         let path = dir.path.join(blocker_service::COMPILED_CACHE_DIRECTORY);
+        // However long the profile takes to open, the helper isn't done before.
+        let (hold, held) = (dir.path.join("hold"), dir.path.join("held"));
+        std::fs::write(&hold, "").unwrap();
         let mut profile = Profile::prepare_for_shell(dir, oneshot::channel().0)
             .await
             .unwrap();
+        let limit = Instant::now() + Duration::from_secs(60);
+        while !held.exists() {
+            assert!(Instant::now() < limit, "the helper never began");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let seed = profile.seed.as_mut().unwrap();
         #[cfg(not(windows))]
         assert!(seed.try_wait().unwrap().is_none());
         #[cfg(windows)]
         assert!(!seed.task.is_finished());
+        // Let go of, it is stopped in the middle of its work.
+        std::fs::remove_file(&hold).unwrap();
         let start = Instant::now();
         seed::stop_seed(profile.seed.take()).await;
         eprintln!("seed shutdown {:?}", start.elapsed());
@@ -2040,5 +2098,7 @@ async fn cold_profile_measurement() {
 #[cfg(target_os = "macos")]
 pub use zephium_engine::{compile_piped_rules, use_rule_helper, RULE_HELPER};
 #[cfg(windows)]
-pub use zephium_engine::{release_main_thread_host, stop_previews, WindowlessRelease};
+pub use zephium_engine::{
+    release_main_thread_host, stop_previews, CompositionQueue, WindowlessRelease,
+};
 pub use zephium_engine::{MainThreadDispatch, ViewConstruction};

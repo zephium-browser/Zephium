@@ -14,13 +14,13 @@ use zephium_core::ports::engine::Partition;
 
 use super::EngineHost;
 use crate::page_reader::{
-    PageActFailure, PageGlow, PageMark, PageOutline, PagePick, PagePickFailure, PageReadFailure,
-    PageReaderPolicy, PageReadout,
+    PageActFailure, PageGlow, PageMark, PageOutline, PagePick, PagePickFailure, PagePointed,
+    PageReadFailure, PageReaderPolicy, PageReadout,
 };
 use crate::platform::imp::{schedule_content_policy_timeout, ContentPolicyTimeout};
 use crate::platform::page_recipe::{
-    mark_outcome, parse_outline, pick_state, placed_marks, spot_words, MarkOutcome, MarkTarget,
-    PageRecipe, PickState, MAX_MARKS,
+    mark_outcome, mark_place, parse_outline, pick_state, placed_marks, placed_quotes, pointed,
+    spot_words, MarkOutcome, MarkTarget, PageRecipe, PickState, MAX_MARKS,
 };
 
 #[cfg(target_os = "macos")]
@@ -544,6 +544,75 @@ impl EngineHost {
         );
     }
 
+    pub(crate) fn page_under(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        at: Option<[f32; 2]>,
+        done: Box<dyn FnOnce(Option<PagePointed>) + Send>,
+    ) {
+        let Some(recipe) = PageRecipe::under(at) else {
+            return done(None);
+        };
+        self.pick_recipe(
+            id,
+            epoch,
+            recipe,
+            Box::new(move |answer| done(answer.as_deref().and_then(pointed))),
+        );
+    }
+
+    pub(crate) fn page_mark_quotes(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        quotes: &[String],
+        done: Box<dyn FnOnce(Vec<u8>) + Send>,
+    ) {
+        let asked = quotes.len();
+        let Some(recipe) = PageRecipe::quotes(quotes) else {
+            return done(Vec::new());
+        };
+        self.page_recipe(
+            id,
+            epoch,
+            recipe,
+            Box::new(move |answer| {
+                done(
+                    answer
+                        .map(|answer| placed_quotes(&answer, asked))
+                        .unwrap_or_default(),
+                )
+            }),
+        );
+    }
+
+    pub(crate) fn page_ring(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        selector: &str,
+        n: u8,
+        reduce_motion: bool,
+        done: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        let Some(recipe) = PageRecipe::ring(selector, n, reduce_motion) else {
+            return done(false);
+        };
+        self.pick_recipe(
+            id,
+            epoch,
+            recipe,
+            Box::new(move |answer| done(answer.as_deref() == Some("1"))),
+        );
+    }
+
+    pub(crate) fn page_unring(&mut self, id: ItemId, n: Option<u8>) {
+        if let Some(epoch) = crate::page_reader::committed_epoch(id) {
+            self.pick_recipe(id, epoch, PageRecipe::unring(n), Box::new(|_| {}));
+        }
+    }
+
     pub(crate) fn page_mark_spot(
         &mut self,
         id: ItemId,
@@ -564,6 +633,20 @@ impl EngineHost {
                     Some(MarkOutcome::Marked | MarkOutcome::Scrolled)
                 ));
             }),
+        );
+    }
+
+    pub(crate) fn page_mark_place(
+        &mut self,
+        id: ItemId,
+        epoch: u64,
+        done: Box<dyn FnOnce(Option<[u32; 6]>) + Send>,
+    ) {
+        self.page_recipe(
+            id,
+            epoch,
+            PageRecipe::mark_place(),
+            Box::new(move |answer| done(answer.as_deref().and_then(mark_place))),
         );
     }
 

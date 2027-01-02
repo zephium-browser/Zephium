@@ -128,6 +128,9 @@ pub struct Segmented {
     /// It lies on a piece that holds nothing else like it, so it needs no
     /// track.
     bare: bool,
+    /// How far it has come to stand for a choice. Before that both only offer
+    /// themselves.
+    stands: f32,
     held: Held,
     change: Option<Changed<usize>>,
 }
@@ -148,6 +151,7 @@ impl Segmented {
             chosen,
             over: None,
             bare: false,
+            stands: 1.,
             held: Held::default(),
             change: None,
         }
@@ -159,6 +163,10 @@ impl Segmented {
     /// Without the track.
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+    pub fn stands(mut self, part: f32) -> Self {
+        self.stands = part;
         self
     }
     pub fn on_change(mut self, change: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
@@ -181,7 +189,7 @@ impl RenderOnce for Segmented {
         let count = self.segments.len();
         let held_pointer = self.held.pointer;
         let disabled = self.held.disabled;
-        let bare = self.bare;
+        let (bare, stands) = (self.bare, self.stands);
         // Words not chosen, in the ink the pointer leaves them in.
         let inks: Rc<Vec<Cell<Hsla>>> = Rc::new(
             self.segments
@@ -232,6 +240,7 @@ impl RenderOnce for Segmented {
                         ),
                         tones,
                         lean: at.lean(),
+                        part: stands,
                     },
                     &look,
                     window,
@@ -244,9 +253,14 @@ impl RenderOnce for Segmented {
                     )
                 };
                 for ((segment, place), ink) in names.iter().zip(seen.iter()).zip(shown.iter()) {
+                    let (own, full) = (ink.get(), look.ink.primary);
+                    let lit = Hsla {
+                        a: own.a + (full.a - own.a) * stands,
+                        ..full
+                    };
                     for (clip, ink) in [
                         (part(bounds.left(), piece.left()), ink.get()),
-                        (part(piece.left(), piece.right()), look.ink.primary),
+                        (part(piece.left(), piece.right()), lit),
                         (part(piece.right(), bounds.right()), ink.get()),
                     ] {
                         segment.paint(place.get(), clip, ink, window, cx);

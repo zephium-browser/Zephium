@@ -94,8 +94,34 @@ pub struct Thing {
     pub text: String,
 }
 
+impl Thing {
+    /// The value of a setting to change it to: the one they named, or the one
+    /// beside what it is now where they only said which way.
+    pub fn turned(&self, text: &str) -> std::result::Result<String, String> {
+        let up = match text.trim().to_lowercase().as_str() {
+            "more" | "bigger" | "larger" | "up" => true,
+            "less" | "smaller" | "down" => false,
+            _ => return Ok(text.to_owned()),
+        };
+        let (now, all) = self.facts.split_once(" | ").unwrap_or_default();
+        if all == "on, off" {
+            return Ok(if up { "on" } else { "off" }.to_owned());
+        }
+        let all: Vec<_> = all.split(", ").collect();
+        let steps = |value: &&str| value.starts_with(|c: char| c.is_ascii_digit());
+        let at = all.iter().position(|value| *value == now);
+        let at = at.filter(|_| all.iter().all(steps));
+        let at = at.ok_or("It has no steps. Give one of its values")?;
+        let next = if up { Some(at + 1) } else { at.checked_sub(1) };
+        let next = next.and_then(|at| all.get(at));
+        let end = if up { "most" } else { "least" };
+        let next = next.ok_or_else(|| format!("It is at its {end} already: {now}"))?;
+        Ok((*next).to_owned())
+    }
+}
+
 /// What to look at.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Look {
     pub at: Vec<Shelf>,
     /// Words to look for, each by itself, or none for what is there now.
@@ -377,6 +403,12 @@ impl Known {
         Some(is)
     }
 
+    /// What it goes by here.
+    pub fn id(&self, is: &Is) -> Option<&str> {
+        let (id, ..) = self.things.iter().find(|(_, known, _)| known == is)?;
+        Some(id)
+    }
+
     pub fn has(&self, is: &Is) -> bool {
         self.things.iter().any(|(_, known, _)| known == is)
     }
@@ -487,6 +519,31 @@ impl Known {
             .windows(RUN)
             .find(|run| said(run, &written) && !said(run, &asked));
         copied.map_or(Ok(()), |run| Err(run.join(" ")))
+    }
+
+    /// What is left of a search once all that is theirs is out of it. It is
+    /// held against the same again, so nothing goes out that would not.
+    pub fn fit_to_search(&self, query: &str, asked: &str, public: Option<&str>) -> Option<String> {
+        let mut left: Vec<&str> = query.split_whitespace().collect();
+        loop {
+            if left.len() < 2 {
+                return None;
+            }
+            let own = match self.may_search(&left.join(" "), asked, public) {
+                Ok(()) => return Some(left.join(" ")),
+                Err(own) => own,
+            };
+            let own: Vec<_> = own.split([',', ' ']).filter(|w| !w.is_empty()).collect();
+            let many = left.len();
+            left.retain(|word| {
+                let word = word.to_lowercase();
+                let mut parts = word.split(|c: char| !c.is_alphanumeric() && c != '@');
+                !parts.any(|part| own.contains(&part))
+            });
+            if left.len() == many {
+                return None;
+            }
+        }
     }
 
     /// More was read than can be held against what leaves the browser.
@@ -662,7 +719,13 @@ impl Known {
                 true => "nothing".into(),
                 false => serde_json::Value::Array(rows),
             };
-            out.insert(name, rows);
+            // Each thing that is read whole comes by itself.
+            match (out.get_mut(&name), rows) {
+                (Some(serde_json::Value::Array(all)), serde_json::Value::Array(more)) => {
+                    all.extend(more)
+                }
+                (_, rows) => _ = out.insert(name, rows),
+            }
         }
         out.into()
     }
@@ -681,6 +744,14 @@ impl Known {
             told["things"] = rows["read"].take();
         }
         told
+    }
+
+    /// Why it asks before it does this, in one short line for them.
+    pub fn reason(steps: &[Step]) -> &'static str {
+        match steps.iter().any(Step::is_for_good) {
+            true => "This can’t be taken back.",
+            false => "Zephium read web pages before this, so it asks you first.",
+        }
     }
 
     pub fn question(&self, steps: &[Step], from_outside: bool) -> Option<String> {
@@ -788,7 +859,7 @@ pub(super) fn tools(add: &mut dyn FnMut(&str, &str, serde_json::Value)) {
     let does = json!({"enum":["open","close","move","order","workspace","rename","task","note","bookmark","finish","reopen","delete","set","focus","ask","tell","stop","forget_history","undo"]});
     add(
         "do_here",
-        "Do in this browser what they told you to: all of it in one call, in order, and only that. ids come from look_here; \"this\" is the page in front of them, and an address stands for a page that is not open.\nopen: ids to the front, the last one on top; with to they open in that workspace, of theirs or new; \"my tasks\" as a whole is the id \"place:tasks\"; the same for notes, time, bookmarks, history, downloads, settings. close: pages, workspaces. move: ids into to, an id or the name of a new workspace. order: pages in this order, each workspace by itself. workspace: a new one named text. rename: one id to text. task: a new one, text is what to do, more its notes, day YYYY-MM-DD, time HH:MM (they are told then), every how often it comes again, to a project; with one id it changes that task, only what you give. note: a new one, text whole in markdown, its first line \"# \" and a short name; with one id text is added to its end, in the form it has there: under a list a line \"- \" for each thing. A note is kept in Notes, out of sight; where they want it in front of them, next to a page, on the canvas, here, give to: the id or address of what it stands beside, or \"here\". The app finds the place. bookmark: ids, to a folder. finish, reopen: tasks. delete: tasks, notes, bookmarks, workspaces, projects. set: one setting to text, one of its values. focus: a round of minutes, or text \"end\" or \"rest\". ask: an agent of its own for work that takes long or stands on the canvas, text is the whole task. tell: one agent text. stop: agents. forget_history: ids, or the last minutes, or text \"all\". undo: the last thing you did; also where they want back what you closed or deleted.\nIt asks them itself where it has to. They see each thing it did.",
+        "Do in this browser what they told you to: all of it in one call, in order, and only that. ids come from look_here; \"this\" is the page in front of them, and an address stands for a page that is not open.\nopen: ids to the front, the last one on top; with to they open in that workspace, of theirs or new; \"my tasks\" as a whole is the id \"place:tasks\"; the same for notes, time, bookmarks, history, downloads, settings. close: pages, workspaces. move: ids into to, an id or the name of a new workspace. order: pages in this order, each workspace by itself. workspace: a new one named text. rename: one id to text. task: a new one, text is what to do, more its notes, day YYYY-MM-DD, time HH:MM (they are told then), every how often it comes again, to a project; with one id it changes that task, only what you give. note: a new one, text whole in markdown, its first line \"# \" and a short name; with one id text is added to its end, in the form it has there: under a list a line \"- \" for each thing. A note is kept in Notes, out of sight; where they want it in front of them, next to a page, on the canvas, here, give to: the id or address of what it stands beside, or \"here\". The app finds the place. bookmark: ids, to a folder. finish, reopen: tasks. delete: tasks, notes, bookmarks, workspaces, projects. set: one setting to text, one of its values, word for word; where they name none and only say bigger, smaller, sooner, later, text is \"more\" or \"less\", and the app takes the next step. focus: a round of minutes, or text \"end\" or \"rest\". ask: an agent of its own for work that takes long or stands on the canvas, text is the whole task. tell: one agent text. stop: agents. forget_history: ids, or the last minutes, or text \"all\". undo: the last thing you did; also where they want back what you closed or deleted. Where they want only some of it back, \"not the pull request\", give those ids: they come back and the rest stays gone.\nIt asks them itself where it has to. They see each thing it did.",
         json!({"steps":{"type":"array","maxItems":STEPS,"items":{"type":"object","required":["does"],"additionalProperties":false,"properties":{
             "does":does,"ids":{"type":"array","items":string},"to":string,"text":string,"more":string,"day":string,"time":string,"minutes":{"type":"integer"},"every":{"enum":["never","day","weekday","week","month","year"]}}}}}),
     );
@@ -806,6 +877,21 @@ pub(super) mod tests {
             url: None,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn everything_that_is_read_at_once_is_there() {
+        let one = |id: u128, says: &str| Shown {
+            others: true,
+            all: 1,
+            rows: vec![row(Is::Card(1_u128.into(), id.into()), "Hotel", says)],
+            ..Shown::default()
+        };
+        let told = Known::default().read(&[one(1, "12 to 15 March"), one(2, "€ 268")]);
+        let says: Vec<_> = (told["read"].as_array().unwrap().iter())
+            .map(|r| r["says"].as_str().unwrap())
+            .collect();
+        assert_eq!(says, ["12 to 15 March", "€ 268"]);
     }
 
     pub fn known() -> Known {
@@ -930,6 +1016,10 @@ pub(super) mod tests {
         assert_eq!(may("landlord Kowalski deposit"), Err("kowalski".into()));
         assert_eq!(may("account 1234567"), Err("1234567".into()));
         assert!(may("must fold and I wear glasses").is_err());
+        // It hears what it could ask instead, which passes the same rule.
+        let fit = |query: &str| known.fit_to_search(query, asked, None);
+        assert_eq!(fit("Maya, Lisbon museum").as_deref(), Some("Lisbon museum"));
+        assert_eq!(fit("landlord Kowalski"), None);
         assert_eq!(
             Known::default().may_search("anything at all", "", None),
             Ok(())

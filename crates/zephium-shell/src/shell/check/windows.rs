@@ -8,6 +8,8 @@ use std::io::{Read, Write};
 use zephium_core::preferences::{Preference, PreferenceValue};
 use zephium_host::{contract::Ask, settings::SettingChange};
 
+#[cfg(target_os = "macos")]
+mod across;
 #[cfg(windows)]
 mod band;
 mod by_hand;
@@ -20,6 +22,8 @@ mod native;
 mod private;
 mod profiles;
 mod store;
+#[cfg(target_os = "macos")]
+pub(super) use store::native::words as words_on;
 mod system;
 #[cfg(target_os = "macos")]
 pub(super) use system::foreground;
@@ -176,6 +180,8 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
     }
     match part().as_deref() {
         #[cfg(windows)]
+        Some("pages") => walk.hidden_pages(port).await,
+        #[cfg(windows)]
         Some("ready" | "ready-off") => walk.ready(part().as_deref() == Some("ready")).await,
         #[cfg(windows)]
         Some(which @ ("erase" | "erase-reopen" | "erase-locked")) => {
@@ -198,6 +204,8 @@ async fn walk_part(cx: &mut AsyncApp) -> Result<()> {
             walk.cx.update(crate::request_quit);
             Ok(())
         }
+        #[cfg(target_os = "macos")]
+        Some("across") => walk.across().await,
         Some("first") => walk.first(port).await,
         Some("second") => walk.second().await,
         Some("third") => walk.third().await,

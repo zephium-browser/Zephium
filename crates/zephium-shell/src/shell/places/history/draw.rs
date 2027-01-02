@@ -8,8 +8,9 @@ use gpui::{
 use zephium_core::product::ClosedPage;
 use zephium_core::tasks::Date;
 use zephium_ui::parts::beside::{self, Day, Days, Row, Said};
-use zephium_ui::parts::place::Empty;
-use zephium_ui::parts::{Button, Fold, Lead, Tone, Typed as _};
+use zephium_ui::parts::place::{self, Empty};
+use zephium_ui::parts::tile::{self, Shown, Tile};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Chip, Fold, Lead, Tone, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
@@ -59,6 +60,9 @@ impl Shell {
         let page = self.everyday.view.as_ref().map(|v| v.history.value.clone());
         let page = page.unwrap_or_default();
         self.lay_history(&page, &looked);
+        let wall = !side && !self.listed(Of::History).plain;
+        let (across, tile) = tile::across(place::content_width(width));
+        self.lay_wall(Of::History, if wall { across } else { 1 });
         let read = page.loaded && page.find == find;
         let failed = self.listed(Of::History).failed;
         let nothing = self.everyday.lines.borrow().is_bare();
@@ -73,11 +77,7 @@ impl Shell {
                 .action(self.read_again(cx)),
             )
         } else if looked.is_empty() {
-            Some(Empty::new(
-                "No pages yet",
-                "Every page you open shows up here, so you can find it again by a word, a day \
-                 or its site.",
-            ))
+            Some(Empty::new("Pages you open are here", ""))
         } else {
             let how = if looked.days.is_some() {
                 "Try another day, or fewer words."
@@ -120,7 +120,7 @@ impl Shell {
                 of: Of::History,
                 side,
                 width,
-                broad: false,
+                broad: wall,
                 above,
                 none,
             },
@@ -128,6 +128,9 @@ impl Shell {
                 let count = this.everyday.lines.borrow().len();
                 if n + 60 > count {
                     this.read_more(cx);
+                }
+                if wall && let Some(row) = this.wall_row(n, &marks, (across, tile), window, cx) {
+                    return row;
                 }
                 this.history_line(n, &marks, side, window, cx)
             },
@@ -434,6 +437,224 @@ impl Shell {
             } => return self.visit_row(n, (date, minute), hangs, marks, side, window, cx),
         };
         row.cursor(here, keys).on_press(press).into_any_element()
+    }
+
+    /// The lines that stand beside each other from this one on, as pictures.
+    fn wall_row(
+        &mut self,
+        n: usize,
+        marks: &str,
+        (across, wide): (usize, Pixels),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let look = cx.look();
+        let at = self.listed(Of::History).beside(n);
+        let lines: Vec<_> = {
+            let lines = self.everyday.lines.borrow();
+            let lines = at.filter_map(|n| Some((n, lines.get(n)?.clone())));
+            lines.collect()
+        };
+        let today = self.today();
+        match &lines.first()?.1 {
+            Line::Day(date) => {
+                let name = say_past(*date, *date, today);
+                return Some(tile::head(name, &look).into_any_element());
+            }
+            Line::Part { said, count } => {
+                let name = match said {
+                    true => "In what you read",
+                    false => "In names and addresses",
+                };
+                let count = div()
+                    .step(text::small())
+                    .figures()
+                    .text_color(look.ink.tertiary)
+                    .child(count.to_string());
+                return Some(tile::head(name, &look).child(count).into_any_element());
+            }
+            Line::Closed(_) => return Some(self.closed_row(lines, window, cx)),
+            Line::ClosedHead => {
+                return Some(tile::head("Recently closed", &look).into_any_element())
+            }
+            Line::Search { .. } | Line::Visit { .. } | Line::More { .. } => {}
+            _ => return None,
+        }
+        // What was found with one search lies on one tray.
+        type Tray = (Option<AnyElement>, Vec<AnyElement>);
+        let mut trays: Vec<Tray> = Vec::new();
+        let mut search: Option<(usize, SharedString, u16)> = None;
+        let mut kept: Vec<SharedString> = Vec::new();
+        let lines_of = lines.len();
+        for (i, (n, line)) in lines.into_iter().enumerate() {
+            let ring = self.listed(Of::History).at == Some(n) && window.last_input_was_keyboard();
+            match line {
+                Line::Search { words, minute } => {
+                    self.name_tray(&mut trays, search.take(), &mut kept, window, cx);
+                    search = Some((n, words, minute));
+                    trays.push((None, Vec::new()));
+                }
+                Line::Visit {
+                    date,
+                    minute,
+                    hangs,
+                    times,
+                    ..
+                } => {
+                    let tile = self.visit_tile(n, (date, minute, times), marks, wide, window, cx);
+                    match (hangs, trays.last_mut()) {
+                        (Some(_), Some((_, tiles))) => tiles.push(tile),
+                        _ => {
+                            self.name_tray(&mut trays, search.take(), &mut kept, window, cx);
+                            trays.push((None, vec![tile]));
+                        }
+                    }
+                }
+                Line::More { count, .. } => {
+                    let press = act(cx, move |s: &mut Self, w, cx| s.open_visit(n, false, w, cx));
+                    let name = format!("{count} more");
+                    let marks = self.everyday.lines.borrow().next(n);
+                    let marks = marks.iter().map(|url| self.lead_of(url, url, cx)).collect();
+                    let id = ("more-tiles", n);
+                    let more = tile::more(id, wide, (name, marks), ring, &look, press);
+                    match trays.last_mut() {
+                        Some((_, tiles)) => tiles.push(more.into_any_element()),
+                        None => trays.push((None, vec![more.into_any_element()])),
+                    }
+                }
+                Line::KeptIn { name, .. } => kept.push(name),
+                _ => {}
+            }
+            if i + 1 == lines_of {
+                self.name_tray(&mut trays, search.take(), &mut kept, window, cx);
+            }
+        }
+        let some = trays.iter().any(|(said, _)| said.is_some());
+        let trays = trays.into_iter().map(|(said, mut tiles)| match said {
+            Some(said) => tile::tray(said, tiles, across, wide, &look).into_any_element(),
+            None => {
+                let tile = tiles.pop().unwrap_or_else(|| div().into_any_element());
+                match some {
+                    true => tile::beside_tray(tile).into_any_element(),
+                    false => tile,
+                }
+            }
+        });
+        Some(tile::trays().children(trays).into_any_element())
+    }
+
+    /// Says over the last tray what was looked for, and where it was kept.
+    fn name_tray(
+        &self,
+        trays: &mut [(Option<AnyElement>, Vec<AnyElement>)],
+        search: Option<(usize, SharedString, u16)>,
+        kept: &mut Vec<SharedString>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let look = cx.look();
+        let kept = std::mem::take(kept);
+        let (Some((n, words, minute)), Some((said, tiles))) = (search, trays.last_mut()) else {
+            return;
+        };
+        let here = self.listed(Of::History).at == Some(n);
+        let sign = Glyph::new(Sign::Search)
+            .size(size::icon_s())
+            .color(look.ink.secondary);
+        let mut row = Row::new(("searched", n), words.clone())
+            .spoken(format!("Searched for {words}, {}", clock(minute)))
+            .lead(sign)
+            .cursor(here, here && window.last_input_was_keyboard())
+            .on_press(act(cx, move |s, w, cx| s.open_visit(n, false, w, cx)));
+        // One picture is no wider than the words.
+        if tiles.len() > 1 {
+            for (i, name) in kept.into_iter().enumerate() {
+                let to = name.clone();
+                row = row.answer(
+                    Button::new(("kept-in", n * 8 + i), format!("Kept in {name}"))
+                        .sign(Sign::Bookmark)
+                        .kind(ButtonKind::Bare)
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, move |s, w, cx| s.open_kept_in(&to, w, cx))),
+                );
+            }
+        }
+        *said = Some(row.into_any_element());
+    }
+
+    /// What was closed last, as what brings it back.
+    fn closed_row(
+        &self,
+        lines: Vec<(usize, Line)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chips = lines.into_iter().filter_map(|(n, line)| {
+            let here = self.listed(Of::History).at == Some(n) && window.last_input_was_keyboard();
+            let chip = match line {
+                Line::Closed(page) => {
+                    let name = page_name(&page.title, &page.url);
+                    let site = crate::media::site(&page.url).unwrap_or_default().into();
+                    self.site_chip(("closed", n), &site, name, cx)
+                }
+                Line::MoreClosed(more) => Chip::new("more-closed", format!("{more} more")).flat(),
+                _ => return None,
+            };
+            let press = act(cx, move |s: &mut Self, w, cx| s.open_visit(n, false, w, cx));
+            Some(chip.on(here).on_press(press))
+        });
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(space::s6())
+            .px(space::s4())
+            .children(chips)
+            .into_any_element()
+    }
+
+    fn visit_tile(
+        &mut self,
+        n: usize,
+        (date, minute, times): (Date, u16, u32),
+        marks: &str,
+        wide: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(visit) = self.visit(n) else {
+            return div().into_any_element();
+        };
+        let here = self.listed(Of::History).at == Some(n);
+        let name = page_name(&visit.title, &visit.url);
+        let site = crate::media::site(&visit.url).unwrap_or_default();
+        let subject = Subject::Visit(visit.id);
+        let about = self.menu_subject(cx) == Some(subject);
+        let id = visit.id as usize;
+        let picture = self.kept_picture(&visit.url, false, cx);
+        let icon = match self.site_lead(&visit.url, &name) {
+            Lead::Picture(icon) => Some(icon),
+            _ => None,
+        };
+        let shown = Shown {
+            picture,
+            icon,
+            name: site.clone().into(),
+        };
+        let when = match marks.is_empty() {
+            true => clock(minute),
+            false => say_when(date, minute, self.today()),
+        };
+        let said = match &visit.found {
+            Some(found) => Said::new(found.clone()).marks(zephium_core::words::marks(found, marks)),
+            None if times > 1 => format!("{when}, {times} times").into(),
+            None => when.into(),
+        };
+        let tile = Tile::new(("visit", id), wide, shown, name.clone(), said)
+            .mark(self.lead_of(&visit.url, &name, cx))
+            .cursor(here || about, here && window.last_input_was_keyboard())
+            .action(more_button(("visit-more", id), subject, cx))
+            .on_press(act(cx, move |s, w, cx| s.open_visit(n, false, w, cx)));
+        with_menu(tile, subject, cx)
     }
 
     fn lead_of(&self, url: &str, name: &str, cx: &Context<Self>) -> AnyElement {

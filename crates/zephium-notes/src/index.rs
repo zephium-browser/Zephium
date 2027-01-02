@@ -4,7 +4,10 @@
 use std::path::Path;
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row as SqlRow};
-use zephium_core::notes::NoteSummary;
+use zephium_core::{
+    ids::ResourceId,
+    notes::{NoteGlance, NoteSummary},
+};
 
 const SCHEMA: i64 = 1;
 const MAX_RECEIPTS: i64 = 512;
@@ -32,6 +35,7 @@ pub struct Row {
     pub editable: bool,
     pub crlf: bool,
     pub bom: bool,
+    pub glance: NoteGlance,
 }
 
 impl Row {
@@ -43,7 +47,8 @@ impl Row {
         NoteSummary {
             id: self.id.clone(),
             revision: self.revision.clone(),
-            title: self.title.clone(),
+            // Older notes took their signs over as letters.
+            title: zephium_core::notes::name(&self.title),
             preview: self.preview.clone(),
             pinned: self.pinned,
             trashed: self.trashed(),
@@ -51,6 +56,7 @@ impl Row {
             created_at: self.created.to_string(),
             modified_at: self.modified.to_string(),
             path: self.origin.clone().unwrap_or_else(|| self.path.clone()),
+            glance: self.glance.clone(),
         }
     }
 }
@@ -82,6 +88,7 @@ fn row(sql: &SqlRow) -> rusqlite::Result<Row> {
         editable: sql.get(14)?,
         crlf: sql.get(15)?,
         bom: sql.get(16)?,
+        glance: NoteGlance::default(),
     })
 }
 
@@ -221,6 +228,14 @@ impl Index {
                  COMMIT;",
             )?;
         }
+        // Beside the rest, so that an older browser still reads this index.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS note_glances(
+                id TEXT PRIMARY KEY NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                revision TEXT NOT NULL,
+                glance TEXT NOT NULL
+             ) STRICT, WITHOUT ROWID;",
+        )?;
         let check: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
         if check != "ok" {
             return Err(rusqlite::Error::SqliteFailure(
@@ -275,7 +290,23 @@ impl Index {
         self.conn
             .prepare_cached(&format!("SELECT {COLUMNS} FROM notes WHERE id=?1"))?
             .query_row([id], row)
-            .optional()
+            .optional()?
+            .map(|row| self.glanced(row))
+            .transpose()
+    }
+
+    fn glanced(&self, mut note: Row) -> rusqlite::Result<Row> {
+        let kept: Option<String> = self
+            .conn
+            .prepare_cached("SELECT glance FROM note_glances WHERE id=?1 AND revision=?2")?
+            .query_row([&note.id, &note.revision], |r| r.get(0))
+            .optional()?;
+        note.glance = kept.as_deref().and_then(read_glance).unwrap_or_default();
+        Ok(note)
+    }
+
+    fn all_glanced(&self, rows: Vec<Row>) -> rusqlite::Result<Vec<Row>> {
+        rows.into_iter().map(|row| self.glanced(row)).collect()
     }
 
     pub fn row_at(&self, path_key: &str) -> rusqlite::Result<Option<Row>> {
@@ -357,6 +388,11 @@ impl Index {
                 [&note.id, link],
             )?;
         }
+        tx.execute(
+            "INSERT INTO note_glances(id,revision,glance) VALUES(?1,?2,?3)
+             ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,glance=excluded.glance",
+            [&note.id, &note.revision, &write_glance(&note.glance)],
+        )?;
         tx.commit()
     }
 
@@ -438,7 +474,7 @@ impl Index {
             rows.truncate(limit as usize);
             return Ok(Some(Page {
                 next: more.then(|| format!("s:{}", offset + limit)),
-                rows,
+                rows: self.all_glanced(rows)?,
             }));
         }
         let (pinned, modified, id) = match after {
@@ -475,7 +511,10 @@ impl Index {
         } else {
             None
         };
-        Ok(Some(Page { rows, next }))
+        Ok(Some(Page {
+            rows: self.all_glanced(rows)?,
+            next,
+        }))
     }
 
     /// The live note a `[[target]]` names: by file name first, as other
@@ -519,17 +558,27 @@ impl Index {
                 .join(",")
         ))?;
 
-        statement
-            .query_map(
-                params![
-                    id,
-                    named.then_some(stem),
-                    titled.then_some(title),
-                    MAX_BACKLINKS
-                ],
-                row,
-            )?
-            .collect()
+        let keys = params![
+            id,
+            named.then_some(stem),
+            titled.then_some(title),
+            MAX_BACKLINKS
+        ];
+        let rows: rusqlite::Result<_> = statement.query_map(keys, row)?.collect();
+        self.all_glanced(rows?)
+    }
+
+    /// The notes that speak of a task, the newest first.
+    pub fn of_task(&self, task: ResourceId) -> rusqlite::Result<Vec<Row>> {
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM notes WHERE trashed_at IS NULL
+               AND id IN (SELECT source FROM note_links WHERE target=?1)
+             ORDER BY modified DESC LIMIT ?2"
+        ))?;
+        let rows: rusqlite::Result<_> = statement
+            .query_map(params![format!("task:{task}"), MAX_BACKLINKS], row)?
+            .collect();
+        self.all_glanced(rows?)
     }
 
     pub fn receipt(&self, request_id: &str) -> rusqlite::Result<Option<String>> {
@@ -554,6 +603,32 @@ impl Index {
         )?;
         Ok(())
     }
+}
+
+/// Its numbers, its tasks and its face, a line for each.
+fn write_glance(glance: &NoteGlance) -> String {
+    let tasks: Vec<_> = glance.tasks.iter().map(ToString::to_string).collect();
+    format!(
+        "{} {}\n{}\n{}",
+        glance.lines,
+        glance.ticked,
+        tasks.join(" "),
+        glance.face.as_deref().unwrap_or_default()
+    )
+}
+
+fn read_glance(kept: &str) -> Option<NoteGlance> {
+    let mut parts = kept.splitn(3, '\n');
+    let (lines, ticked) = parts.next()?.split_once(' ')?;
+    let tasks = parts.next()?.split_whitespace();
+    let face = parts.next()?;
+    Some(NoteGlance {
+        lines: lines.parse().ok()?,
+        ticked: ticked.parse().ok()?,
+        tasks: tasks.filter_map(ResourceId::parse).collect(),
+        face: (!face.is_empty()).then(|| face.to_owned()),
+        found: None,
+    })
 }
 
 fn quarantine(path: &Path) -> std::io::Result<()> {
@@ -708,12 +783,24 @@ mod tests {
             editable: true,
             crlf: false,
             bom: false,
+            glance: NoteGlance::default(),
         }
     }
 
     const A: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3A";
     const B: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3B";
     const C: &str = "01J9ZQ3V6Q4M8Y2K7T5R1N0B3C";
+
+    #[test]
+    fn a_note_shows_its_words_while_the_index_keeps_what_was_written() {
+        let mut index = Index::memory();
+        let row = note(A, "The blue glaze.md", "The **blue glaze**", 1);
+        index.put(&row, "", &[]).unwrap();
+        let kept = index.get(A).unwrap().unwrap();
+        assert_eq!(kept.title, "The **blue glaze**");
+        assert_eq!(kept.summary().title, "The blue glaze");
+        assert_eq!(index.resolve("the blue glaze").unwrap().unwrap().id, A);
+    }
 
     #[test]
     fn lists_pinned_then_recent_across_pages() {

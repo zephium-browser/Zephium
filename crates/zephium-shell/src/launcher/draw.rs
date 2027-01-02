@@ -13,13 +13,13 @@ use zephium_find::{Found, What};
 use zephium_search::Quick;
 use zephium_ui::parts::field::sites::initial;
 use zephium_ui::parts::launcher::{
-    self as parts, icon, page_height, sheet, Beside, Figure, Line, Row, Says,
+    self as parts, glass, icon, room, sheet, Beside, Dock, Figure, Line, Row, Says,
 };
-use zephium_ui::parts::{ButtonKind, Handler, Lead, Typed as _};
+use zephium_ui::parts::{Handler, Lead, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
-use super::{Asked, At, Launcher};
+use super::{At, Launcher};
 use crate::shell::creature::State;
 use crate::shell::over::commands::{self, Stand};
 
@@ -32,7 +32,7 @@ const HELD: std::time::Duration = std::time::Duration::from_millis(350);
 pub(super) fn sign_of(what: &What) -> Sign {
     match what {
         What::App(_) => Sign::Monitor,
-        What::File(_) | What::Files => Sign::File,
+        What::File(_) | What::Files | What::Download(_) => Sign::File,
         What::Page(_) | What::Card(..) | What::Own(_) | What::Site(_) => Sign::Page,
         What::Workspace(_) => Sign::Canvas,
         What::Note(_) | What::NewNote(_) => Sign::Note,
@@ -142,7 +142,7 @@ impl Launcher {
 
     /// Its own picture where it has one, as large as a row holds it.
     pub(super) fn mark(&mut self, found: &Found, cx: &mut Context<Self>) -> AnyElement {
-        let look = cx.look();
+        let look = glass(cx);
         match &found.what {
             What::Copied(id) => return self.piece_mark(*id, cx),
             What::Task(id) => return self.task_mark(*id, &found.name, cx),
@@ -194,7 +194,7 @@ impl Launcher {
     }
 
     fn line(&mut self, cx: &mut Context<Self>) -> Line {
-        let look = cx.look();
+        let look = glass(cx);
         let about = self.with.as_ref().map(|with| with.of.clone());
         let chosen = match self.at {
             At::Row(i) if about.is_none() && !self.is_turned() => self.row(i),
@@ -245,6 +245,13 @@ impl Launcher {
         } else if self.tasks.is_open() {
             let back = self.press(cx, |this, window, cx| this.leave_tasks(window, cx));
             (self.sign_lead(Sign::Task, cx), Some(back))
+        } else if let Some(kind) = self.shelf.kind() {
+            let back = self.press(cx, |this, window, cx| this.leave_shelf(window, cx));
+            let lead = match kind {
+                super::Shelf::Agents => self.who(State::Rests),
+                kind => self.sign_lead(super::dock::Place::Shelf(kind).sign(), cx),
+            };
+            (lead, Some(back))
         } else if self.talk.is_some() {
             let back = self.press(cx, |this, window, cx| this.leave_talk(window, cx));
             (self.who(State::Rests), Some(back))
@@ -269,7 +276,7 @@ impl Launcher {
         Some(
             div()
                 .max_w(size::launcher_face().0)
-                .text_color(cx.look().ink.secondary)
+                .text_color(glass(cx).ink.secondary)
                 .one_line()
                 .child(with.of.name.clone())
                 .into_any_element(),
@@ -328,7 +335,8 @@ impl Launcher {
 
     /// The key for a row, while the one that means a number is held.
     pub(super) fn nth(&self, n: usize) -> Option<SharedString> {
-        (self.held && (1..=9).contains(&n))
+        // Before anything is typed the numbers are those of the places.
+        (self.held && self.numbered(1).is_none() && self.is_ours(n))
             .then(|| format!("{}{n}", super::draw::keys("⌘", "Ctrl ")).into())
     }
 
@@ -344,11 +352,12 @@ impl Launcher {
         });
         let chosen = self.at == At::Row(i);
         // Where it is from is said beside it.
-        let said = chosen && seen && found.url.is_some();
-        let does = if chosen && self.with.is_none() {
-            self.deeds(found, !seen, cx)
-        } else {
-            Vec::new()
+        let own = matches!(found.what, What::Run(_)) || found.url.is_some();
+        let said = chosen && seen && own;
+        // Where there is room, what else is done with it often is on it.
+        let does = match chosen && !seen && self.with.is_none() {
+            true => self.other_deeds(found, cx),
+            false => Vec::new(),
         };
         Row::new(("launcher-row", i), found.name.clone())
             .about(if said {
@@ -357,13 +366,14 @@ impl Launcher {
                 self.about_row(found)
             })
             .lead(self.mark(found, cx))
-            .end(self.end_row(found, cx))
+            .end(match does.is_empty() {
+                true => self.end_row(found, cx),
+                false => Some(parts::deeds(does, self.held).into_any_element()),
+            })
             .keys(self.nth(i + 1))
             .going(self.is_going(&found.what))
             .over(matches!(found.what, What::Task(id) if self.is_ticked(id)))
             .chosen(chosen)
-            .does(does)
-            .held(self.held)
             .on_press(move |_, w, cx| press(w, cx))
             .on_more(more)
     }
@@ -376,7 +386,12 @@ impl Launcher {
         }
     }
 
-    fn rows_from(&mut self, first: usize, seen: bool, cx: &mut Context<Self>) -> Vec<Row> {
+    pub(super) fn rows_from(
+        &mut self,
+        first: usize,
+        seen: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<Row> {
         let all = (first..self.many()).filter_map(|i| Some((i, self.row(i)?.clone())));
         let all: Vec<_> = all.collect();
         let mut rows = Vec::with_capacity(all.len());
@@ -386,16 +401,9 @@ impl Launcher {
         rows
     }
 
-    /// A list of so many rows, and what is seen beside it.
-    pub(super) fn page(
-        &self,
-        list: impl IntoElement,
-        many: usize,
-        beside: Option<Beside>,
-        cx: &gpui::App,
-    ) -> Page {
-        let high = page_height(many, beside.as_ref(), cx);
-        (parts::page(list, high, beside).into_any_element(), high)
+    /// A list, and what is seen beside it.
+    pub(super) fn page(&self, list: impl IntoElement, beside: Option<Beside>) -> Page {
+        (parts::page(list, beside).into_any_element(), room())
     }
 
     /// Something said, and the rows below it.
@@ -409,67 +417,41 @@ impl Launcher {
     /// Something that stands above the rows, so high.
     fn under(&self, head: impl IntoElement, high: Pixels, rows: Vec<Row>) -> Page {
         let inset = size::launcher_in();
-        let below = match rows.len() {
-            0 => px(0.),
-            many => Row::height() * many as f32 + inset,
-        };
         let page = div()
             .flex()
             .flex_col()
             .size_full()
             .child(head)
             .child(div().flex().flex_col().flex_none().px(inset).children(rows));
-        let all = (high + below).min(size::launcher_piece());
-        (page.into_any_element(), all)
+        // What is said at length takes more than a list does.
+        let high = high.max(room()).min(size::launcher_piece());
+        (page.into_any_element(), high)
     }
 
     /// A quiet word where nothing can stand.
     pub(super) fn nothing(&self, words: impl Into<SharedString>, cx: &Context<Self>) -> Page {
         let words = parts::nothing(words, cx);
-        (words.into_any_element(), page_height(1, None, cx))
+        (words.into_any_element(), room())
     }
 
-    /// What was worked out, with nothing but others of its kind below it.
+    /// What was worked out, with nothing but others of its kind beside it.
     fn figure_page(&mut self, quick: &Quick, cx: &mut Context<Self>) -> Page {
         let (value, unit) = parts_of(&quick.value);
         let label = Some(quick.label.clone()).filter(|label| label != "To");
-        let first = self.row(0).cloned();
-        let does = first.and_then(|found| self.main_deed(&found, cx));
-        let is_chosen = self.at == At::Row(0);
         let figure = Figure {
             value,
             unit,
             about: label.unwrap_or_default().into(),
-            does: does
-                .into_iter()
-                .map(|does| self.quiet(does, is_chosen))
-                .collect(),
-            held: self.held,
+            chosen: self.at == At::Row(0),
+            others: self.rows_from(1, false, cx),
         };
-        let rows = self.rows_from(1, false, cx);
-        self.under(figure, Figure::height(), rows)
-    }
-
-    /// Only what Return does now is filled.
-    fn quiet(&self, does: parts::Do, chosen: bool) -> parts::Do {
-        let kind = if chosen { does.kind } else { ButtonKind::Soft };
-        parts::Do { kind, ..does }
+        (figure.into_any_element(), room())
     }
 
     /// What a word means, and where it can go from here.
     fn meaning_page(&mut self, window: &Window, cx: &mut Context<Self>) -> Page {
         let Some(meaning) = self.meaning.clone() else {
             return self.nothing("", cx);
-        };
-        let is_chosen = self.at == At::Row(0);
-        let copy = self.deed_for("do-main", "Copy", "↩", cx, |this, window, cx| {
-            if let Some(found) = this.row(0).cloned() {
-                this.pick(found, window, cx);
-            }
-        });
-        let copy = parts::Do {
-            kind: ButtonKind::Main,
-            ..copy
         };
         let says = Says {
             lead: Some(self.sign_lead(Sign::Book, cx)),
@@ -481,7 +463,6 @@ impl Launcher {
             },
             lines: vec![meaning.says],
             room: 1,
-            does: vec![self.quiet(copy, is_chosen)],
             ..Says::default()
         };
         let rows = self.rows_from(1, false, cx);
@@ -512,9 +493,8 @@ impl Launcher {
         };
         let beside = self.beside(looks, cx);
         let rows = self.rows_from(0, beside.is_some(), cx);
-        let many = rows.len();
         let list = parts::rows("launcher-list", rows, &self.scroll);
-        self.page(list, many, beside, cx)
+        self.page(list, beside)
     }
 
     /// Keeps what the keys chose in sight.
@@ -534,7 +514,7 @@ impl Launcher {
 
     /// What was done or couldn't be, at the end of the line.
     fn told(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let look = cx.look();
+        let look = glass(cx);
         let (done, words) = self.said.clone()?;
         let sign = if done { Sign::Tick } else { Sign::Warning };
         Some(
@@ -566,6 +546,7 @@ impl Launcher {
             self.holds = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(HELD).await;
                 let _ = this.update(cx, |this, cx| {
+                    this.ask_numbers();
                     this.held = true;
                     cx.notify();
                 });
@@ -578,9 +559,12 @@ const NEAREST: gpui::ScrollStrategy = gpui::ScrollStrategy::Nearest;
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx.look().is_dark();
-        if std::mem::replace(&mut self.dark, dark) != dark {
-            cx.emit(Asked::Look(dark));
+        #[cfg(target_os = "macos")]
+        {
+            let dark = cx.look().is_dark();
+            if std::mem::replace(&mut self.dark, dark) != dark {
+                cx.emit(super::Asked::Look(dark));
+            }
         }
         for gone in std::mem::take(&mut self.copied.gone) {
             cx.drop_image(gone, Some(window));
@@ -602,14 +586,35 @@ impl Render for Launcher {
             self.notes_page(cx)
         } else if self.tasks.is_open() {
             self.tasks_page(cx)
+        } else if self.shelf.kind().is_some() {
+            self.shelf_page(cx)
         } else if self.talk.is_some() {
             self.talk_page(window, cx)
         } else if nothing_typed {
-            self.rest_page(window, cx)
+            self.rest_page(cx)
         } else {
             self.found_page(window, cx)
         };
+        let (piece, wanted) = if self.has_dock() {
+            let piece = div()
+                .size_full()
+                .child(div().w_full().h(wanted).child(piece))
+                .child(self.dock(cx));
+            (piece.into_any_element(), wanted + Dock::height())
+        } else if wanted > px(0.) {
+            (piece, wanted.max(size::launcher_list()))
+        } else {
+            (piece, wanted)
+        };
         let high = self.stands(wanted, window, cx);
+        // The tint and what lies under it must agree in this frame.
+        #[cfg(windows)]
+        {
+            self.material = self
+                .backdrop
+                .as_mut()
+                .is_some_and(|backdrop| backdrop.lay(high, window, cx.look().launcher_cover));
+        }
         let line = self.line(cx);
         let leave = self.press(cx, |this, _, cx| this.close(cx));
         sheet(line, piece, high, self.material, leave, cx)

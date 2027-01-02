@@ -85,7 +85,7 @@ impl<H: Capture> Check<'_, H> {
                 .await?
         );
         self.picture("services-hidden", Some(page)).await?;
-        ensure!(self.update(Shell::check_undo)?, "undo unavailable");
+        ensure!(self.update(Shell::undo_said)?, "undo unavailable");
         ensure!(
             self.wait("restored item", |s| s
                 .store

@@ -1,8 +1,8 @@
 //! A note as one reads and writes it: its lines, one under the other.
 
 use gpui::{
-    div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    div, prelude::FluentBuilder as _, Animation, AnimationExt as _, AnyElement, Focusable as _,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, StyledImage as _,
 };
 use words::{Face, Kind};
@@ -77,13 +77,19 @@ pub(crate) trait Draws: Desk {
         let lines = gpui::list(
             self.note().list()?,
             cx.processor(move |s, i, w, cx| {
+                let line = s.book_row(i, w, cx);
+                let bar = s.bar_over(i, w, cx);
+                let named = i == 0 && s.note().begins_with_name();
+                let facts = named.then(|| s.under_name(gpui::Pixels::ZERO, cx));
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
                     .px(side)
-                    .child(s.book_row(i, w, cx))
+                    .children(bar)
+                    .child(line)
+                    .children(facts.flatten())
                     .children(s.under_note(i, cx))
                     .into_any_element()
             }),
@@ -91,19 +97,68 @@ pub(crate) trait Draws: Desk {
         Some(lines.size_full().pt(self.room_above()).into_any_element())
     }
 
+    /// What can be done with words that are marked over several lines stands
+    /// above the first of them.
+    fn bar_over(&self, row: usize, w: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let d = self.note().doc.as_ref()?;
+        let first = d.anchor?.row;
+        if first != row || first >= d.row || d.press.is_some() {
+            return None;
+        }
+        let (field, _) = d.input.as_ref()?;
+        if !field.focus_handle(cx).is_focused(w) {
+            return None;
+        }
+        let bar = gpui::deferred(
+            gpui::anchored()
+                .anchor(gpui::Anchor::BottomLeft)
+                .snap_to_window_with_margin(space::s8())
+                .child(self.word_bar(d.row, cx)),
+        );
+        // It takes no room of the line.
+        let bar = div()
+            .w_full()
+            .max_w(self.wide())
+            .h_0()
+            .child(bar.with_priority(1));
+        Some(bar.into_any_element())
+    }
+
     /// The room under the last line, where a press goes on writing.
     fn under_note(&self, row: usize, cx: &Context<Self>) -> Option<AnyElement> {
+        let near = self.near();
         let d = self.note().doc.as_ref()?;
         (row + 1 == d.body.lines_len()).then(|| {
-            div()
+            let room = div()
                 .id("under-note")
                 .w_full()
-                .max_w(note_width())
-                .h(self.room_below())
+                .max_w(self.wide())
                 .cursor_text()
-                .on_click(cx.listener(move |s, _, w, cx| s.write_on(w, cx)))
-                .into_any_element()
+                .on_click(cx.listener(move |s, _, w, cx| s.write_on(w, cx)));
+            match self.under_all(cx) {
+                // Some of the room goes on over what stands under it.
+                Some(under) => div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(room.h(near.of(space::s32())))
+                    .child(under)
+                    .pb(self.room_below() / 2.)
+                    .into_any_element(),
+                None => room.h(self.room_below()).into_any_element(),
+            }
         })
+    }
+
+    /// Puts the caret where the note was left.
+    fn go_on(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.go_on_at_caret(w, cx);
+    }
+
+    #[cfg(test)]
+    fn press_box(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.tick_line(row, true, cx);
     }
 
     fn write_on(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -124,12 +179,18 @@ pub(crate) trait Draws: Desk {
     }
 
     fn book_row(&mut self, row: usize, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let near = self.near();
         let look = cx.look();
         let Some(d) = &self.note().doc else {
             return div().into_any_element();
         };
         if row >= d.body.lines_len() {
             return div().into_any_element();
+        }
+        // A picture is a very long line, which isn't taken out of the note
+        // again to be drawn.
+        if d.images.contains_key(&row) {
+            return self.picture_row(row, cx);
         }
         let source = d
             .prose
@@ -145,16 +206,7 @@ pub(crate) trait Draws: Desk {
                 .and_then(|s| s.split_once("](data:image/"))
                 .and_then(|(_, s)| s.split_once(";base64,"))
         {
-            let mut slot = div().w_full().h(size::menu_wide());
-            if let Some(pic) = d.images.get(&row) {
-                if let Some(img) = pic.image.clone() {
-                    slot = slot.child(
-                        gpui::img(img)
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Contain),
-                    );
-                }
-            } else if let Some(d) = &mut self.note_mut().doc {
+            if let Some(d) = &mut self.note_mut().doc {
                 if d.images.len() >= 8 {
                     d.images.pop_first();
                 }
@@ -176,6 +228,10 @@ pub(crate) trait Draws: Desk {
                             .and_then(|d| d.images.get_mut(&row))
                         {
                             pic.image = image;
+                        }
+                        // It has its own shape now, and so has its line.
+                        if let Some(d) = &s.note().doc {
+                            d.list.remeasure();
                             cx.notify()
                         }
                     });
@@ -188,7 +244,7 @@ pub(crate) trait Draws: Desk {
                     },
                 );
             }
-            return slot.into_any_element();
+            return self.picture_row(row, cx);
         }
         if !code
             && !(d.row == row && d.input.is_some())
@@ -196,8 +252,19 @@ pub(crate) trait Draws: Desk {
         {
             return div()
                 .w_full()
-                .max_w(note_width())
+                .max_w(self.wide())
                 .child(self.page_in_note(row, &url, card, cx))
+                .into_any_element();
+        }
+        if !code
+            && !(d.row == row && d.input.is_some())
+            && let Some(id) = belongs::lone_task(&source)
+            && let Some(task) = self.draw_task(row, id, &source, cx)
+        {
+            return div()
+                .w_full()
+                .max_w(self.wide())
+                .child(task)
                 .into_any_element();
         }
         let active = d.row == row && d.input.is_some();
@@ -207,11 +274,17 @@ pub(crate) trait Draws: Desk {
             return div()
                 .id(("fence", row))
                 .w_full()
-                .max_w(note_width())
-                .h(space::s8())
+                .max_w(self.wide())
+                .h(near.of(space::s8()))
                 .bg(look.fill.quiet)
-                .when(first, |el| el.mt(space::s8()).rounded_t(radius::row()))
-                .when(!first, |el| el.mb(space::s8()).rounded_b(radius::row()))
+                .when(first, |el| {
+                    el.mt(near.of(space::s8()))
+                        .rounded_t(near.of(radius::row()))
+                })
+                .when(!first, |el| {
+                    el.mb(near.of(space::s8()))
+                        .rounded_b(near.of(radius::row()))
+                })
                 .cursor_text()
                 .on_click(cx.listener(move |s, _, w, cx| s.paragraph(row, 0, w, cx)))
                 .into_any_element();
@@ -220,8 +293,8 @@ pub(crate) trait Draws: Desk {
             return div()
                 .id(("rule", row))
                 .w_full()
-                .max_w(note_width())
-                .py(space::s12())
+                .max_w(self.wide())
+                .py(near.of(space::s12()))
                 .cursor_text()
                 .child(div().border_t_1().border_color(look.ink.faint))
                 .on_click(cx.listener(move |s, _, w, cx| s.paragraph(row, 0, w, cx)))
@@ -231,15 +304,15 @@ pub(crate) trait Draws: Desk {
             return self.table_row(row, &source, &cells, w, cx);
         }
         if code {
-            let step = text::reading();
+            let step = near.step(text::reading());
             let line = self
                 .words_row(row, 0, cx)
                 .w_full()
-                .max_w(note_width())
+                .max_w(self.wide())
                 .min_h(step.line)
                 .step(step)
                 .bg(look.fill.quiet)
-                .px(space::s12())
+                .px(near.of(space::s12()))
                 .font_family(zephium_ui::look::text::mono());
             let words = words::Words::plain(source);
             let place = Place {
@@ -252,7 +325,7 @@ pub(crate) trait Draws: Desk {
                 .child(self.words_of(place, &words, w, cx))
                 .into_any_element();
         }
-        let step = crate::shell::note::note_step(&source);
+        let step = near.step(crate::shell::note::note_step(&source));
         let mark = words::lead(&source);
         // A list or a quote stands a little away from what it is not part of.
         let above = row
@@ -294,14 +367,16 @@ pub(crate) trait Draws: Desk {
         let mut line = self
             .words_row(row, 0, cx)
             .w_full()
-            .max_w(note_width())
-            .when(!short, |el| el.min_h(step.line).py(space::s2()).step(step))
-            .when(short, |el| el.h(space::s8()))
-            .when(apart, |el| el.pt(space::s8()))
-            .when(mark.kind == Kind::Head(2), |el| {
-                el.pt(space::s8()).pb(space::s4())
+            .max_w(self.wide())
+            .when(!short, |el| {
+                el.min_h(step.line).py(near.of(space::s2())).step(step)
             })
-            .when(mark.kind == Kind::Head(1), |el| el.pb(space::s8()));
+            .when(short, |el| el.h(near.of(space::s8())))
+            .when(apart, |el| el.pt(near.of(space::s8())))
+            .when(mark.kind == Kind::Head(2), |el| {
+                el.pt(near.of(space::s8())).pb(near.of(space::s4()))
+            })
+            .when(mark.kind == Kind::Head(1), |el| el.pb(near.of(space::s8())));
         for (_, form) in words.runs().filter(|(_, form)| form.picture) {
             let to = form.link.as_ref().and_then(|l| l.to.strip_prefix("image:"));
             if let Some(id) = to.and_then(p::CardId::parse)
@@ -310,7 +385,7 @@ pub(crate) trait Draws: Desk {
                 line = line.child(
                     gpui::img(image)
                         .w_full()
-                        .h(size::menu_wide())
+                        .h(near.of(size::menu_wide()))
                         .object_fit(gpui::ObjectFit::Contain),
                 );
             }
@@ -327,14 +402,14 @@ pub(crate) trait Draws: Desk {
             div()
                 .group("check-line")
                 .flex()
-                .gap(space::s8())
-                .pl(size::icon_l() * mark.deep as f32)
+                .gap(near.of(space::s8()))
+                .pl(near.of(size::icon_l()) * mark.deep as f32)
         };
         // Everything that stands before the words has the same room, so that
         // they stand under each other.
         let before = |el: gpui::Div| {
             el.flex_none()
-                .w(size::icon_m())
+                .w(near.of(size::icon_m()))
                 .h(step.line)
                 .flex()
                 .items_center()
@@ -358,7 +433,7 @@ pub(crate) trait Draws: Desk {
             Kind::Quote => line.child(
                 div()
                     .border_l_2()
-                    .pl(space::s12())
+                    .pl(near.of(space::s12()))
                     .border_color(look.ink.faint)
                     .text_color(look.ink.secondary)
                     .child(text),
@@ -366,9 +441,12 @@ pub(crate) trait Draws: Desk {
             Kind::Bullet => line.child(
                 row_of()
                     .child(
-                        before(div())
-                            .justify_center()
-                            .child(div().size(space::s4()).rounded_full().bg(look.ink.tertiary)),
+                        before(div()).justify_center().child(
+                            div()
+                                .size(near.of(space::s4()))
+                                .rounded_full()
+                                .bg(look.ink.tertiary),
+                        ),
                     )
                     .child(text),
             ),
@@ -377,7 +455,7 @@ pub(crate) trait Draws: Desk {
                     .child(
                         before(div())
                             .w_auto()
-                            .min_w(size::icon_m())
+                            .min_w(near.of(size::icon_m()))
                             .figures()
                             .text_color(look.ink.secondary)
                             .child(format!("{n}.")),
@@ -390,7 +468,7 @@ pub(crate) trait Draws: Desk {
                     ResourceId::parse(to)
                 });
                 let done = task
-                    .and_then(|id| self.task(id))
+                    .and_then(|id| self.task(id, cx))
                     .map_or(ticked, |state| state == TaskState::Done);
                 line.child(
                     row_of()
@@ -402,11 +480,47 @@ pub(crate) trait Draws: Desk {
                             cx,
                         )))
                         .child(text.when(done, |el| el.text_color(look.ink.tertiary)))
-                        .child(self.line_task(row, task, words.text(), w, cx)),
+                        // It takes no more height than the words.
+                        .child(before(div()).w_auto().child(self.line_task(
+                            row,
+                            task,
+                            words.text(),
+                            w,
+                            cx,
+                        ))),
                 )
             }
         };
         line.into_any_element()
+    }
+
+    /// A picture lies in the note as wide as the words, in its own shape.
+    fn picture_row(&self, row: usize, cx: &Context<Self>) -> AnyElement {
+        let near = self.near();
+        let look = cx.look();
+        let doc = self.note().doc.as_ref();
+        let image = doc.and_then(|d| d.images.get(&row)?.image.clone());
+        let shape = image.as_deref().map_or(1.6, crate::media::aspect).max(1.);
+        let mut slot = div()
+            .id(("picture", row))
+            .relative()
+            .flex_none()
+            .w_full()
+            .max_w(self.wide())
+            .my(near.of(space::s8()))
+            .rounded(near.of(radius::row()))
+            .overflow_hidden()
+            .bg(look.fill.quiet);
+        slot.style().aspect_ratio = Some(shape);
+        slot.children(image.map(|image| {
+            gpui::img(image)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .rounded(near.of(radius::row()))
+                .object_fit(gpui::ObjectFit::Cover)
+        }))
+        .into_any_element()
     }
 
     /// The box of a line to tick.
@@ -418,6 +532,7 @@ pub(crate) trait Draws: Desk {
         name: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let near = self.near();
         let toggle = act(cx, move |s, _, cx| {
             cx.stop_propagation();
             match task {
@@ -437,9 +552,10 @@ pub(crate) trait Draws: Desk {
         )
         .bare()
         .in_list()
+        .near(near)
         .on_change(move |_, w, cx| toggle(w, cx));
         let just = self.note().doc.as_ref().and_then(|d| d.checked);
-        let side = size::control_s() - space::s8();
+        let side = near.of(size::control_s()) - near.of(space::s8());
         if done && just == Some(row) && !self.still() {
             div()
                 .size(side)
@@ -463,8 +579,12 @@ pub(crate) trait Draws: Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.held().is_some() {
+            return div().into_any_element();
+        }
+        let near = self.near();
         if let Some(id) = task {
-            let (sign, name) = match self.task(id) {
+            let (sign, name) = match self.task(id, cx) {
                 Some(TaskState::Stopped) => (Sign::Close, "Open stopped task"),
                 Some(TaskState::Running) => (Sign::Play, "Open running task"),
                 Some(TaskState::Waiting) => (Sign::Clock, "Open waiting task"),
@@ -477,6 +597,7 @@ pub(crate) trait Draws: Desk {
             return Button::icon(("linked-task", row), sign, name)
                 .size(ButtonSize::Small)
                 .kind(ButtonKind::Bare)
+                .near(near)
                 .on_press(act(cx, move |s, w, cx| {
                     cx.stop_propagation();
                     s.follow(&format!("task:{id}"), w, cx)
@@ -500,6 +621,7 @@ pub(crate) trait Draws: Desk {
                 Button::icon(("make-task", row), Sign::Task, "Make a task")
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Bare)
+                    .near(near)
                     .on_press(act(cx, move |s, _, cx| {
                         cx.stop_propagation();
                         s.make_check_task(row, title.clone(), cx)
@@ -516,9 +638,11 @@ pub(crate) trait Draws: Desk {
                 cx.notify()
             }
         };
-        div()
-            .id(("paragraph", row * 64 + cell.min(63)))
-            .cursor_text()
+        let line = div().id(("paragraph", row * 64 + cell.min(63)));
+        if self.held().is_some() {
+            return line;
+        }
+        line.cursor_text()
             .on_mouse_move(cx.listener(move |s, e, w, cx| s.drag_words(row, e, w, cx)))
             .on_mouse_up(
                 gpui::MouseButton::Left,
@@ -538,6 +662,7 @@ pub(crate) trait Draws: Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let near = self.near();
         let look = cx.look();
         if words::rule(source) {
             return div().into_any_element();
@@ -556,18 +681,18 @@ pub(crate) trait Draws: Desk {
             .as_ref()
             .filter(|_| d.row == row)
             .and(d.writing.cell);
-        let mut step = text::body();
+        let mut step = near.step(text::body());
         if head {
             step.weight = text::label().weight;
         }
         let mut line = div()
             .w_full()
-            .max_w(note_width())
+            .max_w(self.wide())
             .flex()
             .border_b_1()
             .border_color(look.ink.faint)
-            .when(first, |el| el.mt(space::s8()))
-            .when(last, |el| el.mb(space::s8()).border_b_0());
+            .when(first, |el| el.mt(near.of(space::s8())))
+            .when(last, |el| el.mb(near.of(space::s8())).border_b_0());
         for (i, cell) in cells.iter().enumerate() {
             let words = self.read_words(&source[cell.clone()]);
             let place = Place {
@@ -581,8 +706,8 @@ pub(crate) trait Draws: Desk {
                     .flex_1()
                     .min_w_0()
                     .min_h(step.line)
-                    .py(space::s6())
-                    .pr(space::s12())
+                    .py(near.of(space::s6()))
+                    .pr(near.of(space::s12()))
                     .step(step)
                     .when(head, |el| el.text_color(look.ink.secondary))
                     .child(self.words_of(place, &words, w, cx)),
@@ -638,6 +763,7 @@ pub(crate) trait Draws: Desk {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let near = self.near();
         let Place {
             row,
             cell,
@@ -675,6 +801,13 @@ pub(crate) trait Draws: Desk {
         let shown = gpui::StyledText::new(SharedString::from(text.to_owned()))
             .with_highlights(faces)
             .with_font_family_overrides(codes);
+        if let Some(rows) = self.held() {
+            return div()
+                .min_h(step.line)
+                .lines(rows)
+                .child(shown)
+                .into_any_element();
+        }
         let layout = shown.layout().clone();
         let known = self.note().doc.as_ref().map(|d| d.places.clone());
         let links: Vec<_> = words
@@ -713,13 +846,13 @@ pub(crate) trait Draws: Desk {
         div()
             .relative()
             .min_h(if text.is_empty() && whole.is_none() && cell == 0 {
-                space::s8()
+                near.of(space::s8())
             } else {
                 step.line
             })
             .on_mouse_down(gpui::MouseButton::Left, pressed)
             .child(words)
-            .children(whole.map(|tone| div().w(space::s4()).h(step.line).bg(tone)))
+            .children(whole.map(|tone| div().w(near.of(space::s4())).h(step.line).bg(tone)))
             // Known once it stands, for the caret to find its way.
             .when(cell == 0, |el| {
                 el.child(
@@ -839,13 +972,13 @@ pub(crate) trait Draws: Desk {
             })
             .into_any_element()
         };
-        if d.growing && step.size > text::reading().size && !self.still() {
+        let base = self.near().step(text::reading());
+        if d.growing && step.size > base.size && !self.still() {
             line = line.child(div().with_animation(
                 ("grow-heading", row),
                 Animation::new(motion::open()),
                 move |el, t| {
                     let mut scaled = step;
-                    let base = text::reading();
                     scaled.size = base.size + (step.size - base.size) * t;
                     scaled.line = base.line + (step.line - base.line) * t;
                     el.child(editor(scaled))
@@ -864,9 +997,24 @@ pub(crate) trait Draws: Desk {
         let Some((left, top, below)) = at else {
             return line.into_any_element();
         };
-        // It never lies on the words that are marked under it.
-        let up = d.anchor.is_some_and(|anchor| anchor.row > row);
-        let over = |el: AnyElement| {
+        // What can be done with marked words stands above the first of them,
+        // so all of them are seen.
+        // Words left alone show no mark, and have none of it over them.
+        let marked = field.focus_handle(cx).is_focused(w)
+            && (!input.selected_range().is_empty() || d.anchor.is_some());
+        let up = d.linking.is_some() || marked;
+        let first = {
+            let start = input.selected_range().start;
+            let first = input.range_to_bounds(&(start..start));
+            first
+                .map(|b| b.top() - space::s4())
+                .filter(|_| d.anchor.is_none())
+        };
+        let top = first.unwrap_or(top).min(top);
+        // Nor does it leave the lines it belongs to.
+        let edge = input.input_bounds().right();
+        let over = |wide: gpui::Pixels, el: AnyElement| {
+            let left = left.min(edge - wide).max(input.input_bounds().left());
             gpui::deferred(
                 gpui::anchored()
                     .anchor(if up {
@@ -880,9 +1028,19 @@ pub(crate) trait Draws: Desk {
             )
             .with_priority(1)
         };
-        let marked = !input.selected_range().is_empty() || d.anchor.is_some();
+        // Over several lines it stands at the first, see `note_lines`.
+        if d.anchor.is_some_and(|anchor| anchor.row < row) {
+            return line.into_any_element();
+        }
         if d.linking.is_some() || marked && d.press.is_none() {
-            return line.child(over(self.word_bar(row, cx))).into_any_element();
+            let wide = if d.linking.is_some() {
+                size::menu_wide() + size::control_l()
+            } else {
+                size::control_s() * 8. + space::s4()
+            };
+            return line
+                .child(over(wide, self.word_bar(row, cx)))
+                .into_any_element();
         }
         let Some((mention, items)) = self.note_offers(cx) else {
             return line.into_any_element();
@@ -926,6 +1084,7 @@ pub(crate) trait Draws: Desk {
             );
         }
         line.child(over(
+            wide + space::s8(),
             popped(Depth::Overlay, cx).child(choices).into_any_element(),
         ))
         .into_any_element()
@@ -1080,6 +1239,7 @@ pub(crate) trait Draws: Desk {
         card: Option<p::CardId>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let near = self.near();
         let look = cx.look();
         let site: SharedString = crate::media::site_name(url).unwrap_or_default().into();
         let Known {
@@ -1089,7 +1249,12 @@ pub(crate) trait Draws: Desk {
             watched,
         } = self.known(url, card);
         let title = title.unwrap_or_else(|| site.clone());
-        let high = size::table_row() + space::s16();
+        let bare = picture.is_none();
+        let high = if bare {
+            near.of(size::table_row()) + near.of(space::s4())
+        } else {
+            near.of(size::table_row()) + near.of(space::s16())
+        };
         let front: AnyElement = match picture {
             Some(picture) => gpui::img(picture)
                 .w(high * 1.25)
@@ -1102,23 +1267,20 @@ pub(crate) trait Draws: Desk {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .w(high)
-                .h(high)
-                .child(page_mark(icon.clone(), &site, size::icon_l(), cx))
+                .pl(near.of(space::s12()))
+                .child(page_mark(icon.clone(), &site, near.of(size::icon_l()), cx))
                 .into_any_element(),
         };
         let target = match card {
             Some(id) => format!("page:{id}"),
             None => url.to_owned(),
         };
-        div()
+        let line = div()
             .id(("page-in-note", row))
             .role(gpui::Role::Link)
             .aria_label(format!("{title}, {site}"))
-            .tab_index(0)
-            .focus_visible(|el| el.shadow(look.focus_halo()))
             .group("page-in-note")
-            .my(space::s4())
+            .my(near.of(space::s4()))
             .relative()
             .w_full()
             .h(high)
@@ -1126,18 +1288,20 @@ pub(crate) trait Draws: Desk {
             .items_center()
             .overflow_hidden()
             .bg(look.tone.raised)
-            .lit(radius::card(), look.edge(Relief::Raised, Reach::Panel))
-            .cursor_pointer()
+            .lit(
+                near.of(radius::card()),
+                look.edge(Relief::Raised, Reach::Panel),
+            )
             .child(front)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .px(space::s12())
+                    .px(near.of(space::s12()))
                     .child(
                         div()
                             .one_line()
-                            .step(text::label())
+                            .step(near.step(text::label()))
                             .text_color(look.ink.primary)
                             .child(title),
                     )
@@ -1145,24 +1309,32 @@ pub(crate) trait Draws: Desk {
                         div()
                             .flex()
                             .items_center()
-                            .gap(space::s6())
-                            .step(text::small())
+                            .gap(near.of(space::s6()))
+                            .step(near.step(text::small()))
                             .text_color(look.ink.tertiary)
-                            .child(page_mark(icon, &site, size::ring_m(), cx))
+                            .when(!bare, |el| {
+                                el.child(page_mark(icon, &site, near.of(size::ring_m()), cx))
+                            })
                             .child(div().min_w_0().one_line().child(site)),
                     ),
             )
             .children(watched.map(|value| {
                 div()
                     .flex_none()
-                    .max_w(size::menu_choices() / 2.)
-                    .pr(space::s12())
+                    .max_w(near.of(size::menu_choices()) / 2.)
+                    .pr(near.of(space::s12()))
                     .one_line()
-                    .step(text::label())
+                    .step(near.step(text::label()))
                     .figures()
                     .text_color(look.ink.primary)
                     .child(value)
-            }))
+            }));
+        if self.held().is_some() {
+            return line.into_any_element();
+        }
+        line.tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_halo()))
+            .cursor_pointer()
             .child(
                 div()
                     // Over the words, which have the room until then.
@@ -1172,7 +1344,7 @@ pub(crate) trait Draws: Desk {
                     .right_0()
                     .flex()
                     .items_center()
-                    .px(space::s8())
+                    .px(near.of(space::s8()))
                     .bg(look.tone.raised)
                     .invisible()
                     .group_hover("page-in-note", |el| el.visible())

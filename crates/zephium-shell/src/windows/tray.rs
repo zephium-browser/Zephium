@@ -82,6 +82,9 @@ impl Tray {
                 let _ = DestroyWindow(hwnd);
                 return None;
             }
+            #[cfg(all(debug_assertions, feature = "check-app", feature = "measure"))]
+            let listening = !super::day::asked() && AddClipboardFormatListener(hwnd).is_ok();
+            #[cfg(not(all(debug_assertions, feature = "check-app", feature = "measure")))]
             let listening = AddClipboardFormatListener(hwnd).is_ok();
             Some(Self {
                 hwnd,
@@ -254,6 +257,9 @@ unsafe extern "system" fn callback(
         Rc::from_raw(ptr)
     };
     let generation = events.generation.get();
+    if msg == WM_SETTINGCHANGE {
+        super::region::changed(l);
+    }
     match msg {
         WM_NCDESTROY => unsafe {
             let _ = RemoveWindowSubclass(hwnd, Some(callback), 1);

@@ -4,37 +4,22 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, img, Animation, AnimationExt as _, AnyElement, App, Div, Hsla, IntoElement, ObjectFit,
-    ParentElement, Pixels, RenderImage, RenderOnce, ScrollHandle, SharedString, Styled,
-    StyledImage as _, Window,
+    div, img, AnyElement, App, Div, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage,
+    RenderOnce, ScrollHandle, Styled, StyledImage as _, Window,
 };
 
 use super::{inner, PieceLook};
 use crate::material::edge_layer;
 use crate::parts::card::pane_edge;
-use crate::parts::Typed;
-use crate::tokens::{motion, radius, size, text, ActiveLook, Look};
+use crate::tokens::{radius, Look};
 
-/// How much of its own colour lies on the plate behind a thing.
-const TINT: [f32; 2] = [0.2, 0.13];
 /// The room a system leaves around the drawing of an app's icon.
 const GROWN: f32 = if cfg!(target_os = "macos") { 1.15 } else { 1. };
 
 #[derive(IntoElement)]
 pub enum Face {
-    /// A page as it was seen last, and one that was read only after its words
-    /// were there: it comes in over what stood for it.
+    /// A page as it was seen last.
     Seen(Arc<RenderImage>),
-    Came {
-        picture: Arc<RenderImage>,
-        name: SharedString,
-        over: Box<Face>,
-    },
-    /// A site without a picture: its letter in its colour.
-    Letter {
-        name: SharedString,
-        tint: Option<Hsla>,
-    },
     /// Something that was copied, and how far it is read.
     Piece(PieceLook, ScrollHandle),
     /// Drawn on the plate as it is.
@@ -53,18 +38,7 @@ pub fn icon(picture: Arc<RenderImage>, side: Pixels) -> Div {
     )
 }
 
-impl Face {
-    /// How tall it is, for what isn't drawn as large as any other thing.
-    pub(super) fn height(&self, cx: &App) -> Option<Pixels> {
-        match self {
-            Self::Piece(piece, _) => piece.height(cx),
-            _ => None,
-        }
-    }
-}
-
-fn plate(tint: Option<Hsla>, look: &Look) -> Div {
-    let tint = tint.map(|tint| tint.opacity(TINT[usize::from(!look.is_dark())]));
+fn plate(look: &Look) -> Div {
     div()
         .relative()
         .flex()
@@ -74,7 +48,7 @@ fn plate(tint: Option<Hsla>, look: &Look) -> Div {
         .size_full()
         .rounded(inner())
         .overflow_hidden()
-        .bg(tint.unwrap_or(look.fill.quiet))
+        .bg(look.fill.quiet)
         .child(
             div()
                 .absolute()
@@ -131,48 +105,13 @@ fn covered(picture: impl IntoElement, look: &Look) -> Div {
 
 impl RenderOnce for Face {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         match self {
             Self::Seen(picture) => div()
                 .relative()
                 .flex_none()
                 .size_full()
                 .child(page(picture, &look)),
-            Self::Came {
-                picture,
-                name,
-                over,
-            } => {
-                let shown = page(picture, &look);
-                let own = div().relative().flex_none().size_full();
-                if look.reduce_motion {
-                    own.child(shown)
-                } else {
-                    let comes = Animation::new(motion::switch());
-                    own.child(*over)
-                        .child(shown.with_animation(name, comes, |el, t| el.opacity(t)))
-                }
-            }
-            Self::Letter { name, tint } => {
-                let side = size::launcher_mark();
-                let ink = match tint {
-                    Some(tint) if crate::recipe::luminance(tint) > 0.45 => gpui::black(),
-                    Some(_) => gpui::white(),
-                    None => look.ink.primary,
-                };
-                plate(tint, &look).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(side)
-                        .rounded(side * 0.24)
-                        .bg(tint.unwrap_or(look.fill.quiet_on))
-                        .step(text::figure())
-                        .text_color(ink)
-                        .child(crate::parts::marks::first_letter(&name)),
-                )
-            }
             Self::Piece(piece, scroll) => {
                 let filled = match &piece {
                     PieceLook::Colour(colour) => Some(*colour),
@@ -184,13 +123,13 @@ impl RenderOnce for Face {
                     }
                     _ => None,
                 };
-                let ground = plate(None, &look).when_some(filled, |el, colour| el.bg(colour));
+                let ground = plate(&look).when_some(filled, |el, colour| el.bg(colour));
                 match over {
                     Some(over) => ground.child(over),
                     None => ground.child(piece.shown(&scroll, cx)),
                 }
             }
-            Self::On(what) => plate(None, &look).child(what),
+            Self::On(what) => plate(&look).child(what),
         }
         .rounded(radius::inner(inner(), gpui::Pixels::ZERO))
     }

@@ -2,10 +2,10 @@
 //! wrote it, and the words that answer. One plain request, no account and no
 //! cookies, and only for what stands large.
 
-use crate::form::Computer;
+use crate::form::{Computer, Seek};
 use crate::part::Part;
 use crate::words::tokens;
-use crate::{Door, Error, Picture, Pictures, Result};
+use crate::{Door, Error, Pick, Picture, Pictures, Result, Row};
 use serde::{Deserialize, Serialize};
 use zephium_map::reading::{Block, Reading, Run};
 use zephium_map::{Doc, DocLimits};
@@ -14,6 +14,8 @@ use zephium_map_driver::media;
 /// A part of a page as it is read here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Passage {
+    /// What the next parts are about.
+    Head(String),
     Words(String),
     /// Several short ones, each on its own line.
     Points(Vec<String>),
@@ -33,18 +35,90 @@ pub struct Told {
     /// `None` is a page for every one.
     #[serde(default)]
     pub gets: Vec<(Option<Computer>, url::Url)>,
+    /// What tells two things apart, where it was read for that.
+    #[serde(default)]
+    pub held: Vec<Row>,
+    /// Those it names as the best of their kind, where it was read for that.
+    #[serde(default)]
+    pub picks: Vec<Pick>,
+}
+
+/// With less than this a page does not answer anything.
+const ENOUGH: usize = 160;
+
+impl Told {
+    /// It says as much as an answer takes, or shows how something is written.
+    pub fn says_enough(&self) -> bool {
+        let long = |part: &Passage| match part {
+            Passage::Head(_) => 0,
+            Passage::Words(words) => words.chars().count(),
+            Passage::Points(all) => all.iter().map(|one| one.chars().count()).sum(),
+            Passage::Code(_) => ENOUGH,
+        };
+        self.words.iter().map(long).sum::<usize>() >= ENOUGH
+    }
+
+    /// It has what it was read for.
+    pub fn answers(&self, seek: &Seek) -> bool {
+        match seek {
+            Seek::Words => self.says_enough(),
+            Seek::Two(_) => self.held.len() > 2,
+            Seek::Best(_) => self.picks.len() > 1,
+            Seek::Code => self
+                .words
+                .iter()
+                .any(|part| matches!(part, Passage::Code(_))),
+        }
+    }
 }
 
 /// More than this has no room before the page is opened.
-const MOST: usize = 1400;
-const PARTS: usize = 7;
+const MOST: usize = 2600;
+const PARTS: usize = 14;
 /// Shorter is a label.
 const SHORTEST: usize = 40;
 
 impl Pictures {
+    /// The words of the page behind `door`, as far as a question needs them.
+    pub async fn text(&self, door: &Door) -> Result<String> {
+        const MOST: usize = 8 * 1024;
+        if !self.has_films() {
+            return Err(Error::Refused);
+        }
+        let limits = DocLimits {
+            reading_runs: false,
+            ..DocLimits::ARTICLE
+        };
+        media::read_destination(&self.io, &self.robots, &door.url, limits, |doc| {
+            let reading = zephium_map::reading::reading(doc);
+            let reading = reading.ok_or(zephium_map::session::Failure::Unreadable)?;
+            let mut text = String::new();
+            for part in reading.blocks.iter().filter_map(part) {
+                let words = match part {
+                    Passage::Head(words) | Passage::Words(words) | Passage::Code(words) => words,
+                    Passage::Points(all) => all.join("\n"),
+                };
+                text.push_str(&words);
+                text.push('\n');
+                if text.len() > MOST {
+                    break;
+                }
+            }
+            Ok(text)
+        })
+        .await
+        .map_err(|_| Error::Unavailable)
+    }
+
     /// Reads what stands behind `door`. `title` and `passage` are what the
-    /// engine showed of it.
-    pub async fn told(&self, door: &Door, title: &str, passage: Option<&str>) -> Result<Told> {
+    /// engine showed of it, and `seek` what it is read for.
+    pub async fn told(
+        &self,
+        door: &Door,
+        title: &str,
+        passage: Option<&str>,
+        seek: &Seek,
+    ) -> Result<Told> {
         if !self.has_films() {
             return Err(Error::Refused);
         }
@@ -53,7 +127,7 @@ impl Pictures {
             ..DocLimits::ARTICLE
         };
         let (title, passage) = (title.to_owned(), passage.map(str::to_owned));
-        let of = door.clone();
+        let (of, seek) = (door.clone(), seek.clone());
         media::read_destination(&self.io, &self.robots, &door.url, limits, move |doc| {
             let read = zephium_map::reading::reading_with_glance(doc);
             let glance = zephium_map::glance::result(doc);
@@ -75,8 +149,16 @@ impl Pictures {
                     .published
                     .and_then(|day| crate::words::when(day.as_str())),
                 gets: gets(doc),
+                held: match &seek {
+                    Seek::Two([one, other]) => crate::rows(doc, [one, other]),
+                    _ => Vec::new(),
+                },
+                picks: match &seek {
+                    Seek::Best(asked) => crate::picks(doc, asked),
+                    _ => Vec::new(),
+                },
                 words: reading
-                    .map(|reading| begins(&reading, passage.as_deref()))
+                    .map(|reading| begins(&reading, passage.as_deref(), &seek))
                     .unwrap_or_default(),
             })
         })
@@ -228,8 +310,31 @@ fn is_told(words: &str) -> bool {
     ends > 0 && ends * 45 >= all.len() && (all.len() < 12 || loud * 100 < first.len() * 42)
 }
 
+/// A heading without the link to itself that many pages put into it, which only
+/// a screen reader is meant to hear.
+fn heading(text: &str) -> &str {
+    const LINKS: [&str; 5] = [
+        "Link to this heading",
+        "Direct link to ",
+        "Permalink to ",
+        "Permalink",
+        "#",
+    ];
+    let text = LINKS.iter().fold(text, |text, link| {
+        let text = text.strip_prefix(link).unwrap_or(text);
+        text.strip_suffix(link).unwrap_or(text)
+    });
+    text.trim_matches([' ', '¶', '“', '”'])
+}
+
 fn part(block: &Block) -> Option<Passage> {
     match block {
+        Block::Heading { text, .. } => {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = heading(&text).to_owned();
+            let is_short = (3..=90).contains(&text.chars().count());
+            is_short.then_some(Passage::Head(text))
+        }
         Block::Paragraph(runs) | Block::Quote(runs) => {
             let words = said(runs);
             let is_told = words.chars().count() >= SHORTEST && is_told(&words);
@@ -250,45 +355,140 @@ fn part(block: &Block) -> Option<Passage> {
 
 fn length(part: &Passage) -> usize {
     match part {
-        Passage::Words(words) | Passage::Code(words) => words.len(),
+        Passage::Head(words) | Passage::Words(words) | Passage::Code(words) => words.len(),
         Passage::Points(all) => all.iter().map(String::len).sum(),
     }
 }
 
-/// The part of it that the engine found, and what follows. Where that is not
-/// to be found again, its first words.
-fn begins(reading: &Reading, passage: Option<&str>) -> Vec<Passage> {
-    let parts: Vec<Passage> = reading.blocks.iter().filter_map(part).collect();
-    let asked = passage.map(tokens).unwrap_or_default();
+/// A heading over what a page comes to, all in one place.
+fn sums_up(head: &str) -> bool {
+    const SAYS: [&str; 22] = [
+        "summary",
+        "tl;dr",
+        "tldr",
+        "at a glance",
+        "in short",
+        "in brief",
+        "short answer",
+        "quick answer",
+        "key differences",
+        "main differences",
+        "key takeaways",
+        "the difference",
+        "overview",
+        "podsumowanie",
+        "w skrócie",
+        "najważniejsze różnice",
+        "główne różnice",
+        "zusammenfassung",
+        "auf einen blick",
+        "das wichtigste",
+        "en bref",
+        "en resumen",
+    ];
+    let head = head.to_lowercase();
+    SAYS.iter().any(|says| head.contains(says))
+}
+
+/// "5. How they copy": the middle of a list, which begins elsewhere.
+fn is_later(head: &str) -> bool {
+    let number = head.split(['.', ')', ':', ' ']).next().unwrap_or_default();
+    number.parse::<u32>().is_ok_and(|n| (2..100).contains(&n))
+}
+
+/// Where a page is read from: the part of it the engine found, from the
+/// heading over it on. Where that is the middle of something, what the page
+/// says in short, or its first words.
+fn start(parts: &[Passage], asked: &[String], seek: &Seek) -> Option<usize> {
+    /// So far under its heading something still is what that part is about.
+    const UNDER: usize = 5;
+    let is_head = |i: &usize| matches!(parts[*i], Passage::Head(_));
+    let over = |i: usize| (0..=i).rev().find(is_head);
+    if *seek == Seek::Code {
+        // How it is written, with what is said before that.
+        let code = |part: &Passage| matches!(part, Passage::Code(_));
+        let first = parts.iter().position(code)?;
+        let from = over(first).filter(|from| first - from <= UNDER);
+        return Some(from.unwrap_or_else(|| first.saturating_sub(1)));
+    }
     let holds = |part: &Passage| {
         let words = match part {
             Passage::Words(words) => tokens(words),
             Passage::Points(all) => all.iter().flat_map(|one| tokens(one)).collect(),
-            Passage::Code(_) => return 0,
+            Passage::Head(_) | Passage::Code(_) => return 0,
         };
         asked.iter().filter(|word| words.contains(word)).count()
     };
     let best = parts.iter().enumerate().map(|(i, part)| (holds(part), i));
     let best = best.max_by_key(|(held, i)| (*held, std::cmp::Reverse(*i)));
+    let found = best.filter(|(held, _)| held * 2 > asked.len());
+    if let Some((_, i)) = found {
+        let from = over(i);
+        let is_near = from.is_none_or(|from| i - from <= UNDER);
+        let is_late =
+            from.is_some_and(|from| matches!(&parts[from], Passage::Head(head) if is_later(head)));
+        if is_near && !is_late && !matches!(seek, Seek::Two(_)) {
+            return Some(from.unwrap_or(i));
+        }
+    }
+    let in_short = |part: &Passage| matches!(part, Passage::Head(head) if sums_up(head));
+    let short = parts.iter().position(in_short);
+    short.or(found.map(|_| 0))
+}
+
+/// The part of it that answers, and what follows. Where nothing of it does,
+/// what the engine has of it, and its first words.
+fn begins(reading: &Reading, passage: Option<&str>, seek: &Seek) -> Vec<Passage> {
+    let parts = reading.blocks.iter().filter_map(part);
+    // Its own name stands over it already.
+    let is_name =
+        |part: &Passage| matches!(part, Passage::Head(name) if same(name, &reading.title));
+    let parts: Vec<Passage> = parts.filter(|part| !is_name(part)).collect();
+    let asked = passage.map(tokens).unwrap_or_default();
     let mut out: Vec<Passage> = Vec::new();
     let mut all = 0;
-    let from = match best {
-        Some((held, i)) if held * 2 > asked.len() => i,
-        _ => {
-            // Its own summary, which is not a part of the page.
-            let own = passage.filter(|passage| passage.chars().count() >= SHORTEST);
-            out.extend(own.into_iter().flat_map(Passage::of));
-            0
-        }
-    };
+    let from = start(&parts, &asked, seek).unwrap_or_else(|| {
+        // Its own summary, which is not a part of the page.
+        let own = passage.filter(|passage| passage.chars().count() >= SHORTEST);
+        let own = own.filter(|passage| !crate::form::tells::is_menu(passage));
+        out.extend(own.into_iter().flat_map(Passage::of));
+        0
+    });
     for part in parts.into_iter().skip(from) {
         if out.len() == PARTS || all > MOST {
             break;
         }
+        // One with nothing under it is only a name.
+        if matches!(part, Passage::Head(_)) && matches!(out.last(), Some(Passage::Head(_))) {
+            out.pop();
+        }
         all += length(&part);
         out.push(part);
     }
+    if matches!(out.last(), Some(Passage::Head(_))) {
+        out.pop();
+    }
+    if let Some(Passage::Words(words)) = out.first_mut() {
+        *words = from_a_sentence(words).to_owned();
+    }
     out
+}
+
+fn same(one: &str, other: &str) -> bool {
+    crate::words::joined(one) == crate::words::joined(other)
+}
+
+/// A piece that sets in amid a sentence is read from the next one on.
+fn from_a_sentence(words: &str) -> &str {
+    if !words.starts_with(char::is_lowercase) {
+        return words;
+    }
+    let mut ends = words.match_indices(['.', '!', '?']);
+    let next = ends.find_map(|(at, end)| {
+        let rest = words[at + end.len()..].strip_prefix(' ')?;
+        rest.starts_with(char::is_uppercase).then_some(rest)
+    });
+    next.unwrap_or(words)
 }
 
 #[cfg(test)]
@@ -303,6 +503,28 @@ mod tests {
         };
         let doc = zephium_map::Doc::from_html(&url, html.as_bytes(), None, limits).unwrap();
         zephium_map::reading::reading(&doc).unwrap()
+    }
+
+    #[test]
+    fn a_page_is_read_from_a_whole_sentence_with_what_it_is_about() {
+        assert_eq!(
+            from_a_sentence("on one condition. The rice is fresh."),
+            "The rice is fresh."
+        );
+        assert_eq!(from_a_sentence("npm runs it."), "npm runs it.");
+        let page = reading(&format!(
+            "<article><h1>Bread</h1><p>{}</p><h2>Why it stays flat</h2><p>The starter was not \
+                 awake yet when it met the flour, so nothing in the dough makes gas.</p>\
+                 <h2>Shop</h2><h2>More</h2></article>",
+            "All there is to know of bread, from flour to crust. ".repeat(12)
+        ));
+        let told = begins(
+            &page,
+            Some("The starter was not awake yet when it met the flour"),
+            &Seek::Words,
+        );
+        assert_eq!(told[0], Passage::Head("Why it stays flat".into()));
+        assert!(matches!(told.last(), Some(Passage::Words(_))), "{told:?}");
     }
 
     #[test]
@@ -358,15 +580,35 @@ mod tests {
         let found = begins(
             &reading,
             Some("To center a box within another box, first turn"),
+            &Seek::Words,
         );
-        assert!(matches!(&found[0], Passage::Words(w) if w.starts_with("To center a box")));
+        assert_eq!(found[0], Passage::Head("The middle".into()));
+        assert!(matches!(&found[1], Passage::Words(w) if w.starts_with("To center a box")));
         assert_eq!(
-            found[1],
+            found[2],
             Passage::Code(".box {\n  display: flex;\n}".into())
         );
         let own = "A summary with quite other thoughts than any paragraph.";
-        let first = begins(&reading, Some(own));
+        let first = begins(&reading, Some(own), &Seek::Words);
         assert_eq!(first[0], Passage::Words(own.into()));
         assert!(matches!(&first[1], Passage::Words(w) if w.starts_with("Nothing of this")));
+    }
+
+    #[test]
+    fn it_does_not_set_in_amid_a_list() {
+        let some = "Nothing of this is what one wants to know first, and it goes on for a while. ";
+        let html = format!(
+            "<html><head><title>Oak or ash</title></head><body><article><h1>Oak or ash</h1>\
+             <p>{some}{some}</p><h2>1. Their weight</h2><p>{some}{some}</p>\
+             <h2>5. How they burn</h2><p>Ash burns hot and fast, and oak burns slowly for a whole night.</p>\
+             <h2>Key differences</h2><p>Oak is heavy and lasts outside. Ash bends and does not.</p>\
+             <pre><code>saw --fine ash</code></pre><p>{some}{some}</p></article></body></html>"
+        );
+        let reading = reading(&html);
+        let found = Some("Ash burns hot and fast, and oak burns slowly");
+        let told = begins(&reading, found, &Seek::Words);
+        assert_eq!(told[0], Passage::Head("Key differences".into()));
+        let told = begins(&reading, None, &Seek::Code);
+        assert_eq!(told[0], Passage::Head("Key differences".into()));
     }
 }

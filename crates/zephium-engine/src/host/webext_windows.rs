@@ -151,6 +151,11 @@ impl Startup {
                     .map_err(|_| windows::core::Error::from(E_ACCESSDENIED))?;
             }
         }
+        // Once per authenticated durable profile, before its first navigation.
+        // A failed cleanup leaves the native limiter in force.
+        if super::site_permissions::forget_download_limiter(&profile).is_err() {
+            eprintln!("engine: could not reset legacy download permissions");
+        }
         *self.environment.borrow_mut() = Some(environment.clone());
         self.initialized.set(true);
         Ok(())
@@ -198,6 +203,8 @@ impl WindowsExtensions {
 }
 
 struct Popup {
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    preview: Rc<crate::platform::imp::preview::Preview>,
     runtime: ExtensionRuntimeInstance,
     tab: ItemId,
     view: ExtensionView,
@@ -982,6 +989,8 @@ impl super::EngineHost {
         if popup.window.paused() {
             self.cancel_question(popup.runtime.profile(), popup.runtime.install_id());
         }
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        popup.preview.close();
         let restore_focus = popup.window.restore_owner_focus();
         drop(popup.escape);
         let ExtensionView {
@@ -1041,6 +1050,8 @@ impl super::EngineHost {
             return;
         }
         if popup.window.show() {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            popup.preview.show();
             let _ = popup.view.view.focus();
             let _ = popup
                 .view
@@ -1467,11 +1478,15 @@ impl super::EngineHost {
                 return Err(ExtensionActionRejection::PopupUnavailable);
             }
         };
+        #[cfg(all(debug_assertions, feature = "check-app"))]
+        let preview = crate::platform::imp::preview::Preview::attach(&view);
         let crash_observer = self.observe_extension_crashes(&view, runtime, alive.clone(), true);
         let crash_failed = crash_observer.is_err();
         let escape = popup::EscapeRegistration::new(&view, hwnd, alive.clone());
         let escape_failed = escape.is_err();
         self.windows_extensions.popup = Some(Popup {
+            #[cfg(all(debug_assertions, feature = "check-app"))]
+            preview,
             runtime,
             tab: request.tab(),
             window,

@@ -62,11 +62,13 @@ impl D3D11Session {
         &self,
         hwnd: HWND,
         font_params: FontRenderingParams,
+        topmost: bool,
     ) -> Result<D3D11Renderer> {
         D3D11Renderer::new(
             hwnd,
             &self.devices,
             self.disable_direct_composition,
+            topmost,
             font_params,
             self.invalidate_devices.clone(),
         )

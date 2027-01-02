@@ -215,7 +215,7 @@ impl Shell {
 
     /// It was ticked, or the other way round, and what was read of it does not
     /// say so yet.
-    pub(super) fn ticking(&self, id: ResourceId, closed: bool) -> bool {
+    pub(in crate::shell::places) fn ticking(&self, id: ResourceId, closed: bool) -> bool {
         self.tick_of(id, closed).is_some()
     }
 
@@ -237,7 +237,12 @@ impl Shell {
     }
 
     /// The mark of its site where it is a page, and of what it is otherwise.
-    pub(super) fn mark_of(&self, card: p::CardId, side: Pixels, cx: &App) -> AnyElement {
+    pub(in crate::shell::places) fn mark_of(
+        &self,
+        card: p::CardId,
+        side: Pixels,
+        cx: &App,
+    ) -> AnyElement {
         let (_, site, picture) = self.page_words(card);
         match self.sign_of(card) {
             Sign::Page => page_mark(picture, &site, side, cx),
@@ -248,7 +253,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn page_words(
+    pub(in crate::shell::places) fn page_words(
         &self,
         card: p::CardId,
     ) -> (SharedString, SharedString, Option<Arc<RenderImage>>) {
@@ -289,15 +294,18 @@ impl Shell {
         if side && whole {
             return self.task_lists(cx);
         }
+        let open = self.places.planner.current_task();
+        self.look_for_notes(open, cx);
         // The card beside them shows the lists.
         let apart = self.lists_in_card(Panel::Tasks);
         if self.places.planner.runs {
-            let wide = if side {
-                room - space::s8() * 2.
-            } else {
-                place::column(room)
+            let narrow = side || place::narrow(room);
+            let wide = match narrow {
+                true if side => room - space::s8() * 2.,
+                true => place::column(room),
+                false => place::content_width(room),
             };
-            return self.render_runs(wide, window, cx);
+            return self.render_runs(wide, narrow, window, cx);
         }
         self.load_list(cx);
         if !cx.has_active_drag() && !self.places.planner.carried.lands {

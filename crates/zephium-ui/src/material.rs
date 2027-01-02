@@ -12,6 +12,8 @@
 //! radius and light, pixel by pixel, and kept as a small picture. An edge is
 //! then four fills and four pictures, whatever its size.
 
+#[cfg(windows)]
+pub mod acrylic;
 mod corners;
 
 use gpui::{
@@ -830,8 +832,7 @@ impl CanvasCut {
 /// How the window's frame shows where the canvas would lie.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
-    /// What covers the system's material, where the look or the system asks
-    /// for a solid ground.
+    /// An opening erases the window's ground. Lay it back once.
     pub cover: Hsla,
 }
 
@@ -1014,6 +1015,11 @@ impl<T: ParentElement + Styled> Lit for T {
             .rounded(radius)
             .child(edge_layer(radius, edge))
     }
+}
+
+/// The edge of a card while it is written in.
+pub fn written(look: &Look) -> Edge {
+    Edge::closed(look.focus.opacity(0.7), line::edge())
 }
 
 /// The closed edge of keyboard focus, just outside a shape, sharing the

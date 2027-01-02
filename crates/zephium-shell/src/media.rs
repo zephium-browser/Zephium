@@ -1,10 +1,15 @@
 //! Pictures and icons, decoded once and kept within byte budgets.
 
+mod cut;
+pub use cut::{cut, Cut};
+
 use indexmap::IndexMap;
 use std::sync::Arc;
 
 use gpui::{App, RenderImage};
 use image::{Frame, RgbaImage};
+
+use zephium_host::contract::PAGE_WIDE;
 
 use crate::model::CardId;
 
@@ -91,7 +96,8 @@ const WINDOW_PIXELS: usize = 64 << 20;
 pub(crate) const PICTURE_BYTES: usize = WINDOW_PIXELS / 4;
 const SMALL_BYTES: usize = 12 << 20;
 const PAGE_BYTES: usize = 4 << 20;
-const CARD_BYTES: usize = WINDOW_PIXELS - 2 * PICTURE_BYTES - SMALL_BYTES - PAGE_BYTES;
+const LINE_BYTES: usize = 6 << 20;
+const CARD_BYTES: usize = WINDOW_PIXELS - 2 * PICTURE_BYTES - SMALL_BYTES - PAGE_BYTES - LINE_BYTES;
 pub(crate) const PREVIEW: u32 = 160;
 type Pictures<K, V> = Cache<K, V, PICTURE_BYTES>;
 
@@ -139,6 +145,16 @@ impl<K: Eq + std::hash::Hash, V> Previous<K, V> {
     }
 }
 
+/// The ground a thing can be seen on that was taken off its own. The darker it
+/// is, the lighter it has to stand.
+pub(crate) fn stand(light: f32, dark: bool) -> gpui::Hsla {
+    let (white, black) = (gpui::white(), gpui::black());
+    match dark {
+        true => black.blend(white.opacity(0.15 + 0.2 * (0.45 - light).max(0.))),
+        false => white.blend(black.opacity(0.045 + 0.1 * (light - 0.7).max(0.))),
+    }
+}
+
 pub(crate) fn bytes(image: &RenderImage) -> usize {
     image.as_bytes(0).map_or(0, <[u8]>::len)
 }
@@ -147,6 +163,8 @@ pub(crate) fn bytes(image: &RenderImage) -> usize {
 pub struct Snapshot {
     detail: Option<Arc<RenderImage>>,
     small: Arc<RenderImage>,
+    /// How much of a page had something drawn on it.
+    drawn: f32,
 }
 
 impl Snapshot {
@@ -160,6 +178,7 @@ impl Snapshot {
         Self {
             detail: None,
             small: Arc::new(render(image)),
+            drawn: 0.,
         }
     }
 }
@@ -170,16 +189,99 @@ pub fn snapshot(bytes: &[u8]) -> Option<Snapshot> {
     two_sizes(bytes, 960, 336)
 }
 
+/// So much of a page's width is seen around a line at least, and so much
+/// higher than wide what is seen of it is.
+const AROUND: f32 = 0.5;
+const SHAPE: f32 = 0.66;
+/// As wide as it is ever drawn.
+const AT_LINE: u32 = 760;
+
+/// What to show of a page as large as `size`, so that the line at `place`
+/// stands in the middle of it: left, top, width and height.
+fn around_line((wide, high): (u32, u32), place: [u32; 6]) -> [u32; 4] {
+    let [seen, _, left, top, right, bottom] = place.map(|n| n as f32);
+    let by = wide as f32 / seen.max(1.);
+    let (wide, high) = (wide as f32, high as f32);
+    // One that runs further is seen from its first word.
+    let long = (right.min(seen) - left) * by;
+    let across = (long * 1.16).clamp(wide * AROUND, wide).min(high / SHAPE);
+    let down = across * SHAPE;
+    let left = match long > across {
+        true => left * by - across * 0.06,
+        false => (left * by + long / 2.) - across / 2.,
+    };
+    let middle = (top + bottom) / 2. * by;
+    [
+        left.clamp(0., wide - across),
+        (middle - down / 2.).clamp(0., (high - down).max(0.)),
+        across,
+        down.min(high),
+    ]
+    .map(|n| n as u32)
+}
+
+/// A page at the line that was taken from it.
+pub fn at_line(bytes: &[u8], place: [u32; 6]) -> Option<RenderImage> {
+    let page = pixels(bytes, u32::MAX)?;
+    if blank(&page) {
+        return None;
+    }
+    let [left, top, wide, high] = around_line(page.dimensions(), place);
+    let part = image::imageops::crop_imm(&page, left, top, wide.max(1), high.max(1)).to_image();
+    let part = match wide > AT_LINE {
+        true => image::imageops::thumbnail(&part, AT_LINE, (high * AT_LINE / wide).max(1)),
+        false => part,
+    };
+    Some(render(part))
+}
+
+#[test]
+fn a_line_stands_in_the_middle_of_what_is_shown_of_its_page() {
+    // Twice as many points as the page is wide, as on most screens here.
+    let size = (2560, 1720);
+    let [left, top, wide, high] = around_line(size, [1280, 860, 100, 400, 500, 424]);
+    assert_eq!((wide, high), (1280, 844));
+    assert_eq!(left, 0);
+    assert!((top + high / 2).abs_diff(824) < 2);
+    // Near an edge of the page nothing beyond it is shown.
+    let [left, top, wide, high] = around_line(size, [1280, 860, 1100, 830, 1270, 856]);
+    assert_eq!(left + wide, 2560);
+    assert!((top + high).abs_diff(1720) < 2);
+    // A line that runs all across is seen whole.
+    let [left, _, wide, _] = around_line(size, [1280, 860, 20, 400, 1260, 424]);
+    assert_eq!((left, wide), (0, 2560));
+}
+
 /// The same of a capture just taken, unless the page had drawn nothing yet.
 pub fn page_snapshot(bytes: &[u8]) -> Option<Snapshot> {
-    let image = pixels(bytes, 960)?;
-    (!blank(&image)).then(|| sized(image, 336))
+    let image = pixels(bytes, PAGE_WIDE)?;
+    page_sizes(image)
 }
+
+/// As it is drawn close by, and as it is from further away. Nothing for one on
+/// which nothing is to be seen.
+pub fn page_sizes(image: RgbaImage) -> Option<Snapshot> {
+    let drawn = drawn(&image);
+    (drawn >= BLANK).then(|| Snapshot {
+        drawn,
+        ..sized(image, 336)
+    })
+}
+
+/// A page shows less than this of anything before it has drawn.
+const BLANK: f32 = 1. / 200.;
+/// One that shows so much less than it did is still drawing.
+const LESS: f32 = 0.6;
 
 /// Whether a picture of a page shows its ground and next to nothing else, as
 /// one taken before the page had drawn does. It is neither shown nor kept: the
 /// site's mark says more.
 pub fn blank(image: &RgbaImage) -> bool {
+    drawn(image) < BLANK
+}
+
+/// The part of it that is not its ground.
+fn drawn(image: &RgbaImage) -> f32 {
     // The ground is the colour most points have, give or take how a picture
     // is stored.
     let mut counts = vec![0u32; 1 << 12];
@@ -191,14 +293,14 @@ pub fn blank(image: &RgbaImage) -> bool {
     }
     let most = counts.iter().enumerate().max_by_key(|(_, n)| **n);
     let Some((ground, _)) = most else {
-        return true;
+        return 0.;
     };
     let ground = [ground >> 8, ground >> 4 & 15, ground & 15].map(|c| (c * 16 + 8) as u8);
     let drawn = image
         .pixels()
         .filter(|p| (0..3).any(|c| p[c].abs_diff(ground[c]) > 20))
         .count();
-    drawn * 200 < image.len() / 4
+    drawn as f32 / (image.len() as f32 / 4.).max(1.)
 }
 
 pub fn card_image(bytes: &[u8], side: u32) -> Option<Snapshot> {
@@ -219,6 +321,7 @@ pub(crate) fn sized(image: RgbaImage, least: u32) -> Snapshot {
     Snapshot {
         detail: Some(Arc::new(render(image))),
         small: Arc::new(render(small)),
+        drawn: 0.,
     }
 }
 
@@ -233,6 +336,10 @@ pub struct Media {
     small: Cache<CardId, Arc<RenderImage>, SMALL_BYTES>,
     icons: Cache<CardId, Arc<RenderImage>, { 2 << 20 }>,
     sites: Cache<String, Arc<RenderImage>, { 1 << 20 }>,
+    /// Pages at the line a run took from them, by their address.
+    lines: Cache<String, Arc<RenderImage>, LINE_BYTES>,
+    /// How much was drawn of the pages these are of.
+    drawn: std::collections::HashMap<CardId, f32>,
     /// Pages whose last picture shows them and not a question of their site.
     clear: std::collections::HashSet<CardId>,
 }
@@ -249,6 +356,12 @@ impl Media {
         let clear = self.clear.contains(&id);
         self.small.get(&id).filter(|_| clear).cloned()
     }
+    /// A picture, or what was seen of a page when nothing lay over it.
+    pub fn plain_picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
+        let image = self.pictures.get(&id).map(|(image, _)| image.clone());
+        let clear = self.clear.contains(&id);
+        image.or_else(|| self.picture(id).filter(|_| clear))
+    }
     pub fn picture(&self, id: CardId) -> Option<Arc<RenderImage>> {
         self.pictures
             .get(&id)
@@ -256,6 +369,17 @@ impl Media {
             .or_else(|| self.snapshots.get(&id))
             .or_else(|| self.small.get(&id))
             .cloned()
+    }
+
+    /// The page at the line that was taken from it, with that line marked.
+    pub fn at_line(&self, url: &str) -> Option<Arc<RenderImage>> {
+        self.lines.get(url).cloned()
+    }
+
+    pub fn set_at_line(&mut self, url: String, image: Arc<RenderImage>, cx: &mut App) {
+        let size = bytes(&image);
+        self.lines
+            .insert(url, image, size, |old| cx.drop_image(old, None));
     }
 
     #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
@@ -270,7 +394,14 @@ impl Media {
         )
     }
 
+    /// Something that could be seen of it before is missing now.
+    pub fn shows_less(&self, id: CardId, now: &Snapshot) -> bool {
+        let was = self.drawn.get(&id);
+        was.is_some_and(|was| now.drawn < was * LESS)
+    }
+
     pub fn set_snapshot(&mut self, id: CardId, image: Snapshot, visible: &[CardId], cx: &mut App) {
+        self.drawn.insert(id, image.drawn);
         let size = bytes(&image.small);
         self.small.insert_beside(
             id,
@@ -402,6 +533,7 @@ impl Media {
         #[cfg(windows)]
         self.cover_failures.remove(&id);
         self.clear.remove(&id);
+        self.drawn.remove(&id);
         if let Some((old, _)) = self.pictures.remove(&id) {
             cx.drop_image(old, None);
         }
@@ -793,4 +925,19 @@ impl Media {
             .insert_beside(id, image.clone(), bytes(&image), |_| true, drop);
         self.clear.insert(id);
     }
+}
+
+#[test]
+fn a_page_with_a_hole_where_its_picture_was_is_still_drawing() {
+    let page = |high: u32| {
+        let ink = |_, y| image::Rgba([if y < high { 60 } else { 255 }; 4]);
+        page_sizes(RgbaImage::from_fn(600, 400, ink)).expect("something is drawn")
+    };
+    let id = CardId::generate();
+    let mut media = Media::default();
+    assert!(!media.shows_less(id, &page(40)));
+    media.drawn.insert(id, page(180).drawn);
+    assert!(media.shows_less(id, &page(40)));
+    // A little less is another day on the same page.
+    assert!(!media.shows_less(id, &page(140)));
 }

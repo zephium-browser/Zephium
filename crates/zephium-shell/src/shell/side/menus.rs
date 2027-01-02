@@ -159,12 +159,40 @@ impl Shell {
                     .danger();
                 Some(menu.group(first).group(vec![remove]))
             }
-            RowKey::Item(OutlineKey::Slot(_)) => None,
+            RowKey::Day(id) => {
+                let id = WorkspaceId::from(id);
+                let open = self.item("open", "Open", cx, move |this, window, cx| {
+                    this.switch_workspace(id, window, cx)
+                });
+                let open = open.sign(Sign::Open);
+                Some(menu.group(vec![open.keys(if cfg!(windows) { "Enter" } else { "↩" })]))
+            }
+            RowKey::Subject(_) => self.subject_menu(key, menu, cx),
+            RowKey::Item(OutlineKey::Slot(_)) | RowKey::Month(_) | RowKey::Head(_) => None,
             RowKey::Item(OutlineKey::Record(id)) if self.working.knows(id.into()) => {
                 self.session_menu(id.into(), menu, cx)
             }
             RowKey::Item(OutlineKey::Record(id)) => self.card_menu(id.into(), menu, cx),
         }
+    }
+
+    /// A subject as a whole.
+    fn subject_menu(&self, key: RowKey, menu: Menu, cx: &mut Context<Self>) -> Option<Menu> {
+        let open = self.row_shows(key)?;
+        let fold = self.item(
+            "fold",
+            if open { "Fold" } else { "Unfold" },
+            cx,
+            move |s, _, cx| s.fold_row(key, cx),
+        );
+        let remove = self.item("remove", "Remove all of it", cx, move |s, window, cx| {
+            s.remove_row(key, window, cx)
+        });
+        let remove = remove.sign(Sign::Delete).danger();
+        Some(
+            menu.group(vec![fold.sign(if open { Sign::Up } else { Sign::Down })])
+                .group(vec![remove]),
+        )
     }
 
     /// What can be done with a card from its row.

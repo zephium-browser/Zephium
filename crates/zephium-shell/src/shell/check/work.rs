@@ -109,12 +109,12 @@ impl<H: Capture> Check<'_, H> {
             .await?;
         self.picture("23-island-working", None).await?;
         self.update(|s, _, cx| {
-            s.island.open = true;
+            s.capsule.open = true;
             cx.notify();
         })?;
         self.picture("23-island-run", None).await?;
         self.update(|s, _, cx| {
-            s.island.open = false;
+            s.capsule.open = false;
             if let Some(run) = s.running.as_mut() {
                 run.view.now = was;
             }
@@ -128,13 +128,13 @@ impl<H: Capture> Check<'_, H> {
             let (_, at) = layer.doc.as_ref()?;
             let sheet = layer.measured.as_ref()?.get()?;
             let scale = s.canvas.read(cx).camera().zoom();
-            let map = s.search.read(cx);
-            let mut occupied = map.taken();
-            occupied.extend(map.bounds());
+            let layers = s.searches.iter();
+            let layers = layers.filter_map(|s| s.layer.read(cx).bounds());
+            let mut occupied: Vec<_> = layers.collect();
             occupied.extend(
                 s.cards()
                     .iter()
-                    .filter(|c| s.store.subject(c.id).is_none())
+                    .filter(|c| s.laid(c) && s.store.subject(c.id).is_none())
                     // A search of a run is words on the sheet, not a card.
                     .filter(|c| {
                         let of_run = s.run_cards().get(&c.id);
@@ -335,7 +335,7 @@ impl<H: Capture> Check<'_, H> {
                     && a.load.is_none()
                     && a.document
                         .as_ref()
-                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT))
+                        .is_some_and(|d| replay::is(d, replay::LEFT))
             })
             .await?
         );
@@ -359,16 +359,17 @@ impl<H: Capture> Check<'_, H> {
             })
             .await?
         );
-        self.answer_shown("finished answer in sight").await?;
-        self.picture("13-agent", None).await?;
+        self.answer_shown("finished answer in sight", "13-agent")
+            .await?;
         self.check_answer()?;
         let (runs, key, id) = self
             .update(|s, _, cx| {
                 let a = &s.connected.agent;
                 let id = a.answer?;
                 let result = (s.runs()?, a.key?, id);
-                s.answer_layer
-                    .update(cx, |l, cx| l.set_control(2, 1600, cx));
+                s.answer_layer.update(cx, |_, cx| {
+                    cx.emit(AnswerIntent::Hand(id, replay::budget(1600)));
+                });
                 Some(result)
             })?
             .context("missing answer")?;
@@ -379,16 +380,12 @@ impl<H: Capture> Check<'_, H> {
                     && a.load.is_none()
                     && a.document
                         .as_ref()
-                        .is_some_and(|d| replay::left(&d.outputs) == Some(replay::LEFT_LESS))
+                        .is_some_and(|d| replay::is(d, replay::LEFT_LESS))
             })
             .await?
         );
         let doc = runs.document(id).await.ok().context("answer")?;
-        record(
-            "budget changed",
-            replay::left(&doc.outputs) == Some(replay::LEFT_LESS)
-                && doc.answer.written_for().get(&2) == Some(&2400),
-        );
+        record("budget changed", replay::is(&doc, replay::LEFT_LESS));
         self.picture("14-budget", None).await?;
         let log = runs.history(key).await.ok().context("history")?;
         record("agent refused", log.contains(&Activity::Declined));
@@ -405,49 +402,75 @@ impl<H: Capture> Check<'_, H> {
             "agent replay",
             script.calls() == 8
                 && log.contains(&Activity::Paused)
-                && log.contains(&Activity::Continued)
-                && log.contains(&Activity::Adjusted(2)),
+                && log.contains(&Activity::Continued),
         );
         self.asked_again(id, &script).await
     }
 
     /// Someone who asked and touched nothing sees the whole width of the
     /// answer without asking for it: at its full size, or a little smaller
-    /// where all of it is seen for that, down to its last row.
-    async fn answer_shown(&mut self, name: &str) -> Result<()> {
+    /// where all of it is seen for that, down to its last row. It is smaller
+    /// still, as far as its smallest words can be read, only where its
+    /// columns, or the question beside it, are wider than the canvas. What was
+    /// asked is seen before it, or named over it.
+    async fn answer_shown(&mut self, name: &str, picture: &str) -> Result<()> {
         self.pause(1200).await;
+        // Also where it is not as it should be: that is to be looked at.
+        self.picture(picture, None).await?;
         let (shown, how) = self.update(|s, _, cx| {
             let canvas = s.canvas.read(cx);
             let (camera, area) = (canvas.camera(), s.area());
             let at = s.answer_bounds(cx).map(|r| camera.project(r, area.view));
-            let whole = at.is_some_and(|at| {
-                at.origin.y >= area.free.origin.y - 1. && at.end().y <= area.free.end().y + 1.
-            });
             let zoom = camera.zoom();
-            let shown = s.answer_in_sight(cx)
-                && (zoom >= 0.99 || whole && zoom >= crate::shell::rest::LEAST);
+            let layer = s.answer_layer.read(cx);
+            // The line for asking on may wait under the bar.
+            let foot = layer.asks_on() * zoom;
+            let whole = at.is_some_and(|at| {
+                at.origin.y >= area.free.origin.y - 1.
+                    && at.end().y - foot <= area.free.end().y + 1.
+            });
+            let beside = layer.before_it().map(|r| camera.project(r, area.view));
+            let from = beside.into_iter().chain(at).map(|r| r.origin.x);
+            let from = from.fold(f32::MAX, f32::min);
+            let across = at.is_some_and(|at| {
+                from >= area.free.origin.x - 1. && at.end().x <= area.free.end().x + 1.
+            });
+            // What is drawn larger can be read from further off.
+            let seen = at.map_or(0., |at| (area.free.end().x - at.origin.x) / zoom);
+            let least = match (layer.is_made(), across) {
+                (true, _) => layer.reads_from(seen),
+                (_, true) => crate::shell::answer::READS,
+                (_, false) => crate::shell::rest::LEAST,
+            };
+            // What was asked for is not cut through, wherever the rest stands.
+            let main = at
+                .is_none_or(|at| at.origin.x + layer.main_wide() * zoom <= area.free.end().x + 1.);
+            let near = zoom >= 0.99 || whole && zoom >= least;
+            // What they asked is there as well, or its name over the row.
+            let named = s.begun_before(camera, cx);
+            let named = across && beside.is_some() || named.iter().any(|row| row.seen > 0.99);
+            let shown = s.answer_in_sight(cx) && main && near && named;
             let (free, touched) = (area.free, canvas.touched());
-            let how = format!("zoom {zoom} at {at:?} in {free:?}, touched {touched}");
+            let how =
+                format!("zoom {zoom} at {at:?} in {free:?}, asked seen {named}, touched {touched}");
             (shown, how)
         })?;
         ensure!(record(name, shown), "{name}: {how}");
         Ok(())
     }
 
-    /// Presses "Write them again" on the page a changed budget has outdated:
-    /// it asks anew for that budget, and the new page joins the first.
+    /// Asks on for the changed budget: the new answer joins the first.
     async fn asked_again(&mut self, first: CardId, script: &Scripted) -> Result<()> {
-        self.update(|s, _, cx| {
-            if let Some(answer) = s.answer_bounds(cx) {
-                s.look_near(answer, 0.1, cx)
-            }
-        })?;
-        self.pause(900).await;
-        let at = self
-            .update(|s, _, cx| s.answer_layer.read(cx).anew.get())?
-            .context("nothing asks for the page again")?;
         let calls = script.calls();
-        self.click(at).await?;
+        self.update(|s, _, cx| {
+            s.answer_layer.update(cx, |_, cx| {
+                cx.emit(AnswerIntent::Further {
+                    card: first,
+                    words: "The same for body budget $1,600".into(),
+                    typed: true,
+                });
+            });
+        })?;
         let came = self
             .wait("answer for the new budget", |s| {
                 let a = &s.connected.agent;
@@ -467,8 +490,7 @@ impl<H: Capture> Check<'_, H> {
             let before = s.answer_layer.read(cx).history.last()?;
             Some(before.read(cx).doc.as_ref()?.0.card)
         })?;
-        self.answer_shown("new answer in sight").await?;
-        self.picture("15-again", None).await?;
+        self.answer_shown("new answer in sight", "15-again").await?;
         ensure!(record(
             "asked again for the new budget",
             came && joined == Some(first) && script.calls() == calls + 1,
@@ -531,10 +553,15 @@ impl<H: Capture> Check<'_, H> {
     /// One real question from beginning to end, looked at all the way: while
     /// it reads, its answer, and the way there once that is started. What
     /// stands behind ">>" is said to it while it works, and what stands behind
-    /// "<<" is the reply to what the answer asks at its end.
+    /// "<<" is the reply to what the answer asks at its end. What stands behind
+    /// "++" they ask once they have the answer.
     pub(super) async fn asked(&mut self, words: &str, n: usize) -> Result<()> {
         let (words, reply) = match words.split_once(" << ") {
             Some((words, reply)) => (words, Some(reply)),
+            None => (words, None),
+        };
+        let (words, on) = match words.split_once(" ++ ") {
+            Some((words, on)) => (words, Some(on)),
             None => (words, None),
         };
         let (words, said) = match words.split_once(" >> ") {
@@ -549,6 +576,23 @@ impl<H: Capture> Check<'_, H> {
         self.lower(n, "answer").await?;
         self.spent(n).await?;
         self.recorded(n)?;
+        // Something they ask once they have looked at it.
+        if let Some(words) = on {
+            self.update(|s, _, cx| {
+                let card = s.connected.agent.answer.context("no answer")?;
+                s.answer_layer.update(cx, |_, cx| {
+                    let (words, typed) = (words.to_owned(), true);
+                    cx.emit(AnswerIntent::Further { card, words, typed });
+                });
+                Ok::<_, anyhow::Error>(())
+            })??;
+            self.answered(n, "on", None).await?;
+            self.pause(900).await;
+            self.picture(&name("further"), None).await?;
+            self.lower(n, "further").await?;
+            self.spent(n).await?;
+            self.recorded(n + 20)?;
+        }
         if let Some(words) = reply {
             self.update(|s, _, cx| {
                 let card = s.connected.agent.answer.context("no answer")?;
@@ -571,15 +615,7 @@ impl<H: Capture> Check<'_, H> {
         self.update(|_, w, _| w.resize(small))?;
         self.pause(1200).await;
         self.update(|s, _, cx| {
-            let Some(answer) = s.answer_bounds(cx) else {
-                return;
-            };
-            s.canvas.update(cx, |c, cx| {
-                let high = c.viewport().size.y / c.camera().zoom();
-                let middle = answer.origin.x + answer.size.x / 2.;
-                let to = model::Point::new(middle, answer.origin.y - 72. + high / 2.);
-                c.glide(Camera::new(to, c.camera().zoom()), cx);
-            });
+            s.come_to(crate::shell::rest::Asked::Answer, None, cx);
         })?;
         self.pause(900).await;
         self.picture(&name("narrow"), None).await?;
@@ -679,6 +715,10 @@ impl<H: Capture> Check<'_, H> {
                 ),
                 ("pages.json", serde_json::to_string_pretty(&doc.sources)?),
                 ("run.json", serde_json::to_string_pretty(&run)?),
+                (
+                    "made.json",
+                    zephium_host::cards::runs::saved::drawn(&doc).to_string(),
+                ),
             ];
             let look = |(i, s): (usize, &core::Source)| {
                 let (url, _) = s.page.as_ref()?;
@@ -1365,7 +1405,7 @@ impl<H: Capture> Check<'_, H> {
                     && !canvas.travelling()
                     && s.place == crate::shell::Place::Canvas
                     && layer
-                        .open_bounds()
+                        .bounds()
                         .is_some_and(|r| crate::shell::camera::shows(canvas.camera(), r, s.area()))
             })
             .await;
@@ -1379,7 +1419,7 @@ impl<H: Capture> Check<'_, H> {
                     canvas.travelling(),
                     canvas.touched(),
                     layer
-                        .open_bounds()
+                        .bounds()
                         .map(|r| canvas.camera().project(r, s.area().view)),
                     s.area().free
                 )

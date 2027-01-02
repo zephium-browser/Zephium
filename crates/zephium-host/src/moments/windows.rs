@@ -10,7 +10,6 @@ use windows::{
         UI::WindowsAndMessaging::*,
     },
 };
-use zephium_core::ports::engine::MemoryPressure;
 
 thread_local! {
     static ZONE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
@@ -62,7 +61,9 @@ fn wait() -> windows::core::Result<()> {
         let _ = RegisterSuspendResumeNotification(HANDLE(window.0), DEVICE_NOTIFY_WINDOW_HANDLE);
         let mut network = HANDLE::default();
         let _ = NotifyNetworkConnectivityHintChange(Some(online), None, false, &mut network);
-        let low = CreateMemoryResourceNotification(LowMemoryResourceNotification)?;
+        let low = windows::core::Owned::new(CreateMemoryResourceNotification(
+            LowMemoryResourceNotification,
+        )?);
         let mut short = false;
         loop {
             // The object stays set while memory is short, so its end is looked for.
@@ -75,7 +76,7 @@ fn wait() -> windows::core::Result<()> {
             .flatten()
             .min()
             .map_or(u32::MAX, |d| d.as_millis() as u32 + 1);
-            let handles = [low];
+            let handles = [*low];
             let waited = MsgWaitForMultipleObjectsEx(
                 (!short).then_some(&handles[..]),
                 timeout,
@@ -85,10 +86,23 @@ fn wait() -> windows::core::Result<()> {
             if waited == WAIT_FAILED {
                 return Err(windows::core::Error::from_win32());
             }
-            let now_short = pressure().is_some_and(|p| p != MemoryPressure::Normal);
+            // A successful wait is itself the observation. A fresh query can
+            // already say normal. Only query for recovery, on the same handle.
+            let now_short = if short {
+                let mut still_low = Default::default();
+                QueryMemoryResourceNotification(*low, &mut still_low).is_err()
+                    || still_low.as_bool()
+            } else {
+                waited == WAIT_OBJECT_0
+            };
             if now_short != short {
                 short = now_short;
-                say(&MEMORY);
+                MEMORY.send_modify(|(warnings, active)| {
+                    if short {
+                        *warnings = warnings.wrapping_add(1);
+                    }
+                    *active = short;
+                });
             }
             if ZONE.get().is_some_and(|at| at <= Instant::now()) {
                 ZONE.set(None);
@@ -125,20 +139,4 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
 
 unsafe extern "system" fn online(_: *const core::ffi::c_void, _: NL_NETWORK_CONNECTIVITY_HINT) {
     say(&SUPPLY)
-}
-
-pub(crate) fn pressure() -> Option<MemoryPressure> {
-    // SAFETY: query this locally owned handle synchronously, then release it.
-    unsafe {
-        let handle = CreateMemoryResourceNotification(LowMemoryResourceNotification).ok()?;
-        let mut low = Default::default();
-        let result = QueryMemoryResourceNotification(handle, &mut low);
-        let _ = CloseHandle(handle);
-        result.ok()?;
-        Some(if low.as_bool() {
-            MemoryPressure::Warning
-        } else {
-            MemoryPressure::Normal
-        })
-    }
 }

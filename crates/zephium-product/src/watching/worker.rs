@@ -509,6 +509,8 @@ impl Worker<'_> {
                 run,
                 state: TaskState::Done,
                 result: Some(ResultBoard {
+                    shows: vec![],
+                    came: None,
                     summary,
                     pieces: vec![],
                     picture: None,

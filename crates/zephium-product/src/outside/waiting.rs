@@ -36,7 +36,7 @@ impl Sessions {
                     .clone()
                     .ok_or(Error::Invalid)?;
                 w.input(scope, words.clone(), (&[], &[]), None)?;
-                let key = w.open_session(scope, named(&words), vec![], provider, None)?;
+                let key = w.open_session(scope, named(&words), vec![], provider, None, None)?;
                 w.apply(
                     scope,
                     w.store.current_revision()?,

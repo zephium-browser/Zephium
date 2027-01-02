@@ -1,9 +1,11 @@
+mod looks;
 mod owner;
 pub use owner::*;
 mod over;
 mod rates;
 mod steps;
 pub use steps::{Guide, Visit};
+mod drawn;
 mod tiles;
 use super::*;
 use std::collections::HashMap;
@@ -16,16 +18,41 @@ use zephium_core::{
     ids::ItemId,
     product::{self, Change, FieldEntry, FieldTarget, Intent, Open, Origin, Scope},
     search::{remote_query_allowed, SearchEngine},
+    thing,
 };
+use zephium_product::workspace::blocks::{self, Sight};
 use zephium_public_fetch::RouteSource;
 use zephium_search::{
-    come, inspect_results, Access, Come, ConfiguredServer, Depth, Field, HiddenPage, Offers,
-    PageFailure, Reading, Request, ResultReader, ResultsInspection, ResultsPage, ResultsSource,
-    Source, Subject, Suggestion, WebSuggestions,
+    asks_about_cookies, come, inspect_results, Access, Come, ConfiguredServer, Depth, Field,
+    HiddenPage, Offers, PageFailure, Reading, Request, ResultReader, ResultsInspection,
+    ResultsPage, ResultsSource, Source, Subject, Suggestion, WebSuggestions,
 };
 
 /// How long rows that are there wait for what belongs to them.
 const FILLING: Duration = Duration::from_millis(900);
+
+/// How long the page of an engine has to refuse its cookies and go on.
+const REFUSING: Duration = Duration::from_millis(3000);
+
+/// This one soon wants to see a person, and then it is the person's own next
+/// search there that has to prove itself.
+const DOUBTS: SearchEngine = SearchEngine::Google;
+
+/// Who is asked for an agent, one after the other: the person's own engine
+/// first, if it is not one that comes to doubt them for it.
+fn asked_by_agents(own: SearchEngine) -> Vec<SearchEngine> {
+    let free = [
+        SearchEngine::DuckDuckGo,
+        SearchEngine::Bing,
+        SearchEngine::Brave,
+    ];
+    let (first, last) = match own {
+        DOUBTS => (None, Some(own)),
+        _ => (Some(own), None),
+    };
+    let others = free.into_iter().filter(|engine| *engine != own);
+    first.into_iter().chain(others).chain(last).collect()
+}
 
 /// Result pages an agent has open at once. More wait their turn.
 const AGENT_READS: usize = 3;
@@ -249,6 +276,14 @@ impl ResultsSource for Search {
     ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
         self.shown(url, if continuation { For::More } else { For::Person })
     }
+
+    fn open(
+        &self,
+        url: url::Url,
+        continuation: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        self.open_page(url, if continuation { For::More } else { For::Person })
+    }
 }
 
 /// The same results pages, read for an agent.
@@ -279,6 +314,15 @@ impl Search {
         url: url::Url,
         of: For,
     ) -> Reading<Result<zephium_search::IllustratedPage, PageFailure>> {
+        let read = self.open_page(url, of);
+        Box::pin(async move { read.await.map(|(page, _)| page) })
+    }
+
+    fn open_page(
+        &self,
+        url: url::Url,
+        of: For,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
         let this = self.clone();
         let continuation = of == For::More;
         Box::pin(async move {
@@ -296,7 +340,7 @@ impl Search {
             let given = given.and_then(|given| given.lock().ok()?.take());
             if let Some(page) = given.filter(|page| same_tab(&page.url, &url)) {
                 zephium_search::check_results_url(engine, &page.url, &query)?;
-                return Ok((page, vec![]));
+                return Ok(((page, vec![]), None));
             }
             // A search typed into the first frame can precede both native
             // policy settlements. Keep the read cancellable during startup.
@@ -330,6 +374,8 @@ impl Search {
             let (lease, send, recv) =
                 Read::begin(&this, fixture.as_deref().unwrap_or(url.as_str()), of, turn).await?;
             let id = lease.id;
+            let mut lease = Some(lease);
+            let mut stays = None;
             let read = async {
                 let mut attempt = 0;
                 let mut first_tile = None;
@@ -342,8 +388,20 @@ impl Search {
                     (_, true) => 5,
                     _ => 7,
                 };
-                let polling = || started.elapsed() < Duration::from_secs(budget);
+                let (mut until, mut most) = (started + Duration::from_secs(budget), 32);
+                let mut refusing = None;
                 let wanted = zephium_search::tile_limit(engine, &url, continuation);
+                let look = |attempt| {
+                    let read = DocumentReadId(attempt);
+                    let dispatch = if wanted > 0 && fixture.is_none() {
+                        this.engine.read_hidden_results(id, read, wanted)
+                    } else {
+                        this.engine.read_document(id, read)
+                    };
+                    (dispatch == NativeDispatch::Scheduled)
+                        .then_some(())
+                        .ok_or(PageFailure::Unavailable)
+                };
                 loop {
                     match recv.recv().await.map_err(|_| PageFailure::Unavailable)? {
                         EngineEvent::PresentationPending { .. }
@@ -362,7 +420,10 @@ impl Search {
                                     | DocumentReadRefusal::Evaluation,
                                 ),
                             ..
-                        } if read == DocumentReadId(attempt) && polling() && attempt < 32 => {
+                        } if read == DocumentReadId(attempt)
+                            && tokio::time::Instant::now() < until
+                            && attempt < most =>
+                        {
                             tokio::time::sleep(Duration::from_millis(90)).await;
                         }
                         EngineEvent::DocumentRead { read, result, .. }
@@ -384,11 +445,32 @@ impl Search {
                                 html: doc.html.0,
                                 truncated: doc.truncated,
                             };
-                            zephium_search::check_results_url(engine, &page.url, &query)?;
+                            let asks = match zephium_search::check_results_url(
+                                engine, &page.url, &query,
+                            ) {
+                                Ok(()) => asks_about_cookies(&page.html),
+                                Err(PageFailure::Consent) => true,
+                                Err(why) => return Err(why),
+                            };
+                            // The page refuses by itself and goes on to what
+                            // was looked for, which then has its time.
+                            if asks {
+                                let now = tokio::time::Instant::now();
+                                if now >= *refusing.get_or_insert(now + REFUSING) {
+                                    return Err(PageFailure::Consent);
+                                }
+                                (until, most) = (now + Duration::from_secs(budget), attempt + 33);
+                                tokio::time::sleep(Duration::from_millis(90)).await;
+                                attempt += 1;
+                                look(attempt)?;
+                                continue;
+                            }
                             // It names all of its pictures, so none is drawn.
                             if page.html.contains("</main><!--wall:") {
                                 return Ok((page, vec![]));
                             }
+                            #[cfg(feature = "pages-check")]
+                            super::runs::saved::results(&query, &page.url, &page.html);
                             // The source validates and parses it off thread. Avoid
                             // parsing the whole page twice for readiness.
                             let come = if engine == SearchEngine::Google
@@ -403,6 +485,7 @@ impl Search {
                             if matches!(come, Come::Whole | Come::Unknown)
                                 || since.is_some_and(|since| since.elapsed() >= FILLING)
                             {
+                                stays = Some((doc.url, doc.navigation));
                                 return Ok((page, vec![]));
                             }
                             let words = query.clone();
@@ -428,8 +511,12 @@ impl Search {
                                     || attempt > *first_tile.get_or_insert(attempt));
                             // Give a committed but empty document a few frames to hydrate.
                             // Never reload it or keep polling a settled, unknown layout.
-                            if !inspection.pending || !polling() || attempt >= 32 || partial {
-                                if fixture.is_none() && wanted > 0 && !inspection.tiles.is_empty() {
+                            let over = tokio::time::Instant::now() >= until || attempt >= most;
+                            if !inspection.pending || over || partial {
+                                let is_tiled = wanted > 0 && !inspection.tiles.is_empty();
+                                if let Some(lease) =
+                                    lease.take_if(|_| fixture.is_none() && is_tiled)
+                                {
                                     let capture = tiles::capture(
                                         lease,
                                         doc.url,
@@ -461,22 +548,26 @@ impl Search {
                         _ => return Err(PageFailure::Unavailable),
                     }
                     attempt += 1;
-                    let read = DocumentReadId(attempt);
-                    let dispatch = if wanted > 0 && fixture.is_none() {
-                        this.engine.read_hidden_results(id, read, wanted)
-                    } else {
-                        this.engine.read_document(id, read)
-                    };
-                    if dispatch != NativeDispatch::Scheduled {
-                        return Err(PageFailure::Unavailable);
-                    }
+                    look(attempt)?;
                 }
             };
-            tokio::select! {
+            let page = tokio::select! {
                 biased;
                 _ = send.closed() => Err(PageFailure::Unavailable),
                 result = read => result,
-            }
+            }?;
+            let stays = stays.filter(|_| of == For::Person && !continuation);
+            let pictures = lease.zip(stays).map(|(read, at)| {
+                let page = drawn::Drawn {
+                    read,
+                    events: send,
+                    at,
+                    names: Arc::default(),
+                    side: 0,
+                };
+                page.pictures()
+            });
+            Ok((page, pictures))
         })
     }
 }
@@ -639,6 +730,10 @@ pub struct Search {
     settings: crate::owner::Feed<crate::settings::Settings>,
     /// The profile's way to the network, its proxy included.
     pub(super) routes: RouteSource,
+    /// Open sources that know of a thing by its name, for no private window.
+    pub(super) known: Option<Arc<zephium_known::Known>>,
+    atlas: Option<Arc<zephium_atlas::Atlas>>,
+    looks: Arc<looks::Looks>,
 }
 
 impl Search {
@@ -665,11 +760,90 @@ impl Search {
             ready,
             admission,
             rate_path: profile.dir.path.join(format!(".rates-{}", profile.id())),
+            looks: Arc::new(looks::Looks::new(
+                profile.dir.path.join(format!(".looks-{}", profile.id())),
+            )),
             index: Default::default(),
             history: profile.history.feed(),
             settings: profile.settings.feed(),
+            known: runs::known::of(&profile.dir.path, routes.clone(), profile.private),
+            atlas: runs::known::atlas(&profile.dir.path, routes.clone(), profile.private),
             routes,
         }
+    }
+    /// Who draws maps. In a private window nobody is told which part of the
+    /// world is looked at.
+    pub fn atlas(&self) -> Option<Arc<zephium_atlas::Atlas>> {
+        self.atlas.clone()
+    }
+    /// Where pictures of something are that only has a name.
+    pub(super) async fn pictures_of(&self, name: &str) -> Option<Vec<Sight>> {
+        const MOST: usize = 3;
+        /// Smaller ones are not looked at large.
+        const WIDE: u32 = 500;
+        if self.private || !self.can_map() {
+            return None;
+        }
+        let page = HiddenPage {
+            reader: &ForAgent(self),
+            engine: asked_by_agents(self.engine_choice())[0],
+        };
+        let found = self.looks.take(page.pictures(name)).await?;
+        let is_of = |piece: &&zephium_search::Piece| {
+            piece.wide.is_none_or(|wide| wide >= WIDE)
+                && blocks::about(&piece.title, name)
+                && !blocks::ranks(&piece.title)
+        };
+        let shown = found.iter().filter(is_of);
+        let shown = shown.filter_map(|piece| sights(piece).into_iter().next());
+        let shown: Vec<_> = shown.take(MOST).collect();
+        (!shown.is_empty()).then_some(shown)
+    }
+    /// Films or pictures that show this, and the pages they are on.
+    pub(super) async fn to_look_at(&self, about: &str, films: bool) -> Option<Vec<blocks::Clip>> {
+        /// Smaller ones show nothing at the size they stand there.
+        const WIDE: u32 = 300;
+        if self.private || !self.can_map() {
+            return None;
+        }
+        let page = HiddenPage {
+            reader: &ForAgent(self),
+            engine: asked_by_agents(self.engine_choice())[0],
+        };
+        let found = match films {
+            true => self.looks.take(page.films(about)).await?,
+            false => self.looks.take(page.pictures(about)).await?,
+        };
+        let clip = |piece: zephium_search::Piece| {
+            let pictures = sights(&piece);
+            let size = piece.picture.and_then(|p| p.width.zip(p.height));
+            let shape = size.and_then(|(wide, high)| (wide * 100).checked_div(high));
+            let clip = piece.clip;
+            let by = clip
+                .iter()
+                .flat_map(|clip| [Some(&clip.by), clip.when.as_ref()]);
+            let by = by.flatten().filter(|by| !by.is_empty()).cloned().collect();
+            Some(blocks::Clip {
+                url: piece.url.filter(|_| !pictures.is_empty())?.into(),
+                title: piece.title,
+                site: piece.site,
+                by,
+                length: clip
+                    .and_then(|clip| clip.length.clone())
+                    .unwrap_or_default(),
+                pictures,
+                shape: shape.unwrap_or(0),
+            })
+        };
+        let mut seen = std::collections::HashSet::new();
+        let found = found
+            .into_iter()
+            .filter(|p| p.wide.is_none_or(|wide| wide >= WIDE));
+        let found = found
+            .filter_map(clip)
+            .filter(|c| seen.insert(c.url.clone()));
+        let found: Vec<_> = found.take(if films { 4 } else { 8 }).collect();
+        (!found.is_empty()).then_some(found)
     }
     /// Whose session its pages are read in.
     pub(super) fn partition(&self) -> Partition {
@@ -751,8 +925,8 @@ impl Search {
         Some(offers).filter(|offers| !offers.is_empty())
     }
 
-    /// What an agent asks for: the person's own engine, and where that shuts
-    /// it out, the next free results page.
+    /// What an agent asks for: one free results page after the other, until
+    /// one answers.
     pub(crate) async fn agent_results(
         &self,
         request: Request,
@@ -766,14 +940,7 @@ impl Search {
                 .await;
         }
         let own = self.engine_choice();
-        let next = [
-            SearchEngine::DuckDuckGo,
-            SearchEngine::Bing,
-            SearchEngine::Brave,
-        ];
-        let mut order: Vec<_> = std::iter::once(own)
-            .chain(next.into_iter().filter(|e| *e != own))
-            .collect();
+        let mut order = asked_by_agents(own);
         if let Ok(mut shut) = self.hidden.agents.shut.lock() {
             shut.retain(|(_, at)| at.elapsed() < SHUT_OUT);
             let open = |engine: &SearchEngine| !shut.iter().any(|(e, _)| e == engine);
@@ -787,9 +954,15 @@ impl Search {
         }
         let mut why = None;
         for engine in order {
-            let found = self
-                .results_of(&reader, engine, request.clone(), &mut update)
-                .await;
+            let asks = self.results_of(&reader, engine, request.clone(), &mut update);
+            let found = match engine {
+                // One after the other, and no more on a day it wanted a proof.
+                DOUBTS => {
+                    let found = self.looks.take(asks).await;
+                    found.ok_or(Error::Unavailable)
+                }
+                _ => asks.await,
+            };
             #[cfg(debug_assertions)]
             if std::env::var_os("ZEPHIUM_AGENT_TRACE").is_some() {
                 let said = found.as_ref().map(|(s, _)| s.hits().len());
@@ -804,6 +977,9 @@ impl Search {
                 Error::Wall(
                     Wall::Consent | Wall::Challenge | Wall::LoginRequired | Wall::Denied,
                 ) => {
+                    if engine == own {
+                        self.looks.end();
+                    }
                     if let Ok(mut shut) = self.hidden.agents.shut.lock() {
                         shut.retain(|(e, _)| *e != engine);
                         shut.push((engine, tokio::time::Instant::now()));
@@ -1051,7 +1227,55 @@ pub struct SearchView<'a> {
     pub subject: &'a Subject,
 }
 
+/// A blank page keeps the temporary store between the answer and its tabs.
+#[cfg(windows)]
+pub struct SearchSession {
+    engine: Arc<WebviewEngine>,
+    id: ItemId,
+}
+
+#[cfg(windows)]
+impl Drop for SearchSession {
+    fn drop(&mut self) {
+        let _ = self.engine.close(self.id);
+    }
+}
+
 impl WorkspaceSearch {
+    #[cfg(windows)]
+    pub async fn hold_answer(&self, item: ItemId, request: &Request) -> Option<SearchSession> {
+        let search = &self.search;
+        if search.private
+            || request.depth != Depth::Engine
+            || !request.parts.is_empty()
+            || !search.visible.active_scope(self.scope)
+            || self.scope.profile != search.partition.profile()
+            || !search.ready.load(Ordering::Acquire)
+            || !search.can_map()
+        {
+            return None;
+        }
+        let id = ItemId::generate();
+        let (ready, opened) = oneshot::channel();
+        let opened_store = search
+            .engine
+            .hold_search_store(item, id, search.partition, move || {
+                let _ = ready.send(());
+            });
+        if !opened_store {
+            return None;
+        }
+        let session = SearchSession {
+            engine: search.engine.clone(),
+            id,
+        };
+        tokio::time::timeout(Duration::from_secs(2), opened)
+            .await
+            .ok()?
+            .ok()?;
+        Some(session)
+    }
+
     /// Called only on an explicit open. The temporary view never
     /// belongs to a card, so its intermediate URL cannot enter history.
     pub async fn follow_result(&self, subject: &Subject, link: &url::Url) -> Option<url::Url> {
@@ -1261,13 +1485,105 @@ impl WorkspaceSearch {
 /// Reads public pages and pictures with no profile behind it, for a map that
 /// is shown without its window.
 pub async fn public_pictures() -> zephium_search::Pictures {
-    use zephium_public_fetch::PublicReader;
+    zephium_search::Pictures::new(&zephium_public_fetch::PublicReader::new(
+        Default::default(),
+        public_routes().await,
+    ))
+}
+
+/// What open sources know of these things, in their order.
+pub(super) async fn named(
+    known: &zephium_known::Known,
+    asks: &[(String, thing::Kind)],
+    language: &str,
+) -> Vec<thing::Thing> {
+    let ask = |(name, kind): &(String, thing::Kind)| (name.clone(), *kind);
+    let asks: Vec<_> = asks.iter().map(ask).collect();
+    let asks = asks.iter().map(|(name, kind)| zephium_known::Ask {
+        name,
+        kind: *kind,
+        near: "",
+    });
+    let things = known.things(&asks.collect::<Vec<_>>(), language).await;
+    things.into_iter().map(Option::unwrap_or_default).collect()
+}
+
+/// Where the clocks of a town are set. It is known here, and asked nowhere.
+pub fn zone_of(town: &str) -> Option<String> {
+    zephium_known::place(town).map(|place| place.zone)
+}
+
+/// What tells two things apart.
+pub(super) async fn apart(
+    known: &zephium_known::Known,
+    two: &[String; 2],
+    kind: thing::Kind,
+) -> Option<(Vec<zephium_search::Row>, Vec<zephium_search::form::By>)> {
+    let sides = known.sides([&two[0], &two[1]], kind).await?;
+    let row = |side: zephium_known::Side| zephium_search::Row {
+        name: side.name,
+        of: side.of,
+        better: side.better,
+        rest: side.rest,
+    };
+    let by = sides.from.into_iter();
+    let by = by.filter_map(|from| Some((from.name, from.url.parse().ok()?)));
+    Some((sides.rows.into_iter().map(row).collect(), by.collect()))
+}
+
+/// The same with no profile behind it.
+pub async fn public_apart(
+    folder: PathBuf,
+    two: &[String; 2],
+    kind: thing::Kind,
+) -> Option<(Vec<zephium_search::Row>, Vec<zephium_search::form::By>)> {
+    let known = zephium_known::Known::new(public_routes().await, Some(folder));
+    apart(&known, two, kind).await
+}
+
+/// The same with no profile behind it, and what was said before in `folder`.
+pub async fn public_things(
+    folder: PathBuf,
+    asks: &[(String, thing::Kind)],
+    language: &str,
+) -> Vec<thing::Thing> {
+    let known = zephium_known::Known::new(public_routes().await, Some(folder));
+    named(&known, asks, language).await
+}
+
+/// Draws maps in the same way, and keeps their tiles in `folder`.
+pub async fn public_atlas(folder: PathBuf) -> zephium_atlas::Atlas {
+    zephium_atlas::Atlas::new(public_routes().await, Some(folder))
+}
+
+async fn public_routes() -> RouteSource {
     let routes = RouteSource::new(&tokio::runtime::Handle::current());
     routes.set_app_proxy(None);
     let mut ready = routes.changed();
     // Without a route yet, the first reads say so themselves.
     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), ready.changed()).await;
-    zephium_search::Pictures::new(&PublicReader::new(Default::default(), routes))
+    routes
+}
+
+/// Where one of these can be looked at, the best first. What the page of
+/// results itself drew is gone with it, and the address of a film is none of
+/// its still. Where the engine keeps its copy for itself, the page the picture
+/// stands on is asked for it.
+fn sights(piece: &zephium_search::Piece) -> Vec<Sight> {
+    let page = piece.url.as_ref();
+    let film = page.filter(|_| piece.clip.is_some());
+    let still = film.and_then(zephium_search::still_of);
+    let small = piece.picture.as_ref().map(|p| &p.url);
+    let small = small.filter(|url| Some(*url) != page && !zephium_search::is_kept_for_itself(url));
+    let all = [piece.full.as_ref(), still.as_ref(), small];
+    let pictures = all.into_iter().flatten().map(ToString::to_string);
+    let mut out: Vec<_> = pictures.map(Sight::Picture).collect();
+    if out.is_empty() {
+        out.extend(page.map(|page| Sight::On {
+            page: page.to_string(),
+        }));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1552,6 +1868,13 @@ mod tests {
         let private = dispatch(page, request, Access::Private, configured, |_| panic!());
         assert!(matches!(private.await, Err(Error::Refused)));
     }
+}
+
+#[test]
+fn a_run_asks_the_one_that_doubts_people_last() {
+    use SearchEngine::{Bing, Brave, DuckDuckGo, Google};
+    assert_eq!(asked_by_agents(Google), [DuckDuckGo, Bing, Brave, Google]);
+    assert_eq!(asked_by_agents(Brave), [Brave, DuckDuckGo, Bing]);
 }
 
 #[cfg(test)]

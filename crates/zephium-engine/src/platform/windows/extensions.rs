@@ -36,7 +36,10 @@ fn wait<T>(rx: mpsc::Receiver<windows::core::Result<T>>) -> Result<T> {
     wait_within(rx, Duration::from_secs(5))
 }
 
-fn wait_within<T>(rx: mpsc::Receiver<windows::core::Result<T>>, budget: Duration) -> Result<T> {
+pub(crate) fn wait_within<T>(
+    rx: mpsc::Receiver<windows::core::Result<T>>,
+    budget: Duration,
+) -> Result<T> {
     wait_using(rx, budget, |remaining| {
         // SAFETY: waits on this thread's own queue with no handles.
         unsafe {

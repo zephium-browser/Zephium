@@ -10,7 +10,8 @@ use gpui::{
 use zephium_ui::{
     parts::{
         beside::{self, dot, Top, Turned},
-        place,
+        offer::Offer,
+        place::{self, Empty},
         sidebar::Carry,
         Button, ButtonKind, ButtonSize, Typed as _, Weight,
     },
@@ -20,10 +21,11 @@ use zephium_ui::{
 
 /// How to write a task, by example: its words, what is understood of them,
 /// and what comes of it.
-const EXAMPLES: [(&str, &str, &str); 3] = [
-    ("Dentist", "Friday 9:00", "Stands in your day at nine"),
-    ("Water the plants", "every Sunday", "Comes back by itself"),
-    ("Paint the hall", "someday", "Waits, and never gets late"),
+/// How a day and a time are written, where nothing was written yet.
+pub(crate) const EXAMPLES: [(&str, &str); 3] = [
+    ("Dentist", "Friday at 9:00"),
+    ("Water the plants", "every Sunday"),
+    ("Paint the hall", "someday"),
 ];
 
 fn small(id: &'static str, sign: Sign, name: &'static str) -> Button {
@@ -562,63 +564,21 @@ impl Shell {
         if any || !matches!(plan.list, List::Today | List::Inbox) {
             return None;
         }
-        let look = cx.look();
-        let example = |(i, (name, known, means)): (usize, &(&'static str, &'static str, &str))| {
+        let example = |(i, (name, known)): (usize, &(&'static str, &'static str))| {
             let words = format!("{name} {known}");
-            div()
-                .id(("example", i))
-                .role(gpui::Role::Button)
-                .aria_label(format!("Write “{words}”"))
-                .tab_index(0)
-                .focus_visible(|el| el.shadow(look.focus_shadow()))
-                .cursor_pointer()
-                .flex()
-                .flex_col()
-                .gap(space::s2())
-                .px(space::s8())
-                .py(space::s6())
-                .rounded(radius::row())
-                .hover(|el| el.bg(look.fill.quiet_hover))
-                .child(
-                    div()
-                        .flex()
-                        .gap(space::s4())
-                        .step(text::body())
-                        .text_color(look.ink.secondary)
-                        .child(*name)
-                        .child(
-                            div()
-                                .px(space::s4())
-                                .rounded(radius::mark())
-                                .bg(look.fill.quiet)
-                                .child(*known),
-                        ),
-                )
-                .child(
-                    div()
-                        .step(text::small())
-                        .text_color(look.ink.tertiary)
-                        .child(means.to_string()),
-                )
-                .on_click(cx.listener(move |s, _, w, cx| {
+            Offer::new(("example", i), *name, "", "")
+                .lead(zephium_ui::parts::StandMark::new(Default::default()))
+                .known(*known)
+                .on_press(act(cx, move |s, w, cx| {
                     s.focus_line(At::Tasks, w, cx);
                     s.write_at(At::Tasks, &words, w, cx);
                 }))
+                .into_any_element()
         };
+        let examples = EXAMPLES.iter().enumerate().map(example).collect();
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .pt(space::s16())
-                .child(
-                    div()
-                        .px(space::s8())
-                        .pb(space::s4())
-                        .step(text::label())
-                        .text_color(look.ink.secondary)
-                        .child("Write it the way you say it"),
-                )
-                .children(EXAMPLES.iter().enumerate().map(example))
+            Empty::new("For example", "")
+                .offers(examples)
                 .into_any_element(),
         )
     }

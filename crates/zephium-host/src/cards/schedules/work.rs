@@ -160,6 +160,9 @@ impl Schedules {
                     quote: None,
                 });
                 let request = Request {
+                    spoken: false,
+                    does: false,
+                    picked: None,
                     words: brief.words,
                     typed: false,
                     selected: selected.collect(),

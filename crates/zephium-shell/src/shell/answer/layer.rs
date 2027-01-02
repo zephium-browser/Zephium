@@ -3,7 +3,7 @@
 use zephium_ui::movement::Opening;
 use zephium_ui::parts::answer::{Marks, Scale, Trace};
 use zephium_ui::parts::found::{cables, Cable};
-use zephium_ui::tokens::{motion, Look};
+use zephium_ui::tokens::{motion, text, Look};
 
 use super::pictures::Looks;
 use super::*;
@@ -68,8 +68,16 @@ pub struct AnswerLayer {
     /// Site icons tuned to the appearance they are drawn on.
     pub(super) icons: crate::shell::icons::Icons,
     pub(super) looks: Looks,
+    /// The view of its blocks, and who finds what they show.
+    pub(super) of_blocks: Option<super::stands::blocks::Kept>,
+    pub(super) finds: Finds,
+    /// How far to the right each column beside its first part reaches.
+    pub(super) ends: std::rc::Rc<std::cell::RefCell<Vec<f32>>>,
     /// The composition's size in canvas units, as last laid out.
     pub(super) extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    /// The size of the way that leads to it.
+    pub(super) way_extent: std::rc::Rc<std::cell::Cell<Option<Point>>>,
+    pub(super) way_measured: std::rc::Rc<std::cell::Cell<f32>>,
     /// The nearness it was measured at.
     pub(super) measured_at: std::rc::Rc<std::cell::Cell<f32>>,
     #[cfg(feature = "check-app")]
@@ -101,7 +109,7 @@ pub struct AnswerLayer {
     /// When each page was first opened.
     pub(super) landed: HashMap<String, Instant>,
     /// The search as it branches out while it is read.
-    pub(super) reads: super::stands::comes::Reads,
+    pub(super) reads: super::stands::way::Reads,
     /// The note that holds what the answer wrote, while nobody put it
     /// elsewhere, and its words once they are there.
     pub(super) noted: Option<(CardId, Option<SharedString>)>,
@@ -328,7 +336,12 @@ impl AnswerLayer {
             over: None,
             icons: Default::default(),
             looks: Default::default(),
+            of_blocks: None,
+            finds: Finds::default(),
             extent: Default::default(),
+            ends: Default::default(),
+            way_extent: Default::default(),
+            way_measured: Default::default(),
             measured_at: Default::default(),
             #[cfg(feature = "check-app")]
             measured: None,
@@ -376,10 +389,30 @@ impl AnswerLayer {
         self.doc.as_ref().map(|(v, at)| (v.card, *at))
     }
 
+    /// All of it, with what was asked before, goes as far as this.
+    pub(in crate::shell) fn shift(&mut self, by: Point, cx: &mut Context<Self>) {
+        if by.x.abs() < 0.5 && by.y.abs() < 0.5 {
+            return;
+        }
+        for turn in &self.history {
+            turn.update(cx, |turn, cx| turn.shift(by, cx));
+        }
+        if let Some(q) = &mut self.question {
+            q.at = q.at + by;
+        }
+        if let Some((_, at)) = &mut self.doc {
+            *at = *at + by;
+        }
+        self.reads.shift(by);
+        cx.notify();
+    }
+
     /// Where the answer's source cards are, so a figure can point at its own.
     pub fn set_cards(&mut self, cards: HashMap<CardId, Rect>, cx: &mut Context<Self>) {
-        self.cards = cards;
-        cx.notify();
+        if self.cards != cards {
+            self.cards = cards;
+            cx.notify();
+        }
     }
 
     /// Goes on from the answer. It stays where it stands, with its own pages
@@ -407,9 +440,14 @@ impl AnswerLayer {
                 written: self.written.clone(),
                 picks: self.picks.clone(),
                 looks: self.looks.hand_over(),
+                finds: self.finds.clone(),
                 came: std::mem::take(&mut self.came),
                 spots: std::mem::take(&mut self.spots),
                 extent: std::mem::take(&mut self.extent),
+                ends: std::mem::take(&mut self.ends),
+                way_extent: std::mem::take(&mut self.way_extent),
+                reads: std::mem::take(&mut self.reads),
+                landed: std::mem::take(&mut self.landed),
                 wide: self.wide.take(),
                 room: self.room,
                 cards: self.cards.clone(),
@@ -419,6 +457,10 @@ impl AnswerLayer {
                 ..Self::with_frame(self.frame.clone())
             });
             self.listen_to(&previous, cx);
+            // Its blocks go with it, and it hears of them itself.
+            if let Some(kept) = self.of_blocks.take() {
+                previous.update(cx, |previous, cx| previous.hold_blocks(kept.view, cx));
+            }
             self.history.push(previous);
             if self.history.len() > HISTORY {
                 self.history.remove(0);
@@ -434,6 +476,7 @@ impl AnswerLayer {
     ) {
         let previous = cx.new(|cx| {
             let mut l = Self::with_frame(self.frame.clone());
+            l.finds = self.finds.clone();
             l.set_answer(Some((view, Point::new(0., 0.))), cx);
             l.looks.share_reader(&self.looks);
             l.followed = Some(asked);
@@ -493,6 +536,7 @@ impl AnswerLayer {
                     | AnswerIntent::OpenSource(_)
                     | AnswerIntent::Look(_)
                     | AnswerIntent::Keep(_)
+                    | AnswerIntent::Hand(..)
             ) {
                 cx.emit(intent.clone())
             }
@@ -528,13 +572,25 @@ impl AnswerLayer {
         cx.notify();
     }
 
+    /// The same run is called by another number from here on.
+    pub(in crate::shell) fn goes_by(&mut self, run: u64) {
+        if let Some((number, _)) = &mut self.now {
+            *number = run;
+        }
+    }
+
     /// Where the run stands, which the card of the question says too.
-    pub(super) fn set_now(&mut self, now: Option<(u64, Now)>, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn set_now(&mut self, now: Option<(u64, Now)>, cx: &mut Context<Self>) {
         if now.as_ref().map(|n| n.0) != self.now.as_ref().map(|n| n.0) {
             self.unfolded = false;
             self.failures = false;
             self.landed.clear();
             self.forget_reads(cx);
+            // What was asked may be there before the run that works at it.
+            if let Some(q) = self.question.take() {
+                self.note_landed(&q, q.done || cx.look().reduce_motion);
+                self.question = Some(q);
+            }
             self.fold = Opening::fold();
             self.seen = false;
         }
@@ -545,8 +601,10 @@ impl AnswerLayer {
     /// Whether what the answer comes to can be read in this view.
     fn reads(&self, sight: &Sight) -> bool {
         self.bounds().is_some_and(|answer| {
+            // Its headline and what is said first. The rest stands beside it.
             let high = answer.size.y.min(200.);
-            let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
+            let wide = answer.size.x.min(self.first_wide());
+            let says = Rect::new(answer.origin.x, answer.origin.y, wide, high);
             let at = sight.camera.project(says, sight.view);
             let (from, to) = (sight.view.origin, sight.view.end());
             sight.camera.zoom() >= 0.5
@@ -646,6 +704,10 @@ impl AnswerLayer {
                 self.further = None;
             }
         }
+        if other {
+            self.of_blocks = None;
+        }
+        self.keep_blocks(doc.as_ref().map(|(view, _)| view), cx);
         self.doc = doc.map(|(view, at)| (std::rc::Rc::new(view), at));
         self.plan = None;
         cx.notify();
@@ -667,27 +729,129 @@ impl AnswerLayer {
 
     /// Whether it says yet what it comes to.
     pub(in crate::shell) fn says(&self) -> bool {
-        (self.doc.as_ref()).is_some_and(|(doc, _)| doc.stands.is_some())
+        (self.doc.as_ref()).is_some_and(|(doc, _)| doc.stands.is_some() || doc.made.is_some())
     }
 
     /// Whether one line says all of it.
     pub(in crate::shell) fn is_a_line(&self) -> bool {
         use zephium_host::cards::runs::Stands;
-        let stands = self.doc.as_ref().and_then(|(doc, _)| doc.stands.as_ref());
+        let doc = self.doc.as_ref().filter(|(doc, _)| doc.made.is_none());
+        let stands = doc.and_then(|(doc, _)| doc.stands.as_ref());
         stands.is_some_and(|s| matches!(s.stands, Stands::Fact(_) | Stands::Said))
     }
 
     /// The answer's extent on the canvas, for the camera.
     pub fn bounds(&self) -> Option<Rect> {
         let (view, at) = self.doc.as_ref()?;
-        let size = self
-            .extent
-            .get()
-            .unwrap_or_else(|| super::sheet::guess(view));
+        let known = || self.of_blocks.as_ref().map(|kept| kept.size);
+        let size = self.extent.get().or_else(known);
+        let size = size.unwrap_or_else(|| super::sheet::guess(view));
         // On its way to another width it already counts as that wide, and the
         // last frame may have caught it there.
         let wide = super::sheet::wide(view).min(self.room);
-        Some(Rect::new(at.x, at.y, wide, size.y))
+        // What stands beside its first part is there as well.
+        let all = match view.stands.is_some() || view.made.is_some() {
+            true => wide.max(size.x),
+            false => wide,
+        };
+        Some(Rect::new(at.x, at.y, all, size.y))
+    }
+
+    /// How wide its first part is.
+    pub(in crate::shell) fn first_wide(&self) -> f32 {
+        let first = self.doc.as_ref().map(|(view, _)| super::sheet::wide(view));
+        first.map_or(0., |wide| wide.min(self.room))
+    }
+
+    /// Whether it is made of blocks.
+    pub(in crate::shell) fn is_made(&self) -> bool {
+        self.of_blocks.is_some()
+    }
+
+    /// From how far off all can be read that reaches no farther than `wide`.
+    /// What is drawn larger can be read from further off.
+    pub(in crate::shell) fn reads_from(&self, wide: f32) -> f32 {
+        let parts = self.of_blocks.iter().flat_map(|kept| &kept.parts);
+        let parts = parts.filter(|(end, _)| end.x <= wide + 1.);
+        match parts.map(|(_, by)| *by).reduce(f32::min) {
+            Some(by) => self.reads_beside() / by,
+            None => super::run::READS,
+        }
+    }
+
+    /// How much of its height is only for asking on. What they said stands
+    /// there, so it is part of it then.
+    pub(in crate::shell) fn asks_on(&self) -> f32 {
+        match self.is_made() && !self.has_reply() {
+            true => super::stands::blocks::ASKS_ON,
+            false => 0.,
+        }
+    }
+
+    /// What of its `high` is enough to see where all of it has no room: what
+    /// was found without the line to ask on in, or the first part of that.
+    pub(in crate::shell) fn enough(&self, high: f32) -> [f32; 3] {
+        let parts = self.of_blocks.iter().flat_map(|kept| kept.main());
+        let main: f32 = parts.map(|(end, _)| end.y).sum();
+        let all = self.of_blocks.iter().flat_map(|kept| &kept.parts);
+        let below = all.map(|(end, _)| end.y).filter(|end| *end > main + 1.);
+        let next = below.fold(f32::MAX, f32::min);
+        match self.has_reply() {
+            true => [0.; 3],
+            false => [
+                high - self.asks_on(),
+                if next < f32::MAX { next } else { 0. },
+                main,
+            ],
+        }
+    }
+
+    /// How far what was asked for reaches, before all else there is to it.
+    pub(in crate::shell) fn main_wide(&self) -> f32 {
+        let main = self.of_blocks.iter().flat_map(|kept| kept.main());
+        main.map(|(end, _)| end.x).sum()
+    }
+
+    /// The same of what stands before it, at its own size.
+    pub(in crate::shell) fn reads_beside(&self) -> f32 {
+        /// Smaller letters than these are no longer read but guessed.
+        const LETTERS: f32 = 10.;
+        match self.is_made() {
+            true => LETTERS / f32::from(text::small().size),
+            false => super::run::READS,
+        }
+    }
+
+    /// How much of it is seen where the view is `room` wide and `before` of
+    /// that is taken: as much as can be read, and no column cut through. The
+    /// first part always is, and the rest is to the right of it.
+    pub(in crate::shell) fn whole_in(&self, room: f32, before: f32) -> f32 {
+        let first = self.first_wide();
+        let ends = self.ends.borrow();
+        let reads = |end: &f32| room / (end + before) >= self.reads_from(*end);
+        let Some(kept) = self
+            .of_blocks
+            .as_ref()
+            .filter(|kept| !kept.parts.is_empty())
+        else {
+            let seen = ends.iter().copied().filter(reads);
+            return seen.fold(first, f32::max);
+        };
+        // Where something goes on over every end, the widest that has room is
+        // seen whole at least.
+        let all = kept.parts.iter().map(|(end, _)| end.x).filter(reads);
+        let least = first.max(self.main_wide());
+        let clean = all
+            .clone()
+            .filter(|end| *end >= least && ends.contains(end));
+        let seen = clean.reduce(f32::max).or_else(|| all.reduce(f32::max));
+        seen.unwrap_or(first).max(least)
+    }
+
+    /// Whether something stands beside its first part.
+    pub(in crate::shell) fn is_spread(&self) -> bool {
+        let first = self.first_wide();
+        self.extent.get().is_some_and(|all| all.x > first + 1.)
     }
 
     /// Remembers where rows and bars were, so they travel to where they go,
@@ -1025,6 +1189,7 @@ pub(super) fn test_answer(card: u128) -> AnswerView {
         said: None,
         next: None,
         stands: None,
+        made: None,
         road: None,
     }
 }

@@ -68,6 +68,23 @@ pub enum RunIntent {
     Dismiss(u64),
 }
 
+impl RunIntent {
+    /// The same, said to the run with this number.
+    pub(in crate::shell) fn of(self, run: u64) -> Self {
+        match self {
+            Self::Say { text, .. } => Self::Say { run, text },
+            Self::Stop(_) => Self::Stop(run),
+            Self::Cancel(_) => Self::Cancel(run),
+            Self::Continue(_) => Self::Continue(run),
+            Self::TryAgain(_) => Self::TryAgain(run),
+            Self::Dismiss(_) => Self::Dismiss(run),
+            Self::Open(card) => Self::Open(card),
+            Self::Result => Self::Result,
+            Self::SetUp => Self::SetUp,
+        }
+    }
+}
+
 pub struct Running {
     pub(in crate::shell) view: RunView,
     pub(in crate::shell) say: Entity<InputState>,
@@ -80,88 +97,23 @@ impl EventEmitter<AnswerIntent> for Shell {}
 
 // Reserve the widest sheet. Parts may grow downwards as controls change or
 // the reader unfolds the way there.
-/// How far down an answer reaches at least, for what lies beside it.
-const BESIDE: f32 = 900.;
-
-fn clear_place(mut at: Point, mut taken: Vec<Rect>) -> Point {
-    taken.retain(|r| r.end().y > at.y && r.end().x > at.x);
-    taken.sort_unstable_by(|a, b| a.origin.x.total_cmp(&b.origin.x));
-    for r in taken {
-        if r.origin.x >= at.x + sheet::WIDTH {
-            break;
-        }
-        if r.end().x > at.x {
-            at.x = r.end().x + 120.;
-        }
-    }
-    at
-}
+/// So much of what is left over stands above, and over what is long.
+const ABOVE: f32 = 0.4;
+const OPEN: f32 = 40.;
+/// An answer stands no smaller than this, or it could not be read.
+pub(in crate::shell) const READS: f32 = 0.68;
 
 impl Shell {
     pub(in crate::shell) fn answer_room(&self, cx: &gpui::App) -> Option<Rect> {
-        let mut r = self.answer_bounds(cx)?;
+        let mut r = self.answer_layer.read(cx).paper()?;
         r.size.x = r.size.x.max(sheet::WIDTH);
         Some(r)
     }
 
-    pub(in crate::shell) fn answer_place(&self, card: CardId, at: Point, cx: &gpui::App) -> Point {
-        let search = self.search.read(cx);
-        let mut taken = search.taken();
-        taken.extend(search.bounds());
-        // The sheet says what a run searched for, and the pages the run opens
-        // come to lie beside it. Neither may push it away.
-        let runs = self.run_cards();
-        let of_run = |c: &crate::model::Card| match runs.get(&c.id) {
-            Some(card) => matches!(card.kind, zephium_host::product::CardKind::Search(_)),
-            None => self.is_run_card(c),
-        };
-        taken.extend(
-            self.cards()
-                .iter()
-                .filter(|c| c.id != card && self.store.subject(c.id).is_none() && !of_run(c))
-                .map(|c| c.bounds.rect()),
-        );
-        let free = clear_place(at, taken.clone());
-        if free == at {
-            return at;
-        }
-        // Something of the person's is in the way, so the pages count too.
-        let pages = self.cards().iter().filter(|c| self.is_run_card(c));
-        taken.extend(
-            pages
-                .filter(|c| matches!(c.kind, crate::model::CardKind::Page(_)))
-                .map(|c| c.bounds.rect()),
-        );
-        clear_place(at, taken)
-    }
-
-    /// Where what comes of asking on is to stand: to the right of the answer,
-    /// past whatever lies there.
+    /// Where what comes of asking on is to stand: to the right of the answer.
     pub(in crate::shell) fn next_turn(&self, cx: &gpui::App) -> Option<Point> {
         let from = self.answer_bounds(cx)?;
-        let at = Point::new(from.end().x + TURN, from.origin.y);
-        let search = self.search.read(cx);
-        let mut taken = search.taken();
-        taken.extend(search.bounds());
-        let laid = self.cards().iter().filter(|c| self.laid(c));
-        taken.extend(laid.map(|c| c.bounds.rect()));
-        // Only what lies beside it is in the way.
-        taken.retain(|r| r.origin.y < at.y + from.size.y.max(BESIDE));
-        Some(clear_place(at, taken))
-    }
-
-    pub(crate) fn keep_answer_clear(&mut self, cx: &mut Context<Self>) {
-        if let Some((card, at)) = self.answer_layer.read(cx).place() {
-            let free = self.answer_place(card, at, cx);
-            if free != at {
-                self.answer_layer.update(cx, |l, cx| {
-                    if let Some((_, pos)) = &mut l.doc {
-                        *pos = free;
-                        cx.notify();
-                    }
-                });
-            }
-        }
+        Some(Point::new(from.end().x + TURN, from.origin.y))
     }
 
     /// What draws answers and the runs that make them.
@@ -180,7 +132,7 @@ impl Shell {
         self.hear_run(run.as_ref(), cx);
         self.running = match (self.running.take(), run) {
             (_, None) => {
-                self.island.open = false;
+                self.capsule.open = false;
                 None
             }
             (Some(mut r), Some(mut v)) if r.view.id == v.id => {
@@ -202,7 +154,9 @@ impl Shell {
                     self.lead_view(cx);
                 }
                 let say = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("Tell it what should change")
+                    InputState::new(window, cx).placeholder(zephium_ui::parts::inline::hint(
+                        "Tell it what should change",
+                    ))
                 });
                 Some(Running {
                     view: v,
@@ -223,38 +177,22 @@ impl Shell {
     /// Shows the answer of this workspace, or none. It keeps the place it
     /// was first given: its own card's, or beside every card.
     pub fn show_answer(&mut self, view: Option<AnswerView>, cx: &mut Context<Self>) {
-        let rects: HashMap<CardId, Rect> = self
-            .cards()
-            .iter()
-            .filter(|c| self.laid(c))
-            .map(|c| (c.id, c.bounds.rect()))
-            .collect();
+        let rects = self.cards_laid();
         let held = self.answer_layer.read(cx).place();
-        self.island.result = view.as_ref().map(AnswerView::name);
+        self.capsule.result = view.as_ref().map(AnswerView::name);
         let doc = view.map(|v| {
-            let question = self.answer_layer.read(cx).question.as_ref();
-            let at = held
-                .filter(|(id, _)| *id == v.card)
-                .map(|(_, at)| at)
-                // The answer is said where the question stands.
-                .or_else(|| question.map(|q| q.at))
-                .or_else(|| rects.get(&v.card).map(|r| r.origin))
-                .or_else(|| {
-                    let b = self.run_cards().get(&v.card)?.bounds;
-                    Some(Point::new(b.x as f32, b.y as f32))
-                })
-                .unwrap_or_else(|| self.free_spot());
-            let at = if question.is_some() {
-                at
-            } else {
-                self.answer_place(v.card, at, cx)
-            };
+            // It stands at the end of the way that leads to it.
+            let at = self.answer_layer.read(cx).at_its_end(&v);
+            // Its row says where that is once it is there.
+            let held = held.filter(|(id, _)| *id == v.card).map(|(_, at)| at);
+            let at = at.or(held).unwrap_or_default();
             (v, at)
         });
         self.answer_layer.update(cx, |l, cx| {
             l.set_cards(rects, cx);
             l.set_answer(doc, cx);
         });
+        self.settle_rows(cx);
         self.settle_dock(self.store.state.canvas.cards.is_empty(), cx);
     }
 
@@ -264,6 +202,7 @@ impl Shell {
         let empty = empty
             && self.place == crate::shell::Place::Canvas
             && !self.has_answers()
+            && self.session_layer.read(cx).is_empty()
             && self.answer_layer.read(cx).whole().is_none();
         self.dock.set(if empty { 0. } else { 1. }, self.reduce());
     }
@@ -279,11 +218,41 @@ impl Shell {
         self.come_to(Asked::Answer, None, cx);
     }
 
-    /// The view at a question. What comes of it is no wider, so the view can
-    /// stay as it is until the end.
+    /// The view at a question. It stands close while there is nothing but the
+    /// question, and goes back once for all the room its pages will need. So
+    /// it can stay as it is from there until there is an answer.
     pub(in crate::shell) fn face_question(&mut self, at: Point, cx: &mut Context<Self>) {
-        let wide = sheet::across(self.area().view.size.x);
-        let to = self.view_of_answer(Rect::new(at.x, at.y, wide, 420.), cx);
+        const LEAST: f32 = 0.8;
+        /// So much nearer a question alone is.
+        const NEAR: f32 = 1.2;
+        let layer = self.answer_layer.read(cx);
+        let area = self.area();
+        let to = match layer.asked_alone() {
+            Some(asked) => {
+                // As near as all of it can be seen.
+                let most = area.free.size.x / (asked.size.x + 2. * OPEN);
+                let near = NEAR.min(most).max(LEAST);
+                let room = area.free.size.scaled(1. / near);
+                let over = Point::new(
+                    ((room.x - asked.size.x) / 2.).max(0.),
+                    (room.y * ABOVE).max(0.),
+                );
+                let off = (area.view.center() - area.free.origin).scaled(1. / near);
+                Camera::new(asked.origin - over + off, near)
+            }
+            None => {
+                let ahead = AnswerLayer::way_ahead(at);
+                let stand = Stand {
+                    whole: (layer.way()).map_or(ahead, |way| crate::model::union(ahead, way)),
+                    least: LEAST,
+                    ends: false,
+                    after: f32::MAX,
+                    before: f32::MAX,
+                    enough: [0.; 3],
+                };
+                stand.view(area, |left, _| (left * ABOVE).min(OPEN))
+            }
+        };
         self.followed = None;
         self.canvas.update(cx, |c, cx| c.glide(to, cx));
         cx.notify();
@@ -302,27 +271,102 @@ impl Shell {
         }
     }
 
-    /// The view at an answer, or at the question it will stand in place of.
-    pub(in crate::shell) fn view_of_answer(&self, answer: Rect, cx: &gpui::App) -> Camera {
-        const ABOVE: f32 = 0.4;
+    /// The view at an answer: with the pages it is from where both can be
+    /// read, and else with the lines that lead to it from there.
+    pub(in crate::shell) fn view_of_answer(
+        &self,
+        layer: &gpui::Entity<AnswerLayer>,
+        cx: &gpui::App,
+    ) -> Option<Camera> {
         // A longer one still grows, so it begins near the top at once.
         const MOST: f32 = 72.;
-        // One that stands on the canvas began as its question, and stays.
-        const OPEN: f32 = 40.;
-        let (area, layer) = (self.area(), self.answer_layer.read(cx));
+        // What stands beside it is not cut through: none of it is seen.
+        const AFTER: f32 = 16.;
+        let (area, layer) = (self.area(), layer.read(cx));
+        let answer = layer.bounds()?;
+        let free = area.free.size.x;
+        let reads = layer.reads_from(answer.size.x);
+        let enough = layer.enough(answer.size.y);
+        let whole = match layer.before_it() {
+            Some(before) => {
+                let near = |of: &Rect| {
+                    let size = of.size;
+                    crate::shell::rest::near(area.free.size, size, enough, reads, 0.).0
+                };
+                // As much of it as can be read, and what stands before it.
+                let with = |before: f32| Rect {
+                    origin: answer.origin - Point::new(before, 0.),
+                    size: Point::new(layer.whole_in(free, before) + before, answer.size.y),
+                };
+                // All of it alone, or from the lines that lead to it.
+                let is_all = free / answer.size.x >= reads;
+                let alone = match is_all {
+                    true => answer,
+                    false => with(stands::way::ENDS),
+                };
+                // None of it is given up for what stands before it.
+                let all = match is_all {
+                    true => vec![answer],
+                    false => vec![answer, with(answer.origin.x - before.origin.x)],
+                };
+                let mut all = all.into_iter().map(|of| crate::model::union(before, of));
+                // What those are called is to be read as well, or it stands
+                // hardly nearer without them.
+                let seen = all.find(|both| {
+                    let near_both = near(both);
+                    let is_near = near_both >= layer.reads_beside().min(near(&alone) - 0.05);
+                    near_both >= reads && is_near
+                });
+                seen.unwrap_or(alone)
+            }
+            None => Rect {
+                size: Point::new(layer.whole_in(free, 0.), answer.size.y),
+                ..answer
+            },
+        };
         let stand = Stand {
-            whole: answer,
+            whole,
             // A little smaller where all of it fits then, once its height is
             // known and no guess.
-            least: if layer.is_measured() { LEAST } else { 1. },
+            least: match layer.is_measured() {
+                true if layer.is_spread() || layer.is_made() => {
+                    let wide = (free / whole.size.x).min(1.);
+                    (layer.reads_from(whole.end().x - answer.origin.x) / wide).min(LEAST)
+                }
+                true => LEAST,
+                false => 1.,
+            },
             // What they said to it stands at its end.
             ends: layer.has_reply(),
+            after: match whole.end().x < answer.end().x - 1. {
+                true => crate::shell::made::BESIDE - AFTER,
+                false => f32::MAX,
+            },
+            before: match layer.before_it() {
+                Some(before) if before.origin.x < whole.origin.x => {
+                    let lines = answer.origin.x - whole.origin.x;
+                    (stands::way::CLEAR - lines - AFTER).max(0.)
+                }
+                _ => f32::MAX,
+            },
+            enough,
         };
-        stand.view(area, |left| match answer.size.x {
-            wide if wide <= sheet::FACT => left * ABOVE,
-            wide if wide >= sheet::across(area.view.size.x) => OPEN,
-            _ => (left * ABOVE).min(MOST),
-        })
+        // Over one whose row began out of sight lies the way back to there. It
+        // is as large from wherever one looks, and over what stands highest.
+        let higher = layer.before_it().filter(|_| stand.before < f32::MAX);
+        let higher = higher.map(|before| (answer.origin.y - before.origin.y).max(0.));
+        Some(stand.view(area, |left, zoom| {
+            let name = crate::shell::edge::room_for_name() / zoom;
+            let least = higher.map_or(0., |higher| higher + name);
+            let over = match whole.size.x {
+                wide if wide <= sheet::FACT => left * ABOVE,
+                wide if wide >= area.free.size.x => OPEN,
+                // Beside each other they are as high as they will be.
+                _ if layer.is_measured() && layer.is_spread() => (left * ABOVE).min(2. * MOST),
+                _ => (left * ABOVE).min(MOST),
+            };
+            over.max(least)
+        }))
     }
 
     /// Whether the answer has all it comes to and nothing in it moves, or
@@ -339,7 +383,8 @@ impl Shell {
         };
         let now = self.canvas.read(cx).camera();
         let high = answer.size.y.min(200.);
-        let says = Rect::new(answer.origin.x, answer.origin.y, answer.size.x, high);
+        let wide = self.answer_layer.read(cx).first_wide();
+        let says = Rect::new(answer.origin.x, answer.origin.y, wide, high);
         self.place == crate::shell::Place::Canvas
             && now.zoom() >= 0.5
             && crate::shell::camera::shows(now, says, self.area())
@@ -382,20 +427,5 @@ impl Shell {
         }
         cx.emit(i);
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn an_answer_clears_the_map_and_cards_beyond_it() {
-        let start = Point::new(200., 100.);
-        let map = Rect::new(800., 40., 1100., 520.);
-        let kept = Rect::new(1950., 850., 480., 394.);
-        let at = clear_place(start, vec![kept, map]);
-        assert!(at.x > kept.end().x);
-        let opened = Rect::new(at.x + sheet::WIDTH + 160., 0., 1200., 800.);
-        assert_eq!(clear_place(at, vec![opened, kept, map]), at);
     }
 }

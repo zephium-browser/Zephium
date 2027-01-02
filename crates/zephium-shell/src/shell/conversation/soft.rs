@@ -1,7 +1,7 @@
-//! What goes out of sight at the top grows faint before it is gone, so that
-//! no line cuts through the words. There is no ground of its own under a
-//! conversation to fade into: the rows in the uppermost strip are drawn once
-//! more in a few slices, each a little fainter than the one below.
+//! What goes out of sight at the top or the foot grows faint before it is
+//! gone, so that no line cuts through the words. There is no ground of its own
+//! under a conversation to fade into: the rows in the outermost strips are
+//! drawn once more in a few slices, each a little fainter than the one before.
 
 use std::rc::Rc;
 
@@ -12,11 +12,13 @@ use gpui::{
 };
 use zephium_ui::tokens::space;
 
+use super::rows::Ends;
+
 /// So many slices, each a little over three points high.
 const SLICES: usize = 8;
 
-/// The rows in the uppermost `reach`, from the first: which, and where.
-pub(super) type Upper = Rc<dyn Fn(Pixels) -> (Pixels, Vec<(usize, Bounds<Pixels>)>)>;
+/// The rows in the outermost strips, this high at the most.
+pub(super) type Outer = Rc<dyn Fn(Pixels) -> Ends>;
 
 /// Draws one of them once more.
 pub(super) type Again = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
@@ -27,12 +29,12 @@ pub(super) fn reach() -> Pixels {
 
 pub(super) struct Softened {
     pub rows: AnyElement,
-    pub upper: Upper,
+    pub outer: Outer,
     pub again: Again,
 }
 
 pub(super) struct Drawn {
-    below: Bounds<Pixels>,
+    whole: Bounds<Pixels>,
     slices: Vec<(Bounds<Pixels>, AnyElement)>,
 }
 
@@ -68,23 +70,32 @@ impl Element for Softened {
         cx: &mut App,
     ) -> Drawn {
         self.rows.prepaint(window, cx);
-        let (reach, upper) = (self.upper)(reach());
-        let mut below = bounds;
-        below.origin.y += reach;
-        below.size.height -= reach;
-        let high = reach / SLICES as f32;
+        let ends = (self.outer)(reach());
+        let mut whole = bounds;
+        whole.origin.y += ends.above;
+        whole.size.height -= ends.above + ends.below;
         let mut slices = vec![];
-        for slice in 0..SLICES {
+        for slice in 0..SLICES * 2 {
+            let (reach, up) = match slice < SLICES {
+                true => (ends.above, true),
+                false => (ends.below, false),
+            };
             if reach <= px(0.) {
-                break;
+                continue;
             }
+            // From the edge of the place inwards.
+            let step = slice % SLICES;
+            let high = reach / SLICES as f32;
             let mut there = bounds;
-            there.origin.y += high * slice as f32;
+            there.origin.y = match up {
+                true => bounds.top() + high * step as f32,
+                false => bounds.bottom() - high * (step + 1) as f32,
+            };
             there.size.height = high;
-            let part = (slice as f32 + 0.5) / SLICES as f32;
-            for (row, at) in upper.iter().filter(|(_, at)| at.intersects(&there)) {
+            let part = (step as f32 + 0.5) / SLICES as f32;
+            for (row, at) in ends.rows.iter().filter(|(_, at)| at.intersects(&there)) {
                 let mut again = div()
-                    .id(("soft", row * SLICES + slice))
+                    .id(("soft", row * SLICES * 2 + slice))
                     .w(at.size.width)
                     .opacity(part * part * (3. - 2. * part))
                     // Only to be seen. The row itself is there to be read out.
@@ -103,7 +114,7 @@ impl Element for Softened {
                 slices.push((there, again));
             }
         }
-        Drawn { below, slices }
+        Drawn { whole, slices }
     }
 
     fn paint(
@@ -116,7 +127,7 @@ impl Element for Softened {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let bounds = drawn.below;
+        let bounds = drawn.whole;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             self.rows.paint(window, cx)
         });

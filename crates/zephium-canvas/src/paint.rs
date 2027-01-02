@@ -102,6 +102,12 @@ impl Canvas {
         }
         let visible = &self.visible;
         self.views.retain(|id, _| self.culling.near.contains(id));
+        self.from = model::rows::Distance::at(zoom, self.from);
+        for (id, held) in &mut self.things {
+            if !self.culling.near.contains(id) {
+                held.away(cx);
+            }
+        }
         let detail = |id| {
             if Some(id) == opened {
                 Detail::Full
@@ -128,7 +134,16 @@ impl Canvas {
         let mut prepared = std::mem::take(&mut self.prepared);
         prepared.reserve(visible.len());
         self.stills.clear();
-        for &id in visible {
+        // What is in the hand goes over everything it is carried across.
+        let held: Vec<Id> = match self.lifts.is_empty() {
+            true => Vec::new(),
+            false => {
+                let held = visible.iter().filter(|id| self.lifts.contains_key(id));
+                held.copied().collect()
+            }
+        };
+        let rest = visible.iter().copied().filter(|id| !held.contains(id));
+        for id in rest.chain(held.iter().copied()) {
             let Some(card) = self.shown(id) else {
                 continue;
             };
@@ -191,7 +206,18 @@ impl Canvas {
             {
                 self.stills.push((id, slot));
             }
-            let view = if detail != Detail::Full {
+            let own = self.things.get_mut(&id).map(|held| {
+                let seen = stands::Seen {
+                    from: self.from,
+                    zoom: scale,
+                    near: true,
+                    chosen: frame.selected,
+                };
+                held.view(seen, cx)
+            });
+            let view = if own.is_some() {
+                own.filter(|_| self.from != model::rows::Distance::Cover)
+            } else if detail != Detail::Full {
                 None
             } else if let Some(view) = self.views.get(&id) {
                 Some(view.clone())
@@ -318,7 +344,10 @@ impl Canvas {
         if let Some(gesture) = &self.gesture {
             match &gesture.kind {
                 input::Kind::Marquee(_) => window.paint_quad(quad(
-                    bounds(Rect::between(gesture.start, gesture.at)),
+                    bounds(Rect::between(
+                        self.camera.screen(gesture.from, self.viewport),
+                        gesture.at,
+                    )),
                     px(3.),
                     self.style.selection.opacity(0.08),
                     px(1.),
@@ -369,7 +398,46 @@ impl Canvas {
             }))
             // A pinch over a page on the canvas is the canvas's.
             .on_pinch(cx.listener(Self::pinch))
+            .relative()
+            .child(self.before_page(id, cx))
             .into_any_element()
+    }
+
+    /// Hears of the wheel and the pointer over a page before the page does,
+    /// which has them for itself otherwise. A page is scrolled once somebody
+    /// has clicked into it. Before, the canvas goes on under the fingers,
+    /// whatever comes to lie there.
+    fn before_page(&self, id: Id, cx: &mut Context<Self>) -> impl IntoElement {
+        let (wheel, pointer) = (cx.weak_entity(), cx.weak_entity());
+        gpui::canvas(
+            |at, window, _| window.insert_hitbox(at, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let over = hitbox.clone();
+                window.on_mouse_event(move |e: &gpui::ScrollEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture || !over.should_handle_scroll(window) {
+                        return;
+                    }
+                    let _ = wheel.update(cx, |this, cx| {
+                        if this.fingers || !this.cards.in_use(id) {
+                            this.scroll(e, window, cx);
+                            return;
+                        }
+                        // The page's own. Nothing behind it takes it.
+                        this.passes = true;
+                        this.cards.passes_wheel();
+                        cx.defer_in(window, |this, _, _| this.passes = false);
+                    });
+                });
+                window.on_mouse_event(move |e: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture && hitbox.is_hovered(window) {
+                        let _ = pointer.update(cx, |this, cx| this.point(e, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     fn guard(&self, page: Option<(Id, Rect)>, cx: &mut Context<Self>) -> AnyElement {
@@ -426,12 +494,13 @@ impl Canvas {
 
 impl Render for Canvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.travel.is_some() && !self.tick_pending {
+        if (self.travel.is_some() || self.pushing()) && !self.tick_pending {
             self.tick_pending = true;
             let canvas = cx.weak_entity();
             window.on_next_frame(move |_, cx| {
                 let _ = canvas.update(cx, |this, cx| {
                     this.tick_pending = false;
+                    this.push_on(cx);
                     if this.travel.is_some() {
                         this.tick(cx);
                         cx.notify();
@@ -454,7 +523,11 @@ impl Render for Canvas {
             .role(Role::ListBox)
             .aria_label(self.style.label.clone())
             .aria_value(label)
-            .on_scroll(cx.listener(Self::scroll))
+            .on_scroll(cx.listener(|this, e, window, cx| {
+                if !this.passes {
+                    this.scroll(e, window, cx);
+                }
+            }))
             .on_pinch(cx.listener(Self::pinch))
             .on_mouse_move(cx.listener(Self::point))
             .on_hover(cx.listener(Self::leave))

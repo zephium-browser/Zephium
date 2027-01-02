@@ -2071,7 +2071,7 @@ impl App {
     /// when the app uses a dark theme while the system is in light mode (or vice versa)
     /// so the window edges render to match the theme. While an appearance is forced,
     /// windows stop tracking system light/dark changes; pass `None` to resume following
-    /// the system. On other platforms this is a no-op.
+    /// the system. On Windows this also sets the backdrop and native menu appearance.
     pub fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
         self.platform.set_window_appearance(appearance);
     }
@@ -2764,6 +2764,14 @@ impl App {
     /// Accessor for the text system.
     pub fn text_system(&self) -> &Arc<TextSystem> {
         &self.text_system
+    }
+
+    /// Zephium: draw storage shared by all windows, including time in the tray.
+    #[cfg(all(windows, feature = "profiler"))]
+    pub fn shared_draw_storage(&self) -> (usize, usize, usize) {
+        let (bounds, wrappers) = self.text_system.draw_cache_counts();
+        let arena = self.element_arena.as_ref().borrow().capacity();
+        (arena, bounds, wrappers)
     }
 
     /// Invokes a callback with grapheme clusters that exhausted font fallback.

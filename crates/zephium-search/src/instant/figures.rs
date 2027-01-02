@@ -1,23 +1,42 @@
 //! Every number that is shown is written here, the way the person's own
 //! region writes it.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-static MARKS: OnceLock<(char, char)> = OnceLock::new();
+struct Marks(AtomicU64);
 
-/// The mark before the decimals and the one between thousands. Set once, by
-/// whoever starts the app: only it may ask the system.
+impl Marks {
+    const fn new() -> Self {
+        Self(AtomicU64::new(Self::pair('.', ',')))
+    }
+
+    const fn pair(decimal: char, group: char) -> u64 {
+        ((decimal as u64) << 32) | group as u64
+    }
+
+    fn set(&self, decimal: char, group: char) {
+        self.0.store(Self::pair(decimal, group), Ordering::Relaxed);
+    }
+
+    fn get(&self) -> (char, char) {
+        // Both marks come from the same reading of the settings.
+        let pair = self.0.load(Ordering::Relaxed);
+        (
+            char::from_u32((pair >> 32) as u32).unwrap_or('.'),
+            char::from_u32(pair as u32).unwrap_or(','),
+        )
+    }
+}
+
+static MARKS: Marks = Marks::new();
+
+/// The mark before the decimals and the one between thousands.
 pub fn write_figures_as(decimal: char, group: char) {
-    let _ = MARKS.set((decimal, group));
+    MARKS.set(decimal, group);
 }
 
 pub(super) fn marks() -> (char, char) {
-    MARKS.get().copied().unwrap_or(('.', ','))
-}
-
-/// A number to work with elsewhere: only its decimal mark is the region's.
-pub(super) fn bare(number: &str) -> String {
-    number.replace('.', &marks().0.to_string())
+    MARKS.get()
 }
 
 /// Writes a plain number like "-1234.5" with these marks, also behind "≈ ".
@@ -50,7 +69,18 @@ pub(super) fn written(text: &str, (decimal, group): (char, char)) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::written;
+    use super::{written, Marks};
+
+    #[test]
+    fn the_next_number_uses_both_new_marks() {
+        let marks = Marks::new();
+        let number = || written("1234.5", marks.get());
+        assert_eq!(number(), "1,234.5");
+        marks.set(',', '\u{202f}');
+        assert_eq!(number(), "1\u{202f}234,5");
+        marks.set('.', ',');
+        assert_eq!(number(), "1,234.5");
+    }
 
     #[test]
     fn only_numbers_take_the_marks_of_a_region() {

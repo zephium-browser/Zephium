@@ -40,10 +40,8 @@ pub(super) fn amount(text: &str) -> Option<i128> {
     if runs.next().is_some() {
         return None;
     }
-    if joined
-        .split_once(digits)
-        .is_some_and(|(_, rest)| by_measure(digits, rest))
-    {
+    let rest = joined.split_once(digits).map_or("", |(_, rest)| rest);
+    if by_measure(digits, rest) {
         return decimal(digits);
     }
     let (whole, fraction) = match digits.rfind(['.', ',']) {
@@ -52,12 +50,17 @@ pub(super) fn amount(text: &str) -> Option<i128> {
             let (head, tail) = (&digits[..at], &digits[at + 1..]);
             let both = digits.contains('.') && digits.contains(',');
             let once = digits.matches(['.', ',']).count() == 1;
-            // Three digits after a lone mark group thousands, unless
-            // nothing stands before it.
-            if tail.len() != 3 || both || (once && head == "0") {
-                (head, tail)
-            } else {
-                (digits, "")
+            let decimals = tail.len() != 3
+                || both
+                || once
+                    && match lone(digits, rest, mark(&joined)) {
+                        Lone::Decimals => true,
+                        Lone::Thousands => false,
+                        Lone::Unsaid => digits.contains('.'),
+                    };
+            match decimals {
+                true => (head, tail),
+                false => (digits, ""),
             }
         }
     };
@@ -72,6 +75,83 @@ pub(super) fn amount(text: &str) -> Option<i128> {
     };
     let parts = format!("{fraction:0<6}").parse::<i128>().ok()?;
     Some(units * ONE + parts)
+}
+
+/// What one mark before three digits is: "14.351 Wh" is a little over
+/// fourteen where an English page says it, and fourteen thousand in German.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lone {
+    Thousands,
+    Decimals,
+    /// Nothing around it tells. Read as an English answer writes it where it
+    /// has to be one of the two, and shown as it stands where it doesn't.
+    Unsaid,
+}
+
+/// Units one measures in parts of, as against what is counted or paid.
+const FINE: [&str; 37] = [
+    "wh", "kwh", "mwh", "gwh", "w", "kw", "mw", "v", "mah", "ah", "hz", "khz", "mhz", "ghz", "mm",
+    "cm", "m", "km", "nm", "in", "inch", "inches", "ft", "mi", "miles", "g", "kg", "mg", "lb",
+    "lbs", "oz", "l", "ml", "bar", "zoll", "cal", "kcal",
+];
+
+/// `known` is the mark that stands before decimals where this was written.
+pub(super) fn lone(digits: &str, rest: &str, known: Option<char>) -> Lone {
+    let Some(at) = digits.find(['.', ',']) else {
+        return Lone::Thousands;
+    };
+    let (head, tail) = (&digits[..at], &digits[at + 1..]);
+    if head == "0" || head.len() > 3 || tail.len() != 3 || by_measure(digits, rest) {
+        return Lone::Decimals;
+    }
+    // Nobody weighs anything to three noughts.
+    if tail == "000" {
+        return Lone::Thousands;
+    }
+    if let Some(mark) = known {
+        return match digits[at..].starts_with(mark) {
+            true => Lone::Decimals,
+            false => Lone::Thousands,
+        };
+    }
+    let unit = rest.trim_start_matches([' ', '\u{a0}', '\u{202f}']);
+    let end = unit.find(|c: char| !c.is_alphabetic());
+    let unit = unit[..end.unwrap_or(unit.len())].to_lowercase();
+    match FINE.contains(&unit.as_str()) {
+        true => Lone::Unsaid,
+        false => Lone::Thousands,
+    }
+}
+
+/// The mark before decimals in `text`, where a figure in it can only be read
+/// one way and none says otherwise.
+pub(super) fn mark(text: &str) -> Option<char> {
+    let mut said = None;
+    let runs = text.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')));
+    for run in runs {
+        let run = run.trim_matches(['.', ',']);
+        let marks = || run.chars().filter(|c| !c.is_ascii_digit());
+        let Some(last) = marks().next_back() else {
+            continue;
+        };
+        let after = run.len() - run.rfind(last).map_or(0, |at| at + 1);
+        let same = marks().filter(|c| *c == last).count();
+        let other = if last == '.' { ',' } else { '.' };
+        let groups = run.split(['.', ',']).skip(1).all(|part| part.len() == 3);
+        let is = match (marks().count(), same) {
+            (1, _) if after != 3 || run.starts_with("0.") || run.starts_with("0,") => last,
+            (1, _) => continue,
+            // "1.234.567" is grouped, "16.03.2027" a day.
+            (all, same) if all == same && groups => other,
+            (all, same) if all == same => continue,
+            _ => last,
+        };
+        if said.is_some_and(|said| said != is) {
+            return None;
+        }
+        said = Some(is);
+    }
+    said
 }
 
 /// Whether a lone mark before three digits is a decimal one, told by what
@@ -246,6 +326,10 @@ mod tests {
             ("15.2 kWh/100 km", Some(15_200_000)),
             ("12 000 km", Some(12_000_000_000)),
             ("from €45.", Some(45_000_000)),
+            ("14.351 Wh", Some(14_351_000)),
+            ("3.887 V", Some(3_887_000)),
+            ("1,285 m", Some(1_285_000_000)),
+            ("1.285 reviews", Some(1_285_000_000)),
             ("2 nights for €160", None),
             ("free", None),
         ] {

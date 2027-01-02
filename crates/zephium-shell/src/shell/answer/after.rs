@@ -114,6 +114,7 @@ impl AnswerLayer {
                         .px_0()
                         .py_0()
                         .text_size(s.step(step).size)
+                        .line_height(s.step(step).line)
                         .aria_label(FURTHER_LABEL),
                 )
         } else {
@@ -243,7 +244,9 @@ impl AnswerLayer {
             }
             None => {
                 let says = self.further_says();
-                let state = cx.new(|cx| InputState::new(window, cx).placeholder(says));
+                let state = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(zephium_ui::parts::inline::hint(says))
+                });
                 let sub = cx.subscribe_in(&state, window, |this, state, e, window, cx| {
                     if matches!(e, InputEvent::PressEnter { .. }) {
                         this.submit_further(state, window, cx);
@@ -396,7 +399,10 @@ impl AnswerView {
 
     /// The whole answer in words, for a note.
     pub(in crate::shell) fn kept(&self) -> String {
-        in_words(&self.blocks)
+        let open = self.still_open();
+        let parts = [in_words(&self.blocks), open.into()];
+        let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        parts.join("\n\n")
     }
 }
 

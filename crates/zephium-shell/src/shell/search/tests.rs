@@ -59,7 +59,8 @@ fn begin(layer: &mut SearchLayer, query: &str, cx: &mut Context<SearchLayer>) {
         query: query.to_owned().into(),
         mode: Mode::Everything,
     };
-    layer.begin(search, Point::new(40., 60.), ROOM, cx);
+    layer.stand_at(Point::new(40., 60.), cx);
+    layer.begin(search, None, None, ROOM, cx);
 }
 
 fn look(
@@ -80,17 +81,6 @@ fn pages(layer: &SearchLayer) -> Vec<Rect> {
     let spots = layer.laid.spots.iter();
     let pages = spots.filter(|(spot, ..)| matches!(spot, Spot::Page(_)));
     pages.map(|(_, _, r)| *r).collect()
-}
-
-fn opened(card: CardId, layer: &SearchLayer, title: &str) -> Opened {
-    Opened {
-        card,
-        key: layer.key_of(title).unwrap_or_default(),
-        title: title.to_owned().into(),
-        url: None,
-        mark: None,
-        placed: false,
-    }
 }
 
 #[test]
@@ -121,86 +111,6 @@ fn what_the_app_works_out_waits_for_nothing_and_stays() -> anyhow::Result<()> {
         assert_eq!(said(layer).as_deref(), Some("391"));
         // It is right without them.
         assert!(pages(layer).is_empty());
-        Ok(())
-    })
-}
-
-#[test]
-fn the_next_search_folds_the_last_and_both_come_back() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        let first = look(layer, "descale a kettle", KETTLES, cx)?;
-        let second = look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
-        assert!(layer.folded(first) && !layer.folded(second));
-        assert!(layer.reopen_card(first, cx));
-        assert!(layer.folded(second) && !layer.folded(first));
-        assert_eq!(pages(layer).len(), 3);
-        // The earlier one still lies over the later one.
-        let at = |layer: &SearchLayer, card| {
-            let mut seats = layer.seats().into_iter();
-            seats.find(|(c, _)| *c == card).map(|(_, r)| r.origin.y)
-        };
-        assert!(at(layer, first) < at(layer, second));
-        Ok(())
-    })
-}
-
-#[test]
-fn searches_about_one_thing_gather_under_the_first() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        let row = &[("films.example/", "Inception")];
-        look(layer, "inception movie", row, cx)?;
-        look(layer, "descale a kettle", KETTLES, cx)?;
-        look(layer, "inception cast", row, cx)?;
-        layer.fold(cx);
-        let follows: Vec<_> = layer
-            .laid
-            .folded
-            .iter()
-            .map(|f| (f.at, f.follows))
-            .collect();
-        assert_eq!(follows, [(0, None), (2, Some(0)), (1, None)]);
-        Ok(())
-    })
-}
-
-/// 1280 across with the sidebar kept, as it first opens.
-#[test]
-fn a_first_window_has_room_for_a_page_beside_the_list() {
-    let breadth = place::breadth(Point::new(882., 700.));
-    assert!(!breadth.is_one());
-    // What is known has no room beside the words, and stands under them.
-    assert_eq!(breadth.known(), None);
-}
-
-#[test]
-fn what_was_found_makes_room_for_a_page_and_comes_back_as_it_was() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        layer.set_room(Point::new(1150., 800.), cx);
-        let search = look(layer, "descale a kettle", KETTLES, cx)?;
-        let form = layer.laid.spots.clone();
-        let page = CardId::generate();
-        let first = opened(page, layer, "Descale it with vinegar");
-        let of = HashMap::from([(search, vec![first.clone()])]);
-        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
-        let after = pages(layer);
-        assert_eq!(after.len(), 3);
-        assert_eq!(layer.seated().map(|(card, _)| card), Some(page));
-        // Another page in its place moves no row of the list.
-        let second = opened(CardId::generate(), layer, "Citric acid for a kettle");
-        let of = HashMap::from([(search, vec![second])]);
-        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
-        assert_eq!(pages(layer), after);
-        layer.set_cards(HashMap::new(), Vec::new(), Vec::new(), HashMap::new(), cx);
-        assert_eq!(layer.laid.spots, form);
-        let of = HashMap::from([(search, vec![first])]);
-        layer.set_cards(of, Vec::new(), Vec::new(), HashMap::new(), cx);
-        // It lies clear of the list.
-        let beside = layer.seats().into_iter().find(|(card, _)| *card == page);
-        let beside = beside.map(|(_, r)| r).unwrap_or_default();
-        assert!(after.iter().all(|r| !layer.world(*r).overlaps(beside)));
-        // There is no room for it in a narrow window.
-        layer.set_room(Point::new(600., 800.), cx);
-        assert_eq!(layer.seated(), None);
         Ok(())
     })
 }
@@ -239,12 +149,17 @@ fn a_day_shows_its_own_hours() -> anyhow::Result<()> {
         if let Some(now) = &mut layer.now {
             let mut sheet = (*now.row.sheet).clone();
             sheet.weather = Some(weather);
+            // What it is now is the answer that is read first.
+            sheet.said = Some(zephium_search::Said {
+                said: "0 °C".into(),
+                ..Default::default()
+            });
             now.row.sheet = Arc::new(sheet);
         }
         layer.lay(cx);
         let one = Scale(1.);
         let shown = |layer: &SearchLayer| {
-            let course = layer.course(one).unwrap();
+            let course = layer.course(600., one).unwrap();
             let first = course.moments[0].clone();
             (course.name, course.moments.len(), first.at, first.shown)
         };
@@ -380,7 +295,6 @@ fn a_picture_that_comes_moves_nothing() -> anyhow::Result<()> {
     })
 }
 
-/// Where the films of the open search stand.
 /// Where the picture stands that its own page gives of itself.
 fn own_place(layer: &SearchLayer) -> Option<Rect> {
     let mut spots = layer.laid.spots.iter();
@@ -440,6 +354,33 @@ fn its_own_picture_has_a_place_before_it_comes_and_none_if_it_does_not() -> anyh
     })
 }
 
+#[cfg(windows)]
+#[test]
+fn a_consent_question_belongs_to_its_wall_and_keeps_the_branch() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let runtime = tokio::runtime::Handle::current();
+        let reader = runtime.block_on(zephium_host::cards::public_pictures());
+        layer.set_reader(Some(reader.with_films(true)));
+        let urls = pictured(layer, 8, Some(600), cx)?;
+        for url in urls {
+            let image = crate::media::render(image::RgbaImage::new(600, 600));
+            layer.prime(url, image, cx);
+        }
+        layer.lay(cx);
+        layer.grow(zephium_search::form::Grow::Images, cx);
+        let (ticket, count) = layer.wall_state().expect("open wall");
+        let consent = || Err(Error::Wall(zephium_search::Wall::Consent));
+        layer.fill_wall(ticket + 1, consent(), cx);
+        assert!(!layer.wall_key("tab", false, cx));
+        layer.fill_wall(ticket, consent(), cx);
+        assert!(layer.wall_key("tab", false, cx));
+        assert!(layer.wall_key("enter", false, cx));
+        assert!(layer.wall_key("tab", false, cx));
+        assert_eq!(layer.wall_state(), Some((ticket, count)));
+        Ok(())
+    })
+}
+
 #[test]
 fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result<()> {
     use zephium_search::form::Grow;
@@ -457,7 +398,13 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
             s.search.update(cx, |layer, cx| {
                 let there = |layer: &SearchLayer| {
                     let mut all = layer.laid.spots.iter().map(|(spot, _, r)| (*spot, *r));
-                    let grow = all.clone().find(|(spot, _)| matches!(spot, Spot::Grow(_)));
+                    let formed = layer.laid.form.as_ref();
+                    let of = |i: usize| formed?.form.branches.get(i)?.grows;
+                    // What there is to read can always be gone through.
+                    let grow = all.clone().find(|(spot, _)| match spot {
+                        Spot::Grow(i) => of(*i) != Some(Grow::Pages),
+                        _ => false,
+                    });
                     (grow, all.find(|(spot, _)| *spot == Spot::Shot(1)))
                 };
                 // In a private window nothing more is asked for.
@@ -476,7 +423,7 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 };
                 layer.press(grow, cx);
                 let (ticket, count) = layer.wall_state().unwrap_or_default();
-                assert!(layer.is_spread() && layer.is_beside() && count == 8);
+                assert!(layer.is_spread() && count == 8);
                 assert_eq!(there(layer), (None, None));
                 // All of them stand beside the search.
                 let size = layer.page_size();
@@ -498,7 +445,7 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 let more = [urls[0].as_str(), "https://pictures.example/new"];
                 let more = more.map(piece).into_iter().collect::<Result<Vec<_>, _>>()?;
                 let subject: Arc<Subject> = found("eiffel tower", &[("tower.example/", "Tower")])?;
-                let came = |more| Some((more, reads::Prepared::new((*subject).clone())));
+                let came = |more| Ok((more, reads::Prepared::new((*subject).clone())));
                 layer.fill_wall(ticket + 1, came(more.clone()), cx);
                 assert_eq!(layer.wall_state(), Some((ticket, 8)));
                 layer.fill_wall(ticket, came(more), cx);
@@ -523,7 +470,47 @@ fn a_wall_goes_out_of_its_branch_and_back_one_step_at_a_time() -> anyhow::Result
                 assert_eq!(layer.wall_state().map(|(_, count)| count), Some(9));
                 layer.set_reader(None);
                 look(layer, "descale a kettle", KETTLES, cx)?;
-                assert!(layer.wall_state().is_none() && !layer.is_beside());
+                assert!(layer.wall_state().is_none());
+                Ok(())
+            })
+        })?
+    })
+}
+
+#[test]
+fn the_wall_of_shops_holds_what_came_with_the_search() -> anyhow::Result<()> {
+    use zephium_search::form::Grow;
+    super::super::bench::run(|b| {
+        b.update(|s, _, cx| {
+            s.set_travel(Duration::ZERO, cx);
+            s.search.update(cx, |layer, cx| {
+                pictured(layer, 1, None, cx)?;
+                let lay = |layer: &mut SearchLayer, count: usize, cx: &mut Context<SearchLayer>| {
+                    if let Some(now) = &mut layer.now {
+                        let mut sheet = (*now.row.sheet).clone();
+                        let page = sheet.pages.first().cloned();
+                        let page = page.ok_or_else(|| anyhow::anyhow!("no page"))?;
+                        let ware = |i: usize| zephium_search::Page {
+                            id: format!("ware/{i}"),
+                            title: format!("Shop {i}"),
+                            price: Some(format!("${i}99.00")),
+                            ..page.clone()
+                        };
+                        sheet.wares = (1..=count).map(ware).collect();
+                        // Of a question it says what there is to buy.
+                        (sheet.thing, sheet.official) = (false, false);
+                        now.row.sheet = Arc::new(sheet);
+                    }
+                    layer.lay(cx);
+                    // What there is to read is always there.
+                    let walls = layer.walls_of().into_iter();
+                    anyhow::Ok(walls.filter(|of| *of != Grow::Pages).collect::<Vec<_>>())
+                };
+                assert_eq!(lay(layer, 2, cx)?, []);
+                assert_eq!(lay(layer, 9, cx)?, [Grow::Shops]);
+                layer.grow(Grow::Shops, cx);
+                assert_eq!(layer.wall_state().map(|(_, count)| count), Some(9));
+                assert_eq!(layer.wall_came(), Some(true));
                 Ok(())
             })
         })?
@@ -612,42 +599,34 @@ fn tower(
     Ok(card)
 }
 
+fn both(layer: &SearchLayer) -> Option<[Option<CardId>; 2]> {
+    layer.both().map(|both| both.map(Row::card))
+}
+
 #[test]
 fn two_searches_stay_together_until_they_are_taken_apart() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         let first = tower(layer, "moor", "300 m", cx)?;
+        let lent = layer.lend().expect("it is there");
         look(layer, "descale a kettle", KETTLES, cx)?;
-        let second = tower(layer, "fenn", "150 m", cx)?;
-        let kettle = layer.trail[1].card().unwrap();
         // A list of pages is nothing to hold a tower against.
-        layer.compare(kettle, cx);
-        assert!(layer.both().is_none());
-        layer.compare(first, cx);
-        let both = layer.both().map(|both| both.map(Row::card));
-        assert_eq!(both, Some([Some(second), Some(first)]));
-        assert_eq!(layer.pairs, [[second, first]]);
+        assert!(!layer.can_compare());
+        let second = tower(layer, "fenn", "150 m", cx)?;
+        assert!(layer.can_compare());
+        layer.hold_against(lent, cx);
+        assert_eq!(both(layer), Some([Some(first), Some(second)]));
         let rows = &layer.laid.halves.as_ref().unwrap().pair.rows;
         assert_eq!((rows[0].amounts, rows[0].share), (true, None));
-        // One of them alone, and back.
+        // This one alone, and back. The other one stands somewhere else.
+        layer.look_at(0, cx);
+        assert_eq!(both(layer), Some([Some(first), Some(second)]));
         layer.look_at(1, cx);
-        assert_eq!((layer.card(), layer.both().is_none()), (Some(first), true));
-        assert!(layer.back_to_both(cx));
-        let both = layer.both().map(|both| both.map(Row::card));
-        assert_eq!(both, Some([Some(second), Some(first)]));
-        // They fold to one line, which brings both back.
-        layer.fold(cx);
-        assert_eq!(layer.laid.folded.len(), 2);
-        assert!(layer.reopen_card(first, cx) && layer.both().is_some());
-        // The workspace tells of them a moment later, and that is no news.
-        layer.set_cards(HashMap::new(), Vec::new(), Vec::new(), HashMap::new(), cx);
-        assert_eq!(layer.pairs, [[second, first]]);
-        let pairs = vec![[second, first]];
-        layer.set_cards(HashMap::new(), Vec::new(), pairs, HashMap::new(), cx);
-        assert!(layer.tied.is_empty() && layer.both().is_some());
+        assert_eq!((layer.card(), both(layer)), (Some(second), None));
+        assert!(layer.back_to_both(cx) && !layer.back_to_both(cx));
+        assert_eq!(both(layer), Some([Some(first), Some(second)]));
         layer.take_apart(cx);
-        assert!(layer.both().is_none() && layer.pairs.is_empty());
-        layer.fold(cx);
-        assert_eq!(layer.laid.folded.len(), 3);
+        assert_eq!((layer.against(), both(layer)), (None, None));
+        assert_eq!(layer.card(), Some(second));
         Ok(())
     })
 }
@@ -656,17 +635,40 @@ fn two_searches_stay_together_until_they_are_taken_apart() -> anyhow::Result<()>
 fn the_next_search_comes_beside_the_one_it_is_for() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         tower(layer, "moor", "300 m", cx)?;
-        layer.compare_next();
+        let lent = layer.lend().expect("it is there");
         begin(layer, "fenn", cx);
+        layer.hold_against(lent, cx);
         // The first one stands there while the other is looked for.
         assert!(layer.both().is_some());
         let card = CardId::generate();
         layer.fill(Some(card), found("fenn", KETTLES)?, cx);
         layer.finish(None, cx);
         // Nothing of it can be held against a tower, so it stands alone.
-        assert!(layer.both().is_none() && layer.pairs.is_empty());
+        assert!(layer.both().is_none() && layer.against().is_none());
         assert_eq!(layer.card(), Some(card));
         assert_eq!(pages(layer).len(), 3);
+        Ok(())
+    })
+}
+
+/// It is let go of when the view has gone far from it, and nothing around it
+/// may move once it is back.
+#[test]
+fn a_search_that_comes_back_is_as_large_as_it_was() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let card = look(layer, "descale a kettle", KETTLES, cx)?;
+        let of = |layer: &SearchLayer| (layer.laid.below.clone(), layer.bounds());
+        let before = of(layer);
+        let now = layer.now.as_ref().expect("it is there");
+        let row = Row::stored(
+            card,
+            now.row.search.clone(),
+            now.row.subject.clone().unwrap(),
+        );
+        layer.clear(cx);
+        assert!(!layer.is_shown());
+        layer.show(row, false, ROOM, cx);
+        assert_eq!(of(layer), before);
         Ok(())
     })
 }
@@ -735,6 +737,11 @@ impl SearchLayer {
         Some(self.world(self.rect(Spot::Page(n))?).center())
     }
 
+    /// Where on the canvas its name is taken.
+    pub(in crate::shell) fn a_name(&self) -> Option<Point> {
+        Some(self.world(self.rect(Spot::Name)?).center())
+    }
+
     /// Hands the open search to the agent, as its foot does.
     pub(in crate::shell) fn hand_over(&mut self, cx: &mut Context<Self>) {
         let mut below = self.laid.below.iter();
@@ -746,13 +753,6 @@ impl SearchLayer {
     pub(in crate::shell) fn first_page(&self) -> Option<(String, String)> {
         let page = self.sheet()?.pages.first()?;
         Some((page.title.clone(), page.url.to_string()))
-    }
-
-    /// Presses the line of the last one that was folded.
-    pub(in crate::shell) fn open_past(&mut self, cx: &mut Context<Self>) {
-        if let Some(last) = self.laid.folded.last().map(|folded| folded.at) {
-            self.press(Spot::Past(last), cx);
-        }
     }
 
     pub(in crate::shell) fn all_pressable(&self) -> Vec<String> {
@@ -790,7 +790,7 @@ impl SearchLayer {
         let time = time.parse::<jiff::civil::Time>();
         let zone = jiff::tz::TimeZone::system();
         if let (Some(now), Ok(time)) = (&mut self.now, time)
-            && let Ok(at) = rows::today().to_datetime(time).to_zoned(zone)
+            && let Ok(at) = jiff::Zoned::now().date().to_datetime(time).to_zoned(zone)
         {
             now.row.time = at.timestamp().as_millisecond();
             self.lay(cx);
@@ -832,6 +832,41 @@ fn steps(layer: &SearchLayer) -> usize {
 
 fn offers(layer: &SearchLayer) -> bool {
     spots(layer, |s| *s == Spot::Steps) == 1
+}
+
+#[test]
+fn a_question_gets_two_sentences_of_ours_only_where_they_are_asked_for() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let offers = |layer: &SearchLayer| spots(layer, |s| *s == Spot::Brief);
+        let from = |layer: &SearchLayer| spots(layer, |s| matches!(s, Spot::By(_)));
+        look(layer, "kettle", KETTLES, cx)?;
+        assert_eq!(offers(layer), 0, "nobody asked anything");
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        let was = pages(layer).len();
+        assert_eq!((offers(layer), from(layer)), (1, 0));
+        layer.press(Spot::Brief, cx);
+        assert_eq!((offers(layer), pages(layer).len()), (0, was));
+        let said = ("Boil a lemon in it.".to_owned(), vec![0, 1]);
+        layer.briefed(Some(vec![said]), cx);
+        assert_eq!((from(layer), pages(layer).len()), (2, was));
+
+        // One that answers nothing is said once, one that failed is tried again.
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        layer.press(Spot::Brief, cx);
+        layer.briefed(None, cx);
+        assert_eq!((offers(layer), from(layer)), (1, 0));
+        layer.press(Spot::Brief, cx);
+        layer.briefed(Some(vec![]), cx);
+        assert_eq!((offers(layer), from(layer)), (0, 0));
+
+        // No model reads along in a private window.
+        layer.offers_agent = false;
+        look(layer, "how to descale a kettle", HOW, cx)?;
+        assert_eq!(offers(layer), 0);
+        layer.be_brief(cx);
+        assert_eq!(layer.ours_words(0), None);
+        Ok(())
+    })
 }
 
 #[test]
@@ -929,24 +964,6 @@ fn pictures_of_the_steps_come_from_the_page_or_not_at_all() -> anyhow::Result<()
 }
 
 #[test]
-fn steps_that_lost_their_pictures_are_offered_again() -> anyhow::Result<()> {
-    with_map(|layer, cx| {
-        for (guide, stays) in [(a_shown_guide(1), false), (a_guide(1), true)] {
-            look(layer, "how to descale a kettle", HOW, cx)?;
-            layer.press(Spot::Steps, cx);
-            layer.learned(Some(guide), cx);
-            assert!(layer.has_steps());
-            let how = layer.now.as_mut().map(|now| &mut now.row.how);
-            let how = how.expect("a search is open");
-            how.rest();
-            how.wake(|_| false);
-            assert_eq!(layer.has_steps(), stays);
-        }
-        Ok(())
-    })
-}
-
-#[test]
 fn many_ways_to_do_it_stand_behind_one_more() -> anyhow::Result<()> {
     with_map(|layer, cx| {
         look(layer, "how to descale a kettle", HOW, cx)?;
@@ -998,7 +1015,7 @@ fn a_narrow_place_begins_with_one_at_a_time() -> anyhow::Result<()> {
             query: "how to descale a kettle".into(),
             mode: Mode::Everything,
         };
-        layer.begin(search, Point::new(40., 60.), Point::new(420., 700.), cx);
+        layer.begin(search, None, None, Point::new(420., 700.), cx);
         layer.fill(None, found("how to descale a kettle", HOW)?, cx);
         layer.finish(None, cx);
         layer.press(Spot::Steps, cx);
@@ -1006,10 +1023,77 @@ fn a_narrow_place_begins_with_one_at_a_time() -> anyhow::Result<()> {
         assert_eq!(layer.alone_at(), Some(0));
         layer.end_alone(cx);
         assert_eq!(steps(layer), 3);
-        // Folded and opened again, all of them are there.
+        // Another one begins with all of it.
         layer.look_alone(Some(1), cx);
         look(layer, "eiffel tower", &[("tower.example/", "Tower")], cx)?;
         assert!(!layer.is_alone());
+        Ok(())
+    })
+}
+
+/// A shop's page: two things that are sold and a few results.
+struct Shop;
+
+impl zephium_search::ResultsSource for Shop {
+    fn load(&self, url: url::Url) -> Reading<Result<ResultsPage, PageFailure>> {
+        let ware = |name: &str| {
+            format!(
+                r#"{{"name":"Kettle {name}","price":"$40","picture":"https://encrypted-tbn1.gstatic.com/shopping?q={name}"}}"#
+            )
+        };
+        let html = format!(
+            "<main><article><h2><a href='https://one.example/a'>The best kettles</a></h2></article></main><!--answers:[{{\"kind\":\"goods\",\"all\":[{},{}]}}]-->",
+            ware("one"),
+            ware("two")
+        );
+        Box::pin(async move {
+            Ok(ResultsPage {
+                url,
+                html,
+                truncated: false,
+            })
+        })
+    }
+
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: zephium_search::PagePictures = Box::new(|_| Box::pin(async { vec![] }));
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+#[test]
+fn what_is_sold_leaves_no_empty_places_when_its_pictures_do_not_come() -> anyhow::Result<()> {
+    with_map(|layer, cx| {
+        let page = HiddenPage {
+            reader: &Shop,
+            engine: SearchEngine::Google,
+        };
+        let mut steps = Vec::new();
+        let request = Request::new("kettle", zephium_search::Mode::Everything);
+        let search = page.search(request, Access::Private, |s| steps.push(s.clone()));
+        let end = tokio::runtime::Handle::current().block_on(search)?;
+        let views = |layer: &SearchLayer| {
+            let spots = layer.laid.form.iter().flat_map(|form| &form.spots);
+            let wares = spots.filter(|(spot, ..)| {
+                matches!(spot, Spot::Side(g, _) if layer.laid.sides[*g].0 == place::Beside::Wares)
+            });
+            wares.map(|(_, _, view)| view.clone()).collect::<Vec<_>>()
+        };
+        begin(layer, "kettle", cx);
+        let first = steps.pop().unwrap();
+        assert_eq!(first.awaits().len(), 2);
+        layer.fill(Some(CardId::generate()), Arc::new(first), cx);
+        assert_eq!(views(layer), [form::View::Goods, form::View::Goods]);
+        layer.fill(None, Arc::new(end), cx);
+        // They stay, told in rows without a place for a picture.
+        assert_eq!(views(layer), [form::View::Line, form::View::Line]);
         Ok(())
     })
 }

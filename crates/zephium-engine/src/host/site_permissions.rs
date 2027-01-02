@@ -23,8 +23,74 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 
 use super::EngineHost;
 
+/// A saved block can suppress PermissionRequested altogether. Reset only
+/// this native kind. Zephium's own site decisions live in a separate store.
+#[cfg(windows)]
+pub(super) fn forget_download_limiter(
+    profile: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Profile7,
+) -> Result<(), ()> {
+    use crate::platform::imp::extensions::wait_within;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+    use windows::core::{HSTRING, PWSTR};
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let (tx, rx) = mpsc::channel();
+    let read = webview2_com::GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(
+        move |status, settings| {
+            let _ = tx.send(status.map(|()| settings));
+            Ok(())
+        },
+    ));
+    // SAFETY: this is the attested profile's STA. All reads and resets
+    // share one deadline, and late callbacks can only answer a closed channel.
+    unsafe {
+        profile
+            .GetNonDefaultPermissionSettings(&read)
+            .map_err(|_| ())?;
+        let settings = wait_within(rx, remaining()).map_err(|_| ())?.ok_or(())?;
+        let mut count = 0;
+        settings.Count(&mut count).map_err(|_| ())?;
+        let automatic = COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS;
+        for index in 0..count {
+            if remaining().is_zero() {
+                return Err(());
+            }
+            let setting = settings.GetValueAtIndex(index).map_err(|_| ())?;
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            setting.PermissionKind(&mut kind).map_err(|_| ())?;
+            if kind != automatic {
+                continue;
+            }
+            let mut raw = PWSTR::null();
+            let received = setting.PermissionOrigin(&mut raw);
+            let bound = zephium_core::permissions::MAX_PAGE_ORIGIN_BYTES + 1;
+            let origin = crate::platform::imp::take_pwstr_bounded(raw, bound, bound);
+            received.map_err(|_| ())?;
+            let Some(origin) = origin else { continue };
+            let (tx, rx) = mpsc::channel();
+            let reset =
+                webview2_com::SetPermissionStateCompletedHandler::create(Box::new(move |status| {
+                    let _ = tx.send(status);
+                    Ok(())
+                }));
+            profile
+                .SetPermissionState(
+                    automatic,
+                    &HSTRING::from(origin.as_str()),
+                    COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                    &reset,
+                )
+                .map_err(|_| ())?;
+            wait_within(rx, remaining()).map_err(|_| ())?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
-const KINDS: [(SitePermissionKind, COREWEBVIEW2_PERMISSION_KIND); 9] = [
+const KINDS: [(SitePermissionKind, COREWEBVIEW2_PERMISSION_KIND); 8] = [
     (
         SitePermissionKind::Camera,
         COREWEBVIEW2_PERMISSION_KIND_CAMERA,
@@ -57,11 +123,37 @@ const KINDS: [(SitePermissionKind, COREWEBVIEW2_PERMISSION_KIND); 9] = [
         SitePermissionKind::LocalFonts,
         COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
     ),
-    (
-        SitePermissionKind::AutomaticDownloads,
-        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
-    ),
 ];
+
+/// Registered after Wry's deny-by-default broker, before the first navigation.
+/// Allow only the handoff to DownloadStarting, never a remembered exception.
+#[cfg(windows)]
+pub(super) fn route_downloads(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    gated: impl Fn() -> bool + 'static,
+) -> windows::core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2PermissionRequestedEventArgs3;
+    use windows::core::Interface;
+
+    let handler =
+        webview2_com::PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            // SAFETY: synchronous event on the controller's STA. Any failure
+            // leaves the earlier denial in place.
+            unsafe {
+                args.PermissionKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS && gated() {
+                    args.cast::<ICoreWebView2PermissionRequestedEventArgs3>()?
+                        .SetSavesInProfile(false)?;
+                    args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                }
+            }
+            Ok(())
+        }));
+    // SAFETY: the live controller retains its own handler.
+    unsafe { core.add_PermissionRequested(&handler, &mut 0) }
+}
 
 #[cfg(target_os = "windows")]
 fn native_kind(kind: SitePermissionKind) -> Option<COREWEBVIEW2_PERMISSION_KIND> {
@@ -350,6 +442,11 @@ mod tests {
             assert_eq!(site_kind(native), Some(kind));
         }
         assert_eq!(native_kind(SitePermissionKind::Popups), None);
+        assert_eq!(native_kind(SitePermissionKind::AutomaticDownloads), None);
+        assert_eq!(
+            site_kind(COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS),
+            None
+        );
         assert_eq!(
             site_kind(webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE),
             None

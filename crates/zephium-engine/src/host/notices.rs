@@ -85,7 +85,17 @@ impl EngineHost {
         if let Some(view) = self.views.get(&id)
             && let Some(slot) = &view.notices
         {
+            #[cfg(target_os = "macos")]
             slot.answer(&view.view, &view.navigation, serial, click);
+            #[cfg(windows)]
+            slot.answer(
+                || {
+                    self.resume_view(id, "notification");
+                },
+                &view.navigation,
+                serial,
+                click,
+            );
         }
     }
 }

@@ -15,7 +15,7 @@ mod names;
 mod pair;
 mod seen;
 
-pub use alike::{alike, beyond, thing_name};
+pub use alike::{about, alike, beyond, thing_name, wants};
 pub(crate) use alike::{asks, Asks};
 pub use asked::day_of;
 pub use brought::Brought;
@@ -26,13 +26,14 @@ pub use guide::guide;
 pub use known::{Figure, Known};
 pub(crate) use names::{is_book, is_posts};
 pub(crate) use pair::cost;
-pub use pair::{times, without_length, Held, Pair};
+pub use pair::{times, without_length, Held, Pair, Shop};
 
 /// Whether two names say the same.
 pub fn same(a: &str, b: &str) -> bool {
     joined(a) == joined(b)
 }
 
+pub(crate) use list::row;
 use list::translated;
 
 use crate::answers::{Answer, ConversionKind, PanelKind, TemperatureUnit, Weather};
@@ -208,6 +209,11 @@ impl Page {
             by => format!("{value} ({})", good::many(*by)),
         })
     }
+
+    /// It is where one looks up what something is.
+    pub(crate) fn is_known_there(&self) -> bool {
+        names::is_book(&self.site)
+    }
 }
 
 /// A way straight into a part of the place that was searched for.
@@ -268,6 +274,8 @@ pub struct Sheet {
     pub about: Option<String>,
     /// A few lines more, in the words of its own page.
     pub words: Option<String>,
+    /// What the person who asked reads.
+    pub language: String,
     /// Where it is at home.
     pub home: Option<Url>,
     pub figures: Vec<Figure>,
@@ -310,6 +318,23 @@ pub struct Sheet {
     pub is_chain: bool,
     /// Pages about the thing itself, where what happened to it stands first.
     pub about_it: Vec<Page>,
+    /// What its pages are read for.
+    pub seek: crate::form::Seek,
+    /// What open sources know of it, in the order it was asked.
+    pub things: Vec<zephium_core::thing::Thing>,
+    /// Where its clocks are set, of a town: "Europe/Warsaw".
+    pub zone: Option<String>,
+    /// The page of them that answers what it was read for.
+    pub answered_by: Option<usize>,
+    /// What tells the two apart that were asked for, and who says so where that
+    /// is not one of these pages.
+    pub held: Vec<crate::Row>,
+    pub held_by: Vec<crate::form::By>,
+    /// What a price comes to in the money the person pays with, for those in
+    /// another one.
+    pub sums: Vec<(String, String)>,
+    /// Those that are named as the best.
+    pub picks: Vec<Page>,
     /// What is sold under these words, each with its price and no page.
     pub wares: Vec<Page>,
     /// What the service added to the free results, and which source did.
@@ -340,12 +365,24 @@ const AFTER_LIST: usize = 2;
 const LEAST_SHOTS: usize = 4;
 const MOST_JUMPS: usize = 10;
 
-fn picture(url: &Url) -> Picture {
+pub(crate) fn picture(url: &Url) -> Picture {
     Picture {
         url: url.clone(),
         width: None,
         height: None,
         shape: None,
+    }
+}
+
+impl crate::Item {
+    /// The place it is from, where that is known: itself, or its site as the
+    /// engine tells it.
+    pub fn home(&self) -> Option<Url> {
+        if crate::is_hidden(&self.url) {
+            self.facts.iter().find_map(told)
+        } else {
+            Some(self.url.clone())
+        }
     }
 }
 
@@ -419,12 +456,21 @@ impl Sheet {
         Self::told_to(subject, here).at(&jiff::Zoned::now(), person)
     }
 
+    /// What happened, as a page of news tells it.
+    pub(crate) fn stories(answers: &[Answer]) -> Vec<Page> {
+        let mut sheet = Self::default();
+        sheet.read_answers(answers);
+        sheet.pages.retain(|page| page.is_story);
+        sheet.pages
+    }
+
     /// The same for somebody with their own measures and dates.
     pub fn told_to(subject: &Subject, person: Option<crate::Person>) -> Self {
         let (query, note) = answered(subject);
         let mut sheet = Self {
             name: crate::search_name(query, ""),
             note,
+            language: subject.request().language.clone(),
             ..Self::default()
         };
         sheet.read_answers(subject.answers());
@@ -466,7 +512,16 @@ impl Sheet {
             Answer::Panel(panel) => panel.spot.as_ref(),
             _ => None,
         });
-        if !homeless || spot.is_some() {
+        // What an encyclopedia tells of has no home, unless somebody gave it
+        // one: a shop that took the name of a drink is not the drink.
+        let told = |answer: &Answer| matches!(answer, Answer::Panel(p) if p.text.is_some() || !p.facts.is_empty());
+        let is_in_book = |p: &Page| names::is_book(&p.site) && same(&p.title, query);
+        let is_common = sheet.panel == Some(PanelKind::Other)
+            && (subject.answers().iter().any(told) || sheet.pages.iter().any(is_in_book))
+            && sheet.home.is_none()
+            && spot.is_none()
+            && crate::catalog::exact(query).is_empty();
+        if (!homeless || spot.is_some()) && !is_common {
             sheet.lead_with_official(query, official, spot.is_some());
         }
         sheet.jumps.truncate(MOST_JUMPS);
@@ -554,6 +609,9 @@ impl Sheet {
         if let Some(person) = person {
             sheet.tell_to(person);
         }
+        sheet.asks = words::asks_more(query, &sheet.asks);
+        sheet.seek = crate::form::Seek::of(query, &sheet);
+        sheet.name_best();
         // A film without its picture stands beside those that have one.
         if sheet.clips.iter().filter(|c| c.picture.is_some()).count() > 1 {
             sheet.clips.retain(|c| c.picture.is_some());
@@ -643,9 +701,16 @@ impl Sheet {
                 ask: None,
             })
         });
+        let figures = figures.collect();
+        // "Krakow" is Kraków where it is written about.
+        let books = self.pages.iter().filter(|page| names::is_book(&page.site));
+        let mut titles = books.map(|page| page.title.as_str());
+        if let Some(title) = titles.find(|title| names::is_accented(title, &self.name)) {
+            self.name = title.to_owned();
+        }
         self.know(Known {
             words,
-            figures: figures.collect(),
+            figures,
             ..Known::default()
         });
         self.weigh();
@@ -1118,11 +1183,7 @@ impl Sheet {
             door: Door::of(&item.url, &item.facts, &title),
             id: item.id.clone(),
             url: item.url.clone(),
-            at: if crate::is_result_redirect(&item.url) {
-                item.facts.iter().find_map(told)
-            } else {
-                Some(item.url.clone())
-            },
+            at: item.home(),
             by,
             icon: item.site.icon.clone(),
             // With no words of its own, what the engine notes of it.
@@ -1274,11 +1335,9 @@ impl Sheet {
             });
         }
         // Pictures of all sorts of things are not of this one.
-        if self.shots.is_empty()
-            && loose.len() >= LEAST_SHOTS
-            && about * 2 >= loose.len()
-            && alike::pictured(query)
-        {
+        let is_of_it =
+            loose.len() >= LEAST_SHOTS && about * 2 >= loose.len() && alike::pictured(query);
+        if self.shots.is_empty() && (is_of_it || subject.is_kept) {
             self.shots.extend(loose);
         }
     }

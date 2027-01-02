@@ -23,10 +23,6 @@ fn moment(s: &Shell, day: i32, hour: i8, minute: i8) -> i64 {
 
 /// Everybody who works on it, as it was at ten past ten.
 fn six(s: &mut Shell) {
-    let seen = s.cards();
-    let seen = seen
-        .iter()
-        .find_map(|card| s.board.borrow().media.picture(card.id));
     let at = |h, m| Some(moment(s, 0, h, m));
     let here = s
         .workspace()
@@ -125,20 +121,16 @@ fn six(s: &mut Shell) {
         place: s.workspace(),
     }];
     s.work.pretend = Some(Pretend {
-        pictures: seen.map(|seen| (jobs[1].id, seen)).into_iter().collect(),
         now: moment(s, 0, 22, 10),
-        away: Some(moment(s, 0, 20, 50)),
         jobs,
         asks,
     });
 }
 
 /// A day of somebody who never gave anything away.
-fn nobody(s: &mut Shell) {
+pub(super) fn nobody(s: &mut Shell) {
     s.work.pretend = Some(Pretend {
-        pictures: Default::default(),
         now: moment(s, 0, 9, 40),
-        away: None,
         jobs: vec![],
         asks: vec![],
     });

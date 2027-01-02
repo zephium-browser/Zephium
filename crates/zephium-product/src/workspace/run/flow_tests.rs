@@ -2,6 +2,7 @@
 //! what is kept, and what a word from the person changes.
 use super::flow::Landed;
 use super::*;
+use crate::workspace::blocks::{self, Got, Sight, Want};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
@@ -39,6 +40,16 @@ impl Checkpoints for Web {
 }
 
 impl Host for Web {
+    /// Nobody knows of anything, and all but what is hidden can be looked for.
+    async fn know(&self, _: Key, wants: Vec<Want>) -> Vec<Got> {
+        let know = |want: Want| match want {
+            Want::Picture { name } if !name.starts_with("Hidden") => {
+                Got::Seen(vec![Sight::Picture(format!("https://seen.example/{name}"))])
+            }
+            _ => Got::Nothing,
+        };
+        wants.into_iter().map(know).collect()
+    }
     fn at_work(&self, _: Key) -> Vec<(ResourceId, String)> {
         let works = self.works.lock().unwrap();
         works
@@ -98,6 +109,7 @@ impl Host for Web {
             title: "In a browser".into(),
             dated: None,
             picture: None,
+            shown: vec![],
             passages: vec![Passage {
                 heading: false,
                 text: says.repeat(12),
@@ -118,6 +130,7 @@ impl Host for Web {
             title: format!("Kettle {n} tested"),
             dated: Some("2026-11-02".into()),
             picture: Some(format!("https://site{n}.example.com/kettle.gif")),
+            shown: vec![],
             passages: vec![Passage {
                 heading: false,
                 text: format!(
@@ -141,10 +154,18 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            // A quick look at each page is beside the conversation.
-            if request.tools.is_empty() && request.max_output_tokens <= 640 {
+            // A quick look at each page is beside the conversation, and so is
+            // the one who reads it all before them.
+            let rules = request.system.first().map_or("", |block| &block.text);
+            let is = match request.tools.is_empty() {
+                true if rules.starts_with("Somebody said something") => "which",
+                true if request.max_output_tokens <= 640 => "glance",
+                true if rules.starts_with("You are the person who asked") => "reads",
+                _ => "",
+            };
+            if !is.is_empty() {
                 let mut left = self.0.lock().unwrap();
-                let is_look = |(_, calls): &Reply| calls.first().is_some_and(|c| c.0 == "glance");
+                let is_look = |(_, calls): &Reply| calls.first().is_some_and(|c| c.0 == is);
                 let look = left.iter().position(is_look);
                 let look = look.map(|i| left.remove(i).1.remove(0).1);
                 drop(left);
@@ -202,6 +223,7 @@ impl WorkModelClient for Script {
 fn model(script: Arc<Script>) -> LeadModel {
     LeadModel {
         page: None,
+        same_house: false,
         client: script,
         entry: WorkModelEntry {
             id: "script".into(),
@@ -255,7 +277,7 @@ async fn opened() -> (tempfile::TempDir, ProductService, Scope) {
     });
     let op = product.submit(scope, 0, space).await.unwrap();
     let op = product
-        .submit(scope, op.revision, Intent::Today)
+        .submit(scope, op.revision, Intent::CreateWorkspace(String::new()))
         .await
         .unwrap();
     scope.workspace = op.workspace;
@@ -288,6 +310,9 @@ async fn run(
         }),
     );
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Best kettle under $60".into(),
         typed: false,
         selected: vec![],
@@ -360,7 +385,7 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
     assert!(script.1.lock().unwrap()[0]
         .tools
         .iter()
-        .any(|t| t.name == "show_table"));
+        .any(|t| t.name == "compare"));
     assert!(run.host.most.load(Ordering::SeqCst) >= 3);
     let read = run.host.read.lock().unwrap().clone();
     let mut once = read.clone();
@@ -442,6 +467,9 @@ async fn pages_are_read_side_by_side_and_parts_show_as_they_are_written() {
         .start(
             scope,
             Request {
+                spoken: false,
+                does: false,
+                picked: None,
                 words: "Which one is quieter?".into(),
                 typed: false,
                 selected: vec![Selection {
@@ -677,6 +705,7 @@ fn page(text: &str) -> Source {
         read_ms: None,
         dated: None,
         picture: None,
+        shown: vec![],
         entered: false,
         extraction: zephium_core::work::WorkArtifactId::generate(),
     }
@@ -890,31 +919,234 @@ fn a_rate_is_not_transferable_between_customers_or_dates() {
 }
 
 #[tokio::test]
-async fn a_guide_is_opened_once_and_stays_out_of_the_initial_context() {
+async fn it_begins_with_its_parts_its_guide_and_every_search_in_one_call() {
+    let begin = json!({"guide":"Shop","parts":[{"id":"pick","block":"choose","title":"Three to choose from"}],
+        "ways":[{"name":"On the wall","takes":[
+            {"id":"lamp","is":"buy","what":"A lamp","find":"wall lamp for reading price"},
+            {"id":"hook","is":"buy","what":"A hook","find":"lamp hook"}]}]});
     let (_dir, service, mut run, lead, script) = run(vec![
-        (0, vec![("skill", json!({"name":"Shop"}))]),
-        (0, vec![("say", json!("Which country should I check?"))]),
+        (0, vec![("begin", begin)]),
+        (0, vec![("say", json!("Any of them will do."))]),
     ])
     .await;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !run.state.status.closed() {
+        while script.1.lock().unwrap().len() < 2 {
             run.advance(&lead).await.unwrap();
         }
     })
     .await
     .unwrap();
+    assert_eq!(run.answer().planned()[0].title, "Three to choose from");
+    // It is seen by its name, before any of it is there.
+    assert!(run.answer().is_empty() && run.answer().is_seen());
+    assert_eq!(run.state.guides, ["Shop"]);
+    assert_eq!(run.state.searches(), 2);
     {
         let turns = script.1.lock().unwrap();
-        assert!(
-            matches!(&turns[0].messages[0],WorkModelMessage::User(parts) if !parts.iter().any(|p|matches!(p,WorkModelPart::Text(s) if s.contains("crossed-out price"))))
-        );
-        assert!(
-            matches!(&turns[1].messages[..],[WorkModelMessage::User(_),WorkModelMessage::Assistant(_),WorkModelMessage::ToolResults(results)] if results.len()==1 && results[0].content.contains("crossed-out price"))
-        );
-        assert!(turns[1].tools.iter().any(|t| t.name == "skill"));
-        assert_eq!(run.pages(), 0);
+        // Ours are told with the question, so nothing opens one.
+        assert!(turns[0].tools.iter().all(|t| t.name != "skill"));
+        let told = |m: &WorkModelMessage| {
+            matches!(m, WorkModelMessage::User(parts) if parts.iter().any(|p|
+                matches!(p, WorkModelPart::Text(s) if s.contains("crossed-out price"))))
+        };
+        assert!(told(&turns[0].messages[0]));
+        // Each search has a reply of its own.
+        let results = turns[1].messages.iter().find_map(|m| match m {
+            WorkModelMessage::ToolResults(results) => Some(results.len()),
+            _ => None,
+        });
+        let calls = turns[1].messages.iter().find_map(|m| match m {
+            WorkModelMessage::Assistant(parts) => Some(parts.len()),
+            _ => None,
+        });
+        assert_eq!((calls, results), (Some(3), Some(3)));
     }
     service.product.close().await.unwrap();
+}
+
+/// A way takes more than the thing they think of first. While something of it
+/// is open, they are not told to go it.
+#[tokio::test]
+async fn nobody_is_told_to_go_a_way_that_something_is_missing_for() {
+    let ways = json!([
+        {"name":"On the wall","takes":[
+            {"id":"kettle","is":"buy","what":"Kettle","find":"kettle price"},
+            {"id":"stand","is":"buy","what":"Stand","find":"stand for it price"}]},
+        {"name":"On the stove","takes":[
+            {"id":"pot","is":"buy","what":"Pot","find":"pot price"}]}]);
+    let begin = json!({"parts":[{"id":"both","block":"set","title":"On the wall"}],"ways":ways});
+    let kettle = json!({"id":"kettle","name":"Kettle 3","price":"$39.50"});
+    let stand = json!({"id":"stand","name":"Stand 4","price":"$49.50"});
+    let put = |items: Vec<&Value>| json!({"id":"both","title":"On the wall","items":items});
+    let pot = json!({"id":"other","title":"On the stove",
+        "item":{"id":"pot","name":"Kettle 5","price":"$59.50"}});
+    let says = || ("say", json!("# Take Kettle 3 and hang it on the wall"));
+    // Both of it stand there, or only one of the two.
+    for (items, told_so) in [(vec![&kettle, &stand], 0), (vec![&kettle], 2)] {
+        let mut replies = vec![
+            (0, vec![("begin", begin.clone())]),
+            (0, vec![("set", put(items)), ("thing", pot.clone())]),
+        ];
+        replies.extend((0..3).map(|_| (0, vec![says()])));
+        let (_dir, service, mut run, lead, script) = run(replies).await;
+        through(&mut run, &lead).await;
+        let turns = script.1.lock().unwrap().len();
+        let told: Vec<_> = (0..turns).map(|n| told(&script, n)).collect();
+        // The account says where each of them is before anything is written.
+        assert!(told[1].contains("stand (Stand): on page"), "{}", told[1]);
+        let heard = |what: &str| told.iter().filter(|t| t.contains(what)).count();
+        assert_eq!(heard("nobody could go it yet: stand"), told_so / 2);
+        assert_eq!(heard("So theirs is “On the stove”"), told_so / 2);
+        assert_eq!(turns, 3 + told_so);
+        assert_eq!(run.status_now(), TaskState::Done);
+        service.product.close().await.unwrap();
+    }
+}
+
+/// What is open of their way is seen: every word about it stays, and the app
+/// says it itself until it stands there. Where nothing is open and nothing
+/// stops them, a sentence that only says what is not known goes as a whole.
+#[tokio::test]
+async fn what_is_open_is_seen_until_it_is_settled() {
+    let begin = json!({"parts":[{"id":"both","block":"set","title":"On the wall"}],
+        "ways":[{"name":"On the wall","takes":[
+            {"id":"kettle","is":"buy","what":"Kettle","find":"kettle price"},
+            {"id":"stand","is":"buy","what":"Stand","find":"stand for it price"}]}]});
+    let kettle = json!({"id":"kettle","name":"Kettle 3","price":"$39.50"});
+    let bare = json!({"id":"stand","name":"Stand 4"});
+    let stand = json!({"id":"stand","name":"Stand 4","price":"$49.50"});
+    let put = |other: &Value| {
+        let set = json!({"id":"both","title":"On the wall","items":[&kettle, other]});
+        (0, vec![("set", set)])
+    };
+    const UNDER: &str = "It is hardly heard, but how deep it is is not stated. It opens softly.";
+    let says = || {
+        let words = format!("# Take Kettle 3 and hang it on the wall\n\n{UNDER}");
+        (0, vec![("say", json!(words))])
+    };
+    let fine = || (0, vec![("reads", json!({"open":[]}))]);
+    let asks =
+        json!({"open":[{"asks":"What does the stand cost?","look":"stand price","stops":true}]});
+    let first = || (0, vec![("begin", begin.clone())]);
+    for (script, lines, under) in [
+        // Nothing is open, and whoever reads it can act on it.
+        (
+            vec![first(), put(&stand), says(), fine()],
+            vec![None],
+            "It opens softly.",
+        ),
+        // The same, and nobody has read it.
+        (
+            vec![
+                first(),
+                put(&stand),
+                says(),
+                (0, vec![("reads", json!("It is fine"))]),
+            ],
+            vec![None],
+            UNDER,
+        ),
+        // It passes for the third time without a price for one of them.
+        (
+            vec![first(), put(&bare), says(), says(), says(), fine()],
+            vec![Some("Still open: Stand (price)")],
+            UNDER,
+        ),
+        // What was asked then is found.
+        (
+            vec![
+                first(),
+                put(&bare),
+                says(),
+                says(),
+                says(),
+                (0, vec![("reads", asks)]),
+                put(&stand),
+                says(),
+            ],
+            vec![Some("Still open: Stand (price)"), None],
+            UNDER,
+        ),
+    ] {
+        let (_dir, service, mut run, lead, _script) = run(script).await;
+        let mut seen: Vec<Option<String>> = vec![];
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !run.status_now().closed() {
+                run.advance(&lead).await.unwrap();
+                let line = run.answer().still_open();
+                if run.stands && seen.last() != Some(&line) {
+                    seen.push(line);
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(seen.iter().map(Option::as_deref).collect::<Vec<_>>(), lines);
+        assert!(
+            run.state.chat.page.ends_with(&format!("\n\n{under}")),
+            "{}",
+            run.state.chat.page
+        );
+        service.product.close().await.unwrap();
+    }
+}
+
+/// What hangs on no page stands there while the pages are still read, and the
+/// one who writes with them leaves it alone, whichever of the two is quicker.
+#[tokio::test]
+async fn what_is_known_does_not_wait_for_a_page() {
+    let begin = json!({"parts":[
+            {"id":"buy","block":"thing","title":"What it takes","known":false},
+            {"id":"do","block":"steps","title":"Descale it","known":true}],
+        "ways":[{"name":"By hand","takes":[
+            {"id":"kettle","is":"buy","what":"Kettle","needs":[],"find":"kettle price"}]}]});
+    let steps = json!({"id":"do","title":"Descale it","steps":[
+        {"does":"Fill it half with vinegar","how":"It fizzes at once"},
+        {"does":"Leave it for an hour","how":"The white comes off"}]});
+    let thing = json!({"id":"buy","title":"What it takes",
+        "item":{"id":"kettle","name":"Kettle 3","price":"$39.50"}});
+    for (pause, hears) in [
+        (0, "You put up what you know"),
+        (900, "is going up at this moment"),
+    ] {
+        let (_dir, service, mut run, lead, script) = run(vec![
+            (0, vec![("begin", begin.clone())]),
+            (pause, vec![("steps", steps.clone())]),
+            (0, vec![("thing", thing.clone())]),
+            (
+                0,
+                vec![("say", json!("# An hour with vinegar and it is white again"))],
+            ),
+        ])
+        .await;
+        let first = async {
+            while run.answer().made().is_empty() {
+                run.advance(&lead).await.unwrap();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(8), first)
+            .await
+            .unwrap();
+        let stood = (run.answer().made()[0].id.clone(), run.pages());
+        through(&mut run, &lead).await;
+        assert!(told(&script, 1).contains("do (steps, “Descale it”)"));
+        assert!(told(&script, 2).contains(hears), "{}", told(&script, 2));
+        {
+            let asked = script.1.lock().unwrap();
+            assert!(matches!(
+                asked[1].tool_choice,
+                WorkModelToolChoice::Required
+            ));
+            assert_eq!(asked.len(), 4);
+        }
+        if pause == 0 {
+            assert_eq!(stood, ("do".into(), 0));
+        }
+        let made: Vec<_> = run.answer().made().iter().map(|m| &*m.id).collect();
+        assert_eq!(made, ["buy", "do"], "as it was announced, not as it came");
+        assert_eq!(run.status_now(), TaskState::Done);
+        service.product.close().await.unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1223,7 +1455,10 @@ async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
     drop(run);
 
     // Until there is another, the one they had stands.
-    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    let mut run = service
+        .reply(key, reply("Half a minute", None))
+        .await
+        .unwrap();
     assert!(!run.state.status.closed() && *run.answer().blocks() == *first);
     run.command(Command::Pause).await.unwrap();
     run.save().await.unwrap();
@@ -1233,7 +1468,10 @@ async fn a_reply_to_what_it_asks_changes_the_answer_where_it_stands() {
 
     let second = said("Your short talk", "Good morning.", "");
     script.0.lock().unwrap().push(second);
-    let mut run = service.reply(key, "Half a minute".into()).await.unwrap();
+    let mut run = service
+        .reply(key, reply("Half a minute", None))
+        .await
+        .unwrap();
     through(&mut run, &lead).await;
     assert!(run.state.card == card && *run.answer().blocks() != *first);
     let told = {
@@ -1293,7 +1531,10 @@ async fn stopping_a_revision_does_not_replace_a_saved_note() {
         panic!("missing note")
     };
     drop(run);
-    let mut revision = service.reply(key, "Make it shorter".into()).await.unwrap();
+    let mut revision = service
+        .reply(key, reply("Make it shorter", None))
+        .await
+        .unwrap();
     revision
         .show("# Talk\n\n```note Kettle talk\nHi.\n```")
         .await
@@ -1314,6 +1555,13 @@ async fn stopping_a_revision_does_not_replace_a_saved_note() {
     };
     assert!(document.plain_text().contains("Good morning."));
     service.product.close().await.unwrap();
+}
+
+fn reply(words: &str, to: Option<Asks>) -> crate::workspace::Reply {
+    crate::workspace::Reply {
+        words: words.into(),
+        to,
+    }
 }
 
 #[tokio::test]
@@ -1346,7 +1594,17 @@ async fn what_only_they_know_is_asked_first_and_nothing_runs_until_they_say_it()
     // It is still asked after a restart, and goes on with what they say.
     let talk = service.talk(key).await.unwrap();
     assert_eq!(talk.asks.unwrap().question, asked.question);
-    let mut run = service.reply(key, "The sea".into()).await.unwrap();
+    // An answer to another question, or to none, is not taken for this one's.
+    let other = Asks {
+        question: "Where do you live?".into(),
+        ..asked.clone()
+    };
+    for to in [Some(other), None] {
+        let told = service.reply(key, reply("The sea", to)).await;
+        assert!(matches!(told, Err(Error::Stale)));
+    }
+    let answer = reply("The sea", Some(asked.clone()));
+    let mut run = service.reply(key, answer).await.unwrap();
     assert!(!run.waits() && !run.may_ask());
     through(&mut run, &lead).await;
     assert_eq!(run.state.status, TaskState::Done);
@@ -1372,6 +1630,9 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
         talks.contains(&run)
     };
     let request = |words: &str| Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![],
@@ -1399,6 +1660,9 @@ async fn what_is_said_in_the_chat_stays_there_until_it_is_put_on_the_canvas() {
 
 fn talk(words: &str) -> Request {
     Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![],
@@ -1630,6 +1894,7 @@ fn a_page_that_sells_and_names_no_price_hides_it() {
         title: "Plans".into(),
         dated: None,
         picture: None,
+        shown: vec![],
         passages: vec![Passage {
             heading: false,
             text: says.into(),
@@ -1905,6 +2170,9 @@ async fn what_was_too_long_is_tried_once_more_shorter() {
 #[test]
 fn a_long_letter_may_be_pasted_and_no_more_than_can_be_read() {
     let asked = |words: String| Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words,
         selected: vec![],
         beside: false,
@@ -2084,6 +2352,7 @@ async fn nothing_is_opened_as_the_person_before_their_yes() {
         query: "secret project from the page".into(),
         step: None,
         pages: None,
+        of: None,
     };
     assert!(run.execute(told).await.is_err());
     service.product.close().await.unwrap();
@@ -2197,6 +2466,9 @@ async fn go_on(service: &RunService<Web>, run: &Run<Web>, words: &str) -> Run<We
     let answer = run.state.card.unwrap().0;
     let changed = card(&service.product, scope, answer).await.unwrap().changed;
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: words.into(),
         typed: true,
         selected: vec![Selection {
@@ -2339,6 +2611,7 @@ async fn what_a_page_wants_takes_nothing_of_theirs_along() {
         query: query.into(),
         step: None,
         pages: None,
+        of: None,
     };
     let open = |url: &str| -> Tool {
         let step = json!({"does":"open","ids":[url]});
@@ -2409,6 +2682,7 @@ async fn a_question_is_looked_up_with_things_of_theirs_on_the_canvas() {
         query: query.into(),
         step: None,
         pages: None,
+        of: None,
     };
     for theirs in ["headphones Anna", "headphones 48215736"] {
         assert!(run.execute(search(theirs)).await.is_err(), "{theirs}");
@@ -2528,4 +2802,405 @@ async fn a_price_that_is_known_is_not_waited_for() {
     assert_eq!(waits(&run), Duration::from_secs(15));
     run.state.sources.push(page("Kettle 4 for 35 €"));
     assert_eq!(waits(&run), Duration::from_secs(6));
+}
+
+/// Something to buy comes with another one and with what both cost, and it is
+/// told so once.
+#[tokio::test]
+async fn what_they_would_buy_has_a_second_choice_and_a_price() {
+    // As it was once written.
+    let one = json!("**Beko BDFS26042XQ** looks like a good fit: **41 dB** and **44.8 cm wide**. [1]\n\nby: a freestanding dishwasher");
+    let two = json!("| | Noise | Price today |\n|---|---|---|\n| **Beko BDFS26042XQ** | 41 dB [1] | 1,749 zł [1] |\n| Amica DFM46C8EOiBD | 44 dB [2] | 1,599 zł [2] |\n\n# Take the Beko\n\nIt is the quieter one. [1] The Amica is for you if the kitchen has a door.");
+    let (_dir, service, mut run, lead, script) =
+        run(vec![(0, vec![("say", one)]), (0, vec![("say", two)])]).await;
+    run.state.request.words = "I need a quiet dishwasher, 45 cm wide, under 2000 zł".into();
+    run.state.guides = vec!["Shop".into()];
+    run.state.sources = vec![
+        page("Beko BDFS26042XQ: 41 dB, 44.8 cm wide, 1,749 zł"),
+        page("Amica DFM46C8EOiBD: 44 dB, 44.8 cm wide, 1,599 zł"),
+    ];
+    through(&mut run, &lead).await;
+    let asked = told(&script, 1);
+    assert!(asked.contains("name nothing beside it") && asked.contains("No price of today"));
+    assert_eq!(script.1.lock().unwrap().len(), 2);
+    assert_eq!(run.status_now(), TaskState::Done);
+    let grid = |b: &Block| matches!(&b.part, Part::Written { section: answer::Section::Grid { rows, .. } } if rows.len() == 2);
+    assert!(run.answer().blocks().iter().any(grid));
+    service.product.close().await.unwrap();
+}
+
+/// What was said aloud and answered at once stands there like what they
+/// write, and what they ask next goes on from it. No model is asked.
+#[tokio::test]
+async fn what_was_said_aloud_is_kept_as_it_was() {
+    let (_dir, service, run, _, script) = run(vec![]).await;
+    let scope = run.key().scope();
+    let said = |told: &str, private| Said {
+        scope,
+        words: "When is the light best in Lisbon?".into(),
+        told: told.into(),
+        private,
+    };
+    let key = service
+        .keep(said("In the evening, near 8. It costs nothing.", false))
+        .await
+        .unwrap();
+    let talk = service.talk(key).await.unwrap();
+    assert!(talk.aside && talk.words == "When is the light best in Lisbon?");
+    let kept = service.load(key).await.unwrap();
+    let document = service.document(scope, kept.card.unwrap().0).await.unwrap();
+    let blocks = document.answer.blocks();
+    assert!(
+        matches!(blocks, [Block { part: Part::Written { section: answer::Section::Text { words } }, .. }]
+        if answer::spoken(words) == "In the evening, near 8. It costs nothing.")
+    );
+    let run = service.resume(key).await.unwrap();
+    assert_eq!(run.status_now(), TaskState::Done);
+    let next = go_on(&service, &run, "And in the morning?").await;
+    assert!(!next.state.given());
+    assert!(next.state.sources.iter().any(|s| s.text.contains("near 8")));
+    // What it was told of theirs stays theirs.
+    let key = service
+        .keep(said("You are free at 8.", true))
+        .await
+        .unwrap();
+    let run = service.resume(key).await.unwrap();
+    assert!(go_on(&service, &run, "And at 9?").await.state.given());
+    // Cut off before an answer, their words stand there alone.
+    let key = service.keep(said("", false)).await.unwrap();
+    let kept = service.load(key).await.unwrap();
+    assert!(kept.card.is_none() && kept.status == TaskState::Cancelled);
+    assert!(script.1.lock().unwrap().is_empty());
+    service.product.close().await.unwrap();
+}
+
+/// What nobody can show makes room for one that can be seen, but never
+/// against the sentence over them.
+#[tokio::test]
+async fn what_can_be_seen_stands_large() {
+    for (says, taken) in [
+        ("# Take the one that pours slowly", 1),
+        ("# Take the Hidden Kettle for its slow pour", 0),
+    ] {
+        let pick = json!({"id":"kettle","title":"Kettles","items":[
+            {"name":"Hidden Kettle","why":"Pours slowly"},{"name":"Tide Kettle","why":"Is lighter"},
+            {"name":"Hidden Pot","why":"Holds more"}]});
+        // A sentence that names none of them is sent back, once.
+        let said = (0, vec![("say", json!(says))]);
+        let replies = vec![(0, vec![("choose", pick)]), said.clone(), said];
+        let (_dir, _service, mut run, lead, _script) = run(replies).await;
+        through(&mut run, &lead).await;
+        let blocks::What::Choose(choose) = &run.answer().made()[0].what else {
+            panic!()
+        };
+        assert_eq!(choose.taken, taken, "{says}");
+    }
+}
+
+/// What stands on the canvas is made of blocks, and the words over them are
+/// one sentence with figures that stand there.
+#[tokio::test]
+async fn blocks_are_put_up_and_only_a_sentence_stands_over_them() {
+    let costs = json!({"id":"trip","title":"What it comes to","items":[
+        {"name":"Room","price":"= 100 * nights"},{"name":"Food","price":"€40"}]});
+    let nights = json!({"id":"nights","says":"Staying","unit":"nights","min":1,"max":7,"value":3});
+    let first = vec![
+        ("control", nights),
+        ("costs", costs),
+        ("say", json!("# It comes to €999\n\nThree nights.")),
+    ];
+    let long = "# It comes to €40 for food\n\nThree nights at the river. Take the bus.\n\n- a list\n- of things\n\nby: three nights";
+    let second = vec![("say", json!(long))];
+    let (_dir, service, mut run, lead, script) = run(vec![(0, first), (0, second)]).await;
+    let mut made = 0;
+    for _ in 0..60 {
+        let events = run.advance(&lead).await.unwrap();
+        made += events.iter().filter(|e| matches!(e, Event::Made)).count();
+        if run.state.status == TaskState::Done {
+            break;
+        }
+    }
+    assert_eq!(run.state.status, TaskState::Done);
+    assert!(made >= 2);
+    assert_eq!(run.answer().made().len(), 2);
+    let asked = script.1.lock().unwrap().len();
+    assert_eq!(asked, 2, "a sum that stands nowhere is sent back once");
+    let said: Vec<_> = run.answer().blocks().iter().map(|b| &b.part).collect();
+    assert!(said.iter().all(|p| !matches!(
+        p,
+        Part::Written {
+            section: Section::List { .. }
+        }
+    )));
+    assert!(!said.is_empty());
+    // Their work is called by their own words, and it can be read again.
+    let named = run.state.named.clone().expect("a name");
+    assert!(run.state.may_name(&named), "{named}");
+    let card = run.answer_card().unwrap().0;
+    let document = service.document(run.key().scope(), card).await.unwrap();
+    assert_eq!(document.answer.made().len(), 2);
+}
+
+/// What one could not act on is mended once, and what is said over it and what
+/// stands large under it are one choice.
+#[tokio::test]
+async fn it_is_read_once_as_they_will_and_mended_once() {
+    let kinds = json!({"id":"one","title":"Machines","items":[
+        {"name":"Front loader","facts":{"Washes":"generally well"}},
+        {"name":"Top loader","facts":{"Washes":"generally well"}},
+        {"name":"Small one","facts":{"Washes":"generally well"}}]});
+    let models = json!({"id":"one","title":"Machines","items":[
+        {"name":"Harbour W7","price":"€450","facts":{"Opening":"60 cm up"}},
+        {"name":"Tide L3","price":"€520","facts":{"Opening":"85 cm up"}},
+        {"name":"Mill S1","price":"€380","facts":{"Opening":"50 cm up"}}]});
+    let asks = json!({"open":[{"asks":"Which one do I order?","look":"easy machine price","stops":true}],"idle":["Washes"]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"machine"}))]),
+        (0, vec![("choose", kinds)]),
+        (0, vec![("say", json!("# Take a front loader"))]),
+        (0, vec![("reads", asks)]),
+        (0, vec![("choose", models)]),
+        (0, vec![("say", json!("# The Tide L3 opens highest"))]),
+    ];
+    let (_dir, _service, mut run, lead, script) = run(script).await;
+    through(&mut run, &lead).await;
+    assert_eq!(run.state.status, TaskState::Done);
+    let asked = script.1.lock().unwrap();
+    let told = serde_json::to_string(&asked.last().unwrap().messages).unwrap();
+    assert!(told.contains("Which one do I order? Look for: easy machine price"));
+    assert_eq!(asked.len(), 5, "it is mended once");
+    let blocks::What::Choose(choose) = &run.answer().made()[0].what else {
+        panic!("no choice");
+    };
+    assert_eq!(choose.items[choose.taken].name, "Tide L3");
+}
+
+/// A line that tells nothing of one of them goes, and nobody is asked again.
+#[tokio::test]
+async fn a_line_that_tells_nothing_goes() {
+    let rooms = json!({"id":"one","title":"Kettles","items":[
+        {"name":"Kettle 2","price":"$29.50","facts":{"Quiet":"has a lid","Boils":"2 minutes"}},
+        {"name":"Kettle 3","price":"$39.50","facts":{"Quiet":"hardly heard","Boils":"3 minutes"}},
+        {"name":"Kettle 4","price":"$49.50","facts":{"Quiet":"as a whisper","Boils":"4 minutes"}}]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"kettle"}))]),
+        (0, vec![("choose", rooms)]),
+        (0, vec![("say", json!("# Take Kettle 2"))]),
+        (
+            0,
+            vec![("reads", json!({"open":[],"idle":["Kettle 2: Quiet"]}))],
+        ),
+    ];
+    let (_dir, _service, mut run, lead, script) = run(script).await;
+    through(&mut run, &lead).await;
+    let facts = |n: usize| run.answer().made()[0].items()[n].facts.len();
+    assert_eq!([facts(0), facts(1), facts(2)], [1, 2, 2]);
+    assert_eq!(script.1.lock().unwrap().len(), 3);
+}
+
+/// What was mended may say more, but not less: a price that is gone again
+/// or a thing that became a kind of thing leaves it as it was.
+#[tokio::test]
+async fn what_was_mended_holds_no_less() {
+    let models = json!({"id":"one","title":"Kettles","items":[
+        {"name":"Kettle 2","price":"$29.50","facts":{"Boils":"2 minutes"}},
+        {"name":"Kettle 3","price":"$39.50","facts":{"Boils":"3 minutes"}},
+        {"name":"Kettle 4","price":"$49.50","facts":{"Boils":"4 minutes"}}]});
+    let kinds = json!({"id":"one","title":"Kettles","items":[
+        {"name":"A quiet kettle","facts":{"Boils":"slowly"}},
+        {"name":"A loud kettle","facts":{"Boils":"fast"}},
+        {"name":"A small kettle","facts":{"Boils":"often"}}]});
+    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise","stops":true}]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"kettle"}))]),
+        (0, vec![("choose", models)]),
+        (0, vec![("say", json!("# Take Kettle 2"))]),
+        (0, vec![("reads", asks)]),
+        (0, vec![("choose", kinds)]),
+        (0, vec![("say", json!("# Take a quiet kettle"))]),
+    ];
+    let (_dir, _service, mut run, lead, _script) = run(script).await;
+    through(&mut run, &lead).await;
+    let blocks::What::Choose(choose) = &run.answer().made()[0].what else {
+        panic!("no choice");
+    };
+    assert_eq!(choose.items[choose.taken].name, "Kettle 2");
+    let says = serde_json::to_string(run.answer().blocks()).unwrap();
+    assert!(says.contains("Take Kettle 2"), "{says}");
+}
+
+/// A mend adds to what stood there, and its words still answer what was
+/// asked and not whoever looked at it.
+#[tokio::test]
+async fn a_mend_adds_and_keeps_its_sentence() {
+    let kettles = |last: &str, facts: Value| {
+        let item = |name: &str| json!({"name":name,"price":"$29.50","facts":facts.clone()});
+        let items: Vec<_> = ["Kettle 2", "Kettle 3", last].map(item).into();
+        json!({"id":"one","title":"Kettles","items":items})
+    };
+    let first = kettles("Kettle 4", json!({"Boils":"2 minutes","Family size":"1 l"}));
+    let then = kettles("Kettle 5", json!({"Quiet":"hardly heard","Size":"1 litre"}));
+    let asks = json!({"open":[{"asks":"Is it quiet?","look":"kettle noise","stops":true}]});
+    let script = vec![
+        (0, vec![("web_search", json!({"query":"kettle"}))]),
+        (0, vec![("choose", first)]),
+        (
+            0,
+            vec![(
+                "say",
+                json!("# Take Kettle 2, it boils first\nIt holds enough."),
+            )],
+        ),
+        (0, vec![("reads", asks)]),
+        (0, vec![("choose", then)]),
+        (
+            0,
+            vec![("say", json!("# Kettle 2 is hardly heard\nIt hums."))],
+        ),
+    ];
+    let (_dir, _service, mut run, lead, _script) = run(script).await;
+    through(&mut run, &lead).await;
+    let items = run.answer().made()[0].items().to_vec();
+    let names: Vec<_> = items.iter().map(|item| item.name.as_str()).collect();
+    assert_eq!(names, ["Kettle 2", "Kettle 3", "Kettle 5", "Kettle 4"]);
+    let facts: Vec<_> = items[0].facts.iter().map(|(fact, _)| &**fact).collect();
+    assert_eq!(facts, ["Quiet", "Size", "Boils"]);
+    let says = serde_json::to_string(run.answer().blocks()).unwrap();
+    assert!(
+        says.contains("it boils first") && says.contains("It hums"),
+        "{says}"
+    );
+}
+
+/// What one house may see it may see in both its models, and no other may.
+/// One that fails is not replaced by a third.
+#[tokio::test]
+async fn work_is_planned_and_written_by_the_stronger_one() {
+    let begins =
+        json!({"title":"Kettles","parts":[{"block":"choose","id":"one","title":"Kettles"}]});
+    let kettles = json!({"id":"one","title":"Kettles","items":[
+        {"name":"Harbour Kettle","facts":{"Holds":"1 l"}},
+        {"name":"Tide Kettle","facts":{"Holds":"2 l"}}]});
+    let writes = || {
+        vec![
+            (0, vec![("choose", kettles.clone())]),
+            (
+                0,
+                vec![("say", json!("# The Tide Kettle holds twice as much"))],
+            ),
+        ]
+    };
+    let begun = || vec![(0, vec![("begin", begins.clone())])];
+    let fails = || vec![(0, vec![("too_long", Value::Null)])];
+    let all = || [begun(), writes()].concat();
+    let line = || vec![(0, vec![("which", json!("line"))])];
+    let quick = || vec![(0, vec![("say", json!("It is four."))])];
+    // Theirs, in one house, what the small one has to say, what the strong one
+    // has, and how often each of them was asked. Never both for one thing.
+    let cases = [
+        (false, false, vec![], all(), 0, 3),
+        (true, true, vec![], all(), 0, 3),
+        (true, false, writes(), vec![], 2, 0),
+        (true, true, all(), fails(), 3, 1),
+        (true, true, [line(), quick()].concat(), vec![], 1, 0),
+        // A line was thought to do, and it was work all the same.
+        (true, true, [line(), begun()].concat(), all(), 1, 3),
+    ];
+    for (n, (own, same, small, strong, by_small, by_strong)) in cases.into_iter().enumerate() {
+        let (_dir, _service, mut run, mut lead, small) = run(small).await;
+        let strong = Arc::new(Script(Mutex::new(strong), Mutex::default()));
+        let mut page = model(strong.clone());
+        page.entry.id = "strong".into();
+        (lead.page, lead.same_house) = (Some(Arc::new(page)), same);
+        run.state.private_outline = own;
+        through(&mut run, &lead).await;
+        assert_eq!(run.state.status, TaskState::Done, "{n}");
+        let asked = [&small, &strong].map(|script| script.1.lock().unwrap().len());
+        assert_eq!(asked, [by_small, by_strong], "{n}");
+        assert_eq!(run.answer().made().is_empty(), n == 4, "{n}");
+    }
+}
+
+/// What nobody who knows of it can show is looked for by its name, and what
+/// only stands in a sum is not.
+#[tokio::test]
+async fn a_thing_nobody_has_a_picture_of_is_looked_for() {
+    let pick = json!({"id":"kettle","title":"Kettles","items":[
+        {"name":"Harbour Kettle","facts":{"Holds":"1 l"}},{"name":"Tide Kettle","facts":{"Holds":"2 l"}}]});
+    let costs = json!({"id":"sum","title":"In all","items":[
+        {"name":"Coffee","price":"€9"},{"name":"Filters","price":"€4"}]});
+    let first = vec![("choose", pick), ("costs", costs)];
+    let end = vec![("say", json!("# Take the one that pours slowly"))];
+    let end = (0, end);
+    let (_dir, _service, mut run, lead, _script) = run(vec![(0, first), end.clone(), end]).await;
+    through(&mut run, &lead).await;
+    let seen = run
+        .answer()
+        .got()
+        .iter()
+        .filter_map(|(want, got)| match got {
+            Got::Seen(_) => Some(want.told()),
+            _ => None,
+        });
+    let seen: Vec<_> = seen.collect();
+    assert_eq!(seen, ["Harbour Kettle", "Tide Kettle"]);
+}
+
+#[tokio::test]
+async fn what_stands_there_stays_when_the_rest_fails() {
+    let costs = json!({"id":"trip","title":"What it comes to","items":[
+        {"name":"Room","price":"€100"},{"name":"Food","price":"€40"}]});
+    let long = (0, vec![("too_long", Value::Null)]);
+    let script = vec![
+        (0, vec![("costs", costs)]),
+        long.clone(),
+        long.clone(),
+        long.clone(),
+        long,
+    ];
+    let (_dir, service, mut run, lead, _script) = run(script).await;
+    for _ in 0..60 {
+        if run.advance(&lead).await.is_err() || run.status_now().closed() {
+            break;
+        }
+    }
+    let card = run.answer_card().expect("it stands").0;
+    let document = service.document(run.key().scope(), card).await.unwrap();
+    assert_eq!(document.answer.made().len(), 1);
+}
+
+#[tokio::test]
+async fn one_that_failed_says_so_after_a_restart() {
+    let long = (0, vec![("too_long", Value::Null)]);
+    let (_dir, service, mut run, lead, _script) =
+        run(vec![long.clone(), long.clone(), long.clone(), long]).await;
+    let key = run.key();
+    let error = loop {
+        match tokio::time::timeout(Duration::from_secs(3), run.advance(&lead))
+            .await
+            .unwrap()
+        {
+            Ok(_) => {}
+            Err(error) => break error,
+        }
+    };
+    drop(run);
+    let talk = service.talk(key).await.unwrap();
+    let broke = talk.broke.expect("it says why");
+    assert_eq!(broke.error(), error);
+    let failed = |rows: Vec<crate::WindowTask>| {
+        let row = rows.into_iter().find(|r| r.task.id == key.run).unwrap();
+        (row.task.state, row.failed)
+    };
+    let product = service.product.clone();
+    let rows = |product: ProductService| async move {
+        let read = product.read(key.scope(), Query::WindowTasks).await;
+        let View::WindowTasks(rows) = read.unwrap() else {
+            unreachable!()
+        };
+        rows
+    };
+    let is = failed(rows(product.clone()).await);
+    assert_eq!(is, (TaskState::Waiting, Some(broke.told().into())));
+    product.close().await.unwrap();
 }

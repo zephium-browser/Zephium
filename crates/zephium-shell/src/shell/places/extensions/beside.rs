@@ -36,6 +36,11 @@ fn group_of(e: &Extension, site: Option<&str>) -> Group {
 }
 
 impl Shell {
+    #[cfg(windows)]
+    pub(in crate::shell) fn extension_scroll(&self) -> &gpui::ScrollHandle {
+        &self.places.hands.extensions.scroll
+    }
+
     pub(in crate::shell::places) fn extensions_beside(
         &mut self,
         window: &mut Window,
@@ -118,6 +123,21 @@ impl Shell {
                     .into_any_element(),
             );
         }
+        #[cfg(windows)]
+        rows.push(
+            div()
+                .id("extension-limits-beside")
+                .role(gpui::Role::ListItem)
+                .aria_label(WINDOWS_LIMITS)
+                .flex_none()
+                .min_w_0()
+                .p(space::s8())
+                .step(text::small())
+                .text_color(look.ink.tertiary)
+                .whitespace_normal()
+                .child(WINDOWS_LIMITS)
+                .into_any_element(),
+        );
         let menu = Menu::new("extensions-menu", size::menu_wide()).group(vec![
             self.item("open-store", "Open the store", cx, |s, w, cx| {
                 s.open_from_place(STORE.into(), "Chrome Web Store".into(), w, cx)
@@ -142,24 +162,25 @@ impl Shell {
                     })),
             );
         }
+        let list = div()
+            .id("extensions-rows")
+            .role(gpui::Role::List)
+            .aria_label("Extensions")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pb(space::s16())
+            .children(rows);
+        #[cfg(windows)]
+        let list = list.track_scroll(self.extension_scroll());
         self.place_frame(HERE, "extensions-beside", cx)
             .gap(space::s4())
             .px(beside::pad())
             .child(top)
             .child(find)
-            .child(
-                div()
-                    .id("extensions-rows")
-                    .role(gpui::Role::List)
-                    .aria_label("Extensions")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .pb(space::s16())
-                    .children(rows),
-            )
+            .child(list)
             .into_any_element()
     }
 

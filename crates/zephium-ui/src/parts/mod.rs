@@ -6,16 +6,20 @@ mod announce;
 pub mod answer;
 mod ask;
 pub mod beside;
+pub mod block;
 mod button;
+pub mod capsule;
 pub mod card;
 mod choice;
 mod coming;
 pub mod companion;
 pub mod composer;
+pub mod cover;
 mod dial;
 pub mod field;
 mod find;
 mod flyout;
+pub mod folder;
 pub mod found;
 pub mod ground;
 mod halt;
@@ -24,9 +28,11 @@ pub mod island;
 pub mod launcher;
 mod marks;
 pub(crate) mod menu;
+pub mod minds;
 mod month;
 mod name;
 mod notice;
+pub mod offer;
 mod person;
 pub mod place;
 mod release;
@@ -37,18 +43,20 @@ mod setting;
 pub mod sidebar;
 mod slide;
 mod slip;
+pub mod table;
 mod tell;
 mod text_field;
 pub mod tile;
 mod todo;
 pub mod tools;
+mod tuner;
 
 pub use announce::Announcer;
 pub use ask::{Ask, AskFact};
 pub use button::{Button, ButtonKind, ButtonSize, MenuButton, SplitButton};
 pub use choice::{Check, Checked, Chip, Segment, Segmented};
 pub use coming::coming;
-pub use dial::{Dial, DialMark};
+pub use dial::{Dial, DialMark, Share};
 pub use find::FindBar;
 pub use flyout::{covers, flyouts, menu_at, menus_open, panel_size, Body, Flyout, Opens};
 pub use halt::Halt;
@@ -62,14 +70,15 @@ pub use name::{whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 use release::Release;
-pub use row::{Fold, Indicators, ListRow, TabRow};
+pub use row::{Cover, Fold, Indicators, ListRow, TabRow};
 pub use scene::{PictureTile, Scene, SceneCard, Swatch, Word};
 pub use setting::{KeyPlate, SettingRow};
 pub use slide::{Slider, Switch};
 pub use slip::{Ground, Place, Slip};
 pub use tell::{Reply, TellRow};
-pub use text_field::{SearchField, TextField};
+pub use text_field::{SearchField, TextBlock, TextField};
 pub use todo::{Stand, StandButton, StandMark, Weight};
+pub use tuner::{Depth, Tuner};
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -102,7 +111,7 @@ pub enum Pointer {
 
 /// A control as the pointer leaves it: under the finger, or somewhere between
 /// cold and warm.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Warm {
     pub down: bool,
     /// From 0, with the pointer away, to 1.

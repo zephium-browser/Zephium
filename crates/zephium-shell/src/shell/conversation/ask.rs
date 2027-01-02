@@ -4,24 +4,27 @@
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor, AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _,
-    IntoElement, KeyDownEvent, SharedString, Subscription, Window,
+    IntoElement, KeyDownEvent, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
 use zephium_host::cards::runs::own;
 use zephium_host::cards::runs::{self as runs, RunAsk, Selection};
 use zephium_host::page_tools::{self, PageAsk, PageKind};
 use zephium_ui::movement::Opening;
+use zephium_ui::parts::adding::Field;
 use zephium_ui::parts::composer::Along;
 use zephium_ui::parts::inline::{InputEvent, TextareaState};
 use zephium_ui::parts::{Body, Button, Lead, Menu, MenuItem, Opens};
 use zephium_ui::sign::Sign;
-use zephium_ui::tokens::size;
+use zephium_ui::tokens::{opacity, size, ActiveLook as _};
 
 use super::dialogue::TalkIntent;
 use super::told::Seen;
 use crate::model::{self as m, CardId, CardKind, ResourceId};
 use crate::shell::answer::{self, AnswerIntent, RunIntent};
+use crate::shell::connect::agent::{Whose, With};
 use crate::shell::places::Need;
 use crate::shell::status::RunLine;
 use crate::shell::{creature, Place, Shell};
@@ -31,9 +34,29 @@ const MOST: usize = 8;
 const OWN_WORDS: &str = "Or say it in your own words";
 const OTHERWISE: &str = "Or say what should be different";
 const OF_THIS: &str = "Ask about this page";
+const OF_A_PIECE: &str = "What about it?";
+const LOOKS: &str = "Say how it should look";
+const DOES: &str = "What should be done here?";
+
+/// What the next words are for, where that is more than a question.
+#[derive(Clone, PartialEq)]
+pub(in crate::shell) enum How {
+    /// They are about this piece of the page.
+    Piece {
+        page: CardId,
+        name: SharedString,
+        is: zephium_host::cards::runs::Picked,
+    },
+    /// They say how the page is to look.
+    Look,
+    /// It is to be done for them on the page.
+    Do,
+}
 
 /// What a conversation could begin with.
 pub(super) struct Begins {
+    /// The mark of the site it is from, or what it is.
+    pub lead: Lead,
     /// What is open or chosen, and where it is from.
     pub name: SharedString,
     pub line: SharedString,
@@ -62,12 +85,21 @@ pub(in crate::shell) struct Speech {
     instead: Option<ResourceId>,
     /// What the field says it is for, while nothing is written.
     says: SharedString,
-    /// The field has room for what goes with the words.
-    pub(super) grows: Opening,
+    /// What the next words are for.
+    pub(in crate::shell) how: Option<How>,
+    /// Which of what waits stands open, where it is told first.
+    pub(super) asked: Option<SharedString>,
+    /// The page waits for them to press what they mean.
+    pub(super) points: Option<gpui::Task<()>>,
     /// What waits for a yes hangs from the field.
     pub(super) hangs: Opening,
     /// That, also while it goes back.
     pub(super) need: Option<Need>,
+    /// What is heard stands under the field.
+    pub(super) hears: Opening,
+    /// That, also while it goes back, and how many questions there were then.
+    pub(super) heard: (SharedString, SharedString),
+    pub(super) before: u64,
     /// What is pointed at in the conversation, wherever it stands.
     pub(super) pointed: Option<CardId>,
     /// What the pointer is on, on the canvas.
@@ -89,9 +121,14 @@ impl Default for Speech {
             last: String::new(),
             instead: None,
             says: SharedString::default(),
-            grows: Opening::fold(),
+            how: None,
+            asked: None,
+            points: None,
             hangs: Opening::fold(),
             need: None,
+            hears: Opening::fold(),
+            heard: Default::default(),
+            before: 0,
             pointed: None,
             over: None,
             found: false,
@@ -137,7 +174,7 @@ impl Shell {
             TextareaState::new(w, cx)
                 .auto_grow(1, 8)
                 .submit_on_enter(true)
-                .placeholder(creature::ask())
+                .placeholder(zephium_ui::parts::inline::hint(creature::ask()))
         });
         let sub = cx.subscribe_in(&line, w, |s, _, event: &InputEvent, w, cx| match event {
             InputEvent::PressEnter { .. } => s.converse(None, w, cx),
@@ -159,6 +196,12 @@ impl Shell {
             OTHERWISE.into()
         } else if asks {
             OWN_WORDS.into()
+        } else if let Some(how) = &self.companion.how {
+            match how {
+                How::Piece { .. } => OF_A_PIECE.into(),
+                How::Look => LOOKS.into(),
+                How::Do => DOES.into(),
+            }
         } else if self.page_along().is_some() {
             OF_THIS.into()
         } else {
@@ -169,7 +212,9 @@ impl Shell {
         }
         self.companion.says = says.clone();
         if let Some((line, _)) = &self.companion.line {
-            line.update(cx, |line, cx| line.set_placeholder(says, w, cx));
+            line.update(cx, |line, cx| {
+                line.set_placeholder(zephium_ui::parts::inline::hint(says), w, cx)
+            });
         }
     }
 
@@ -206,10 +251,36 @@ impl Shell {
         });
     }
 
+    /// Goes on with what stands there, where the caret is.
+    pub(in crate::shell) fn write_on(
+        &mut self,
+        words: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.keep_speaking(w, cx);
+        line.update(cx, |line, cx| {
+            let before = line.value();
+            // Words that were put there leave the caret before them.
+            let at = Some(line.cursor()).filter(|at| (1..=before.len()).contains(at));
+            let end = before.encode_utf16().count();
+            let place = at.is_none().then_some(end..end);
+            let at = at.unwrap_or(before.len());
+            let apart = before
+                .get(..at)
+                .is_some_and(|b| b.ends_with(|c: char| !c.is_whitespace()));
+            let words = format!("{}{words}", if apart { " " } else { "" });
+            gpui::EntityInputHandler::replace_text_in_range(line, place, &words, w, cx);
+            line.focus(w, cx);
+        });
+    }
+
     /// What was typed is on its way.
     pub(in crate::shell) fn sent_here(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.companion.mentions.clear();
         self.companion.instead = None;
+        // Whoever changes how it looks tries more than once.
+        self.companion.how.take_if(|how| *how != How::Look);
         self.write_here("", w, cx);
     }
 
@@ -253,12 +324,12 @@ impl Shell {
     /// once they were read.
     pub(in crate::shell) fn converse(
         &mut self,
-        spoken: Option<String>,
+        said: Option<(String, Whose)>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let typed = spoken.is_none();
-        let words = spoken.clone().unwrap_or_else(|| self.typed_here(cx));
+        let typed = said.is_none();
+        let (words, whose) = (said.clone()).unwrap_or_else(|| (self.typed_here(cx), Whose::Typed));
         if words.is_empty() {
             return;
         }
@@ -293,7 +364,7 @@ impl Shell {
             return;
         }
         if self.page_along().is_some() {
-            return self.submit_talk(spoken, w, cx);
+            return self.submit_talk(said, w, cx);
         }
         let mut ids = self.chosen_along(cx);
         let words = self.named(words, &mut ids);
@@ -308,8 +379,13 @@ impl Shell {
                 quote: None,
             })
         });
-        let about = about.collect();
-        self.begin_agent(words, None, (about, typed, true), w, cx);
+        let with = With {
+            selected: about.collect(),
+            whose,
+            aside: true,
+            ..Default::default()
+        };
+        self.begin_agent(words, None, with, w, cx);
         if typed {
             self.sent_here(w, cx);
         }
@@ -407,9 +483,9 @@ impl Shell {
                 let origin = origin.map_or(m::Origin::Field, m::Origin::Card);
                 self.open_page(url.clone(), origin);
             }
-            T::Reply(run, words) => {
+            T::Reply(run, reply) => {
                 if let Some(key) = self.run_key(*run) {
-                    self.reply_to(key, words.clone(), w, cx);
+                    self.reply_to(key, reply.clone(), w, cx);
                 }
             }
             T::Show(run) => {
@@ -684,11 +760,18 @@ impl Shell {
         Some((lead, title))
     }
 
-    pub(super) fn talk_along(&self, writes: bool, cx: &Context<Self>) -> Vec<AnyElement> {
-        // That the page goes along the field says by itself.
-        let page = self.page_along().filter(|_| writes);
-        let mut ids: Vec<CardId> = page.into_iter().collect();
-        ids.extend(self.chosen_along(cx));
+    pub(super) fn talk_along(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let ids = self.chosen_along(cx);
+        let how = self.companion.how.as_ref().map(|how| {
+            let (sign, name) = match how {
+                How::Piece { name, .. } => (Sign::Pointer, name.clone()),
+                How::Look => (Sign::Palette, "How it looks".into()),
+                How::Do => (Sign::Hand, "Do it here".into()),
+            };
+            Along::new("along-how", Lead::Sign(sign), &name)
+                .on_leave(self.on_shell(cx, |s, w, cx| s.turn_how(None, w, cx)))
+                .into_any_element()
+        });
         let each = ids.into_iter().filter_map(|id| {
             let (lead, name) = self.known_as(id)?;
             let el_id = zephium_ui::element_id(b"alng", u128::from_be_bytes(id.bytes()));
@@ -700,7 +783,46 @@ impl Shell {
                 }));
             Some(along.into_any_element())
         });
-        each.collect()
+        each.chain(how).collect()
+    }
+
+    /// The page in front, which it looks at unless it is told not to.
+    pub(super) fn sees_the_page(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let page = self.open_page_id()?;
+        self.front.talk.as_ref()?;
+        let sees = self.page_along().is_some();
+        let (lead, name) = self.known_as(page)?;
+        let look = cx.look();
+        let words = match sees {
+            true => "Looks at this page",
+            false => "Doesn’t look at this page",
+        };
+        let lead = lead.draw(look.ink.secondary, &look);
+        let lead = gpui::div()
+            .when(!sees, |el| el.opacity(opacity::disabled()))
+            .child(lead);
+        Some(
+            Field::new("talk-page", Sign::Page, words, name)
+                .lead(Some(lead.into_any_element()))
+                .short(true)
+                .on(sees)
+                .on_press(self.on_shell(cx, move |s, w, cx| {
+                    let left_out = &mut s.companion.left_out;
+                    if !left_out.remove(&page) {
+                        left_out.insert(page);
+                    }
+                    s.speak_here(w, cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Says what the next words are for.
+    pub(super) fn turn_how(&mut self, how: Option<How>, w: &mut Window, cx: &mut Context<Self>) {
+        self.companion.how = how;
+        self.speak_here(w, cx);
+        cx.notify();
     }
 
     /// What was left out goes along again once it is chosen or opened anew.
@@ -717,18 +839,6 @@ impl Shell {
     pub(super) fn can_add(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut items = vec![];
         let page = self.open_page_id();
-        if let Some(page) = page.filter(|p| self.companion.left_out.contains(p)) {
-            items.push(
-                MenuItem::new("add-page", "This page").on_press(self.on_shell(
-                    cx,
-                    move |s, w, cx| {
-                        s.companion.left_out.remove(&page);
-                        s.speak_here(w, cx);
-                        cx.notify();
-                    },
-                )),
-            );
-        }
         items.push(
             MenuItem::new("add-card", "Something from the canvas").on_press(self.on_shell(
                 cx,
@@ -833,7 +943,7 @@ impl Shell {
             if about.marked.is_some() || !about.readable {
                 return None;
             }
-            let (_, name) = self.known_as(page)?;
+            let (lead, name) = self.known_as(page)?;
             let (site, url) = site(page)?;
             let kind = about.kind;
             let asks = match page_tools::is_document(&url) {
@@ -843,8 +953,13 @@ impl Shell {
             // What cannot be started here is not offered.
             let works = self.working.installed.first().cloned();
             let works = works.filter(|_| kind == Some(PageKind::Repository));
-            let most = if works.is_some() { 1 } else { asks.len() };
-            return (!asks.is_empty()).then(|| Begins {
+            let most = if works.is_some() {
+                1
+            } else {
+                asks.len().min(2)
+            };
+            return Some(Begins {
+                lead,
                 name: name.into(),
                 line: site.into(),
                 asks: asks[..most].to_vec(),
@@ -891,7 +1006,12 @@ impl Shell {
             }
             _ => return None,
         };
+        let lead = match chosen.as_slice() {
+            [one] => self.known_as(*one)?.0,
+            _ => Lead::Sign(Sign::Canvas),
+        };
         (!asks.is_empty()).then(|| Begins {
+            lead,
             name: name.into(),
             line: line.into(),
             asks,
@@ -1153,7 +1273,7 @@ impl Shell {
         if self.flow.stop.is_some() {
             return State::Asks;
         }
-        let seen = |id| self.island.had == Some(id);
+        let seen = |id| self.capsule.had == Some(id);
         let asks = |row: &std::sync::Arc<runs::RunView>| row.aside && row.waits_for().is_some();
         match self.run_line() {
             Some(RunLine::Asking { .. } | RunLine::Question { .. } | RunLine::NotSetUp { .. }) => {

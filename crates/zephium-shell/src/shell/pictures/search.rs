@@ -12,8 +12,8 @@ use std::sync::Arc;
 use zephium_core::search::SearchEngine;
 use zephium_host::product::CanvasEdit;
 use zephium_search::{
-    Access, HiddenPage, PageFailure, Reading, Request, ResultsPage, ResultsSource, Source as _,
-    Subject,
+    Access, HiddenPage, Kind, PageFailure, Reading, Request, ResultsPage, ResultsSource,
+    Source as _, Subject,
 };
 
 /// A page of results, and the news to the same words.
@@ -33,6 +33,40 @@ impl ResultsSource for Saved {
             })
         })
     }
+
+    /// What the page showed itself lies beside it.
+    fn open(
+        &self,
+        url: url::Url,
+        _: bool,
+    ) -> Reading<Result<zephium_search::OpenResults, PageFailure>> {
+        let page = self.load(url);
+        Box::pin(async move {
+            let shows: zephium_search::PagePictures = Box::new(|asked| {
+                let list = listed();
+                let tile = move |url: url::Url| {
+                    let file = std::fs::read(list.get(url.as_str())?).ok()?;
+                    let image = image::load_from_memory(&file).ok()?.to_rgba8();
+                    Some(zephium_search::PageTile {
+                        url,
+                        width: image.width(),
+                        height: image.height(),
+                        rgba: image.into_raw(),
+                    })
+                };
+                Box::pin(async move { asked.into_iter().filter_map(tile).collect() })
+            });
+            Ok(((page.await?, vec![]), Some(shows)))
+        })
+    }
+}
+
+/// The addresses of pictures and the files they lie in.
+fn listed() -> HashMap<String, PathBuf> {
+    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
+    let lines = list.lines().filter_map(|line| line.split_once('\t'));
+    let file = |(url, file): (&str, &str)| (url.to_owned(), file.into());
+    lines.map(file).collect()
 }
 
 fn captures() -> PathBuf {
@@ -108,7 +142,11 @@ pub(super) fn found(name: &str) -> anyhow::Result<Subject> {
         ),
         engine,
     };
-    let request = Request::new(&query, zephium_search::Mode::Everything);
+    // The saved pages were asked for in this language.
+    let request = Request {
+        language: "en".into(),
+        ..Request::new(&query, zephium_search::Mode::Everything)
+    };
     let search = page.search(request, Access::Private, |_| {});
     Ok(tokio::runtime::Handle::current().block_on(search)?)
 }
@@ -142,6 +180,7 @@ fn looks(name: &str, subject: &Subject) -> Looks {
         .chain(icons)
         .chain(sheet.badges())
         .filter(|url| matches!(url.scheme(), "https") && url.fragment() != Some("still"))
+        .filter(|url| !zephium_search::only_page_shows(url))
         .cloned()
         .collect();
     pictures_at(name, urls, 640)
@@ -149,9 +188,8 @@ fn looks(name: &str, subject: &Subject) -> Looks {
 
 /// Pictures from their files, and those without one as the product reads them.
 /// Where `ZEPHIUM_FETCH` names a folder they are read once and kept there.
-fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
-    let list = std::fs::read_to_string(captures().join("pictures.tsv")).unwrap_or_default();
-    let files: HashMap<&str, &str> = list.lines().filter_map(|l| l.split_once('\t')).collect();
+pub(super) fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
+    let files = listed();
     let decode = |bytes: &[u8]| crate::media::decode(bytes, side);
     let kept = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from);
     let kept = kept.filter(|folder| folder.is_dir());
@@ -162,7 +200,7 @@ fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
     let mut out = Looks::new();
     let mut missing = Vec::new();
     for url in urls {
-        let file = files.get(url.as_str()).map(PathBuf::from);
+        let file = files.get(url.as_str()).cloned();
         let file = file.or_else(|| file_of(&url));
         match file.and_then(|file| std::fs::read(file).ok()) {
             Some(bytes) => out.extend(decode(&bytes).map(|image| (url, image))),
@@ -186,8 +224,13 @@ fn pictures_at(name: &str, urls: Vec<url::Url>, side: u32) -> Looks {
                     shape: None,
                 };
                 let read = tokio::time::timeout(Duration::from_secs(8), reader.fetch(&picture));
-                let bytes = read.await.ok()?.ok()?.image().bytes.to_vec();
-                Some((url, bytes, began.elapsed()))
+                match read.await {
+                    Ok(Ok(read)) => Some((url, read.image().bytes.to_vec(), began.elapsed())),
+                    why => {
+                        println!("no picture at {url}: {:?}", why.map(|read| read.err()));
+                        None
+                    }
+                }
             });
         }
         let all = reads.len();
@@ -223,7 +266,11 @@ fn leads(
             println!("{name}: no door to {}", page.site);
             continue;
         };
-        let file = folder.join(format!("{:016x}.told", search::key(door.url.as_str())));
+        let of = match &sheet.seek {
+            zephium_search::form::Seek::Words => door.url.to_string(),
+            seek => format!("{} {seek:?}", door.url),
+        };
+        let file = folder.join(format!("{:016x}.told", search::key(&of)));
         let there = std::fs::read(&file).ok();
         let told: Option<zephium_search::Told> = match there {
             Some(there) => serde_json::from_slice(&there).unwrap_or_default(),
@@ -232,7 +279,7 @@ fn leads(
                 let told = tokio::runtime::Handle::current().block_on(async {
                     let reader = zephium_host::cards::public_pictures().await;
                     let reader = reader.with_films(true);
-                    let read = reader.told(&door, &page.title, page.text.as_deref());
+                    let read = reader.told(&door, &page.title, page.text.as_deref(), &sheet.seek);
                     tokio::time::timeout(Duration::from_secs(8), read).await
                 });
                 let told = told.ok().and_then(Result::ok);
@@ -255,6 +302,79 @@ fn leads(
         }
     }
     out
+}
+
+/// What open sources know of it, asked once and kept, with the pictures of it.
+/// Prices in the money of whoever draws this, at a rate that is made up.
+fn sums(sheet: &zephium_search::Sheet) -> Vec<(String, String)> {
+    let quote = |quote: &str, rate: f64| {
+        let date = jiff::Zoned::now().date().to_string();
+        serde_json::json!({"date": date, "base": "EUR", "quote": quote, "rate": rate})
+    };
+    let quotes = [quote("USD", 1.17), quote("PLN", 4.25), quote("GBP", 0.87)];
+    let rates = serde_json::to_vec(&quotes).unwrap();
+    let rates = zephium_search::Rates::parse(&rates);
+    let home = zephium_search::Home::get().map_or_else(|| "PLN".into(), |home| home.currency);
+    let sum = |price: &String| {
+        let asks = zephium_search::foreign(price, &home)?;
+        let sum = zephium_search::instant(&asks, rates.as_ref())?.rough()?;
+        Some((price.clone(), sum))
+    };
+    let prices = sheet.picks.iter().filter_map(|pick| pick.price.as_ref());
+    prices.filter_map(sum).collect()
+}
+
+fn sources_say(name: &str, subject: &Subject) -> (search::Told, Looks) {
+    let none = || (search::Told::default(), Looks::default());
+    let Some(folder) = std::env::var_os("ZEPHIUM_FETCH").map(PathBuf::from) else {
+        return none();
+    };
+    let sheet = zephium_search::Sheet::new(subject);
+    let form = zephium_search::form::Form::of(&sheet, zephium_search::form::Computer::Mac);
+    let (wonders, two) = (form.wonders(&sheet), form.parts(&sheet));
+    if let Some(town) = form.clock(&sheet) {
+        let zone = zephium_host::cards::zone_of(&town);
+        let told = search::Told {
+            zone,
+            ..Default::default()
+        };
+        return (told, Looks::default());
+    }
+    if wonders.is_empty() && two.is_none() {
+        let told = search::Told {
+            sums: sums(&sheet),
+            ..Default::default()
+        };
+        return (told, Looks::default());
+    }
+    let folder = folder.join("known");
+    let (things, rows) = tokio::runtime::Handle::current().block_on(async {
+        let things = zephium_host::cards::public_things(folder.clone(), &wonders, "en").await;
+        let rows = match &two {
+            Some((two, kind)) => zephium_host::cards::public_apart(folder, two, *kind).await,
+            None => None,
+        };
+        (things, rows.unwrap_or_default())
+    });
+    for ((asked, _), thing) in wonders.iter().zip(&things) {
+        println!(
+            "{name}: {asked} is {} {:?}",
+            thing.name,
+            thing.pictures.first()
+        );
+    }
+    println!("{name}: {} rows apart", rows.0.len());
+    let urls = things
+        .iter()
+        .filter_map(|thing| thing.pictures.first()?.parse().ok());
+    let looks = pictures_at(name, urls.collect(), 720);
+    let told = search::Told {
+        things,
+        rows: rows.0,
+        by: rows.1,
+        ..search::Told::default()
+    };
+    (told, looks)
 }
 
 /// Asks, and hands back the pictures when they are to come later.
@@ -287,25 +407,38 @@ pub(in crate::shell) fn show(
         matches!(answer, zephium_search::InstantAnswer::Currency { .. })
             .then(|| (query.clone(), answer))
     });
-    let scope = bench.update(|s, _, cx| {
+    let (layer, scope) = bench.update(|s, _, cx| {
         s.field.rate = rate;
         s.begin_search(asked, cx);
         if let Some(time) = time {
             s.search.update(cx, |layer, cx| layer.set_time(time, cx));
         }
-        s.store.scope()
+        (s.search.clone(), s.store.scope())
     })?;
     let runtime = tokio::runtime::Handle::current();
     let product = bench.product.as_ref();
     let product = product.ok_or_else(|| anyhow::anyhow!("no throwaway profile"))?;
-    let open = CanvasEdit::Intent(Intent::Open {
-        content: Open::Search(query),
-        origin: Origin::Field,
-    });
+    let open = || {
+        CanvasEdit::Intent(Intent::Open {
+            content: Open::Search(query.clone()),
+            origin: Origin::Field,
+        })
+    };
     let refused = |e| anyhow::anyhow!("{e:?}");
-    let opened = runtime
-        .block_on(product.edit(scope.0, scope.1, open))
-        .map_err(refused)?;
+    // What the window saves by itself may come in between.
+    let keep = |edit: &dyn Fn() -> CanvasEdit| {
+        runtime.block_on(async {
+            for _ in 0..20 {
+                let now = product.snapshot(scope.0).await.map_err(refused)?.revision;
+                match product.edit(scope.0, now, edit()).await {
+                    Err(zephium_host::product::Error::Conflict) => {}
+                    kept => return kept.map_err(refused),
+                }
+            }
+            anyhow::bail!("{name}: others keep writing")
+        })
+    };
+    let opened = keep(&open)?;
     let card = opened.changes.iter().find_map(|change| match change {
         zephium_core::product::Change::Card(_, id) => Some(*id),
         _ => None,
@@ -314,20 +447,19 @@ pub(in crate::shell) fn show(
     let Intent::SearchFinished { results, .. } = subject.archive(card)? else {
         anyhow::bail!("nothing to keep");
     };
-    let finish = CanvasEdit::FinishSearch {
+    let finish = || CanvasEdit::FinishSearch {
         card,
         opened: opened.revision,
         title: subject.display_name(),
-        results,
+        results: results.clone(),
     };
-    runtime
-        .block_on(product.edit(scope.0, opened.revision, finish))
-        .map_err(refused)?;
+    keep(&finish)?;
     bench.settle(|_| true, |s| s.card(card).is_some())?;
     let mut looks = looks(name, &subject);
     let leads = leads(name, &subject);
+    let (told, known) = sources_say(name, &subject);
     bench.update(|s, _, cx| {
-        s.search.update(cx, |layer, cx| {
+        layer.update(cx, |layer, cx| {
             if late {
                 looks.iter().for_each(|(url, _)| layer.expect(url.clone()));
             } else {
@@ -336,16 +468,57 @@ pub(in crate::shell) fn show(
                 }
             }
         });
-        s.fill_map(card, prepared, cx);
-        s.search.update(cx, |layer, cx| {
+        s.fill_search(&layer, card, prepared, cx);
+        layer.update(cx, |layer, cx| {
             layer.finish(None, cx);
             for (page, told, image, mark) in leads {
                 let [image, mark] = [image, mark].map(|all| Some(all.into_iter().next()?.1));
                 layer.prime_told(&page, told, image, mark, cx);
             }
+            layer.wonder(cx);
+            known.iter().for_each(|(url, _)| layer.expect(url.clone()));
+            layer.know_things(told, cx);
+            for (url, image) in known {
+                layer.prime(url, image, cx);
+            }
+            // Two sentences of ours, as `ZEPHIUM_SHORT` has them, or on their
+            // way where it has none.
+            if let Ok(short) = std::env::var("ZEPHIUM_SHORT") {
+                layer.be_brief(cx);
+                if let Some(folder) = std::env::var_os("ZEPHIUM_TEXTS") {
+                    texts(&PathBuf::from(folder).join(format!("{name}.json")), layer);
+                }
+                if !short.is_empty() {
+                    layer.briefed(serde_json::from_str(&short).unwrap(), cx);
+                }
+            }
         });
     })?;
     Ok((card, looks))
+}
+
+/// Writes down what the pages say that two sentences are made of.
+fn texts(out: &std::path::Path, layer: &search::SearchLayer) {
+    let Some((question, doors)) = layer.brief_doors() else {
+        return;
+    };
+    let pages: Vec<(String, String)> = tokio::runtime::Handle::current().block_on(async {
+        let reader = zephium_host::cards::public_pictures().await;
+        let reader = reader.with_films(true);
+        let mut all = Vec::new();
+        for page in doors {
+            let text = match &page.door {
+                Some(door) => reader.text(door).await.unwrap_or_default(),
+                None => String::new(),
+            };
+            println!("{}: {} bytes", page.title, text.len());
+            let text = if text.is_empty() { page.passage } else { text };
+            all.push((page.title, text));
+        }
+        all
+    });
+    let asked = serde_json::json!({ "question": question, "pages": pages });
+    std::fs::write(out, asked.to_string()).unwrap();
 }
 
 /// A search from its words to its last picture, and with every third
@@ -400,7 +573,7 @@ pub(super) fn ordinary(shots: &mut Shots) -> anyhow::Result<()> {
 }
 
 /// Two searches beside each other: the field for the second one, both, one of
-/// them alone, and the line they fold to.
+/// them alone, and all of it from far.
 pub(super) fn both(shots: &mut Shots) -> anyhow::Result<()> {
     still(shots)?;
     let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
@@ -413,24 +586,75 @@ pub(super) fn both(shots: &mut Shots) -> anyhow::Result<()> {
             .update(|s, w, cx| s.compare_in_field(card, w, cx))?;
         shots.take(&format!("{one}-2-field"))?;
         shots.bench.update(|s, w, cx| {
-            s.search.update(cx, |layer, _| layer.compare_next());
+            s.compare_next(cx);
             s.field.close(w, cx);
         })?;
         ask(shots.bench, other, None)?;
         shots.take(&format!("{one}-3-both"))?;
         shots.bench.update(|s, _, cx| {
-            s.search.update(cx, |layer, cx| layer.look_at(0, cx));
+            s.search.update(cx, |layer, cx| layer.look_at(1, cx));
         })?;
         shots.take(&format!("{one}-4-alone"))?;
         shots.bench.update(|s, _, cx| {
-            s.search.update(cx, |layer, cx| {
-                layer.back_to_both(cx);
-                layer.fold(cx);
-            });
+            s.search.update(cx, |layer, cx| layer.back_to_both(cx));
+            s.show_all(cx);
         })?;
-        shots.take(&format!("{one}-5-folded"))?;
+        shots.take(&format!("{one}-5-far"))?;
     }
     Ok(())
+}
+
+/// One search is carried onto another, and is held against it.
+pub(super) fn together(shots: &mut Shots) -> anyhow::Result<()> {
+    still(shots)?;
+    let only = std::env::var("ZEPHIUM_ASKED").unwrap_or_default();
+    let names: Vec<_> = only.split(',').collect();
+    let first = ask(shots.bench, names[0], None)?;
+    let second = ask(shots.bench, names[1], None)?;
+    let [to, from] = shots.bench.update(|s, _, cx| {
+        let at = [first, second].map(|id| s.rows.laid.things[&crate::shell::canvas_id(id)]);
+        let all = at[0].union(at[1]);
+        let far = crate::shell::camera::fit(all, s.area(), 0.05, 1.);
+        s.canvas.update(cx, |c, cx| c.set_camera(far, cx));
+        let canvas = s.canvas.read(cx);
+        [first, second].map(|id| {
+            let layers = s.searches.iter().map(|stander| stander.layer.read(cx));
+            let mut names = layers.filter(|layer| layer.card() == Some(id));
+            let name = names.find_map(|layer| layer.a_name()).expect("it is there");
+            let at = canvas.camera().screen(name, canvas.viewport());
+            gpui::point(gpui::px(at.x), gpui::px(at.y))
+        })
+    })?;
+    shots.rest()?;
+    shots.take("01-apart")?;
+    let goes = |shots: &mut Shots, from: gpui::Point<gpui::Pixels>, to, step: &str| {
+        let to: gpui::Point<gpui::Pixels> = to;
+        for n in 1..=10 {
+            let part = n as f32 / 10.;
+            let at = from + gpui::point((to.x - from.x) * part, (to.y - from.y) * part);
+            super::tools::carry(shots, at)?;
+            shots.film(&format!("{step}-{n:02}"), 1)?;
+        }
+        anyhow::Ok(())
+    };
+    // Carried over it, and let go elsewhere.
+    super::tools::hand(shots, from, true)?;
+    goes(shots, from, to, "02-goes")?;
+    shots.rest()?;
+    shots.take("02-over")?;
+    let free = gpui::point(to.x * 1.4, from.y * 1.08);
+    goes(shots, to, free, "03-leaves")?;
+    super::tools::hand(shots, free, false)?;
+    shots.film("04-grows", 24)?;
+    shots.rest()?;
+    shots.take("04-there")?;
+    // And let go on it.
+    super::tools::hand(shots, free, true)?;
+    goes(shots, free, to, "05-back")?;
+    super::tools::hand(shots, to, false)?;
+    shots.point(gpui::Point::default())?;
+    shots.rest()?;
+    shots.take("06-held")
 }
 
 /// Pages chosen with the keyboard, one of them pointed at, and what is kept
@@ -746,8 +970,6 @@ fn open_at(
         bench.update(|s, _, cx| {
             s.pages.borrow_mut().pictures.insert(card, large);
             s.board.borrow_mut().media.set_picture(card, small, cx);
-            let seen = crate::shell::board::face::Seen::of(card, &s.board.borrow());
-            s.search.update(cx, |l, _| l.page_comes = seen);
         })?;
     }
     Ok(card)
@@ -807,8 +1029,7 @@ pub(super) fn opened(shots: &mut Shots) -> anyhow::Result<()> {
             ask(shots.bench, &next, None)?;
             shots.take(&format!("{name}-6"))?;
             shots.bench.update(|s, _, cx| {
-                s.search.update(cx, |l, cx| l.open_past(cx));
-                s.show_search(cx);
+                s.go_to_search(card, cx);
             })?;
             shots.take(&format!("{name}-7"))?;
             continue;
@@ -836,6 +1057,8 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
     let frames = frames.and_then(|n| n.parse().ok()).unwrap_or(24);
     let of = match press.as_str() {
         "Videos" => Grow::Videos,
+        "News" => Grow::News,
+        "Shops" => Grow::Shops,
         _ => Grow::Images,
     };
     for name in only.split(',').filter(|name| !name.is_empty()) {
@@ -882,13 +1105,29 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
             println!("{name}: no wall");
             continue;
         };
-        let file = captures().join("tabs").join(format!("{name}-images.wall"));
-        if let (Grow::Images, Ok(tab)) = (of, std::fs::read_to_string(file)) {
+        let tab = match of {
+            Grow::Images => {
+                let file = captures().join("tabs").join(format!("{name}-images.wall"));
+                let tab = std::fs::read_to_string(file).ok();
+                tab.map(|tab| (Saved(format!("<main></main>{tab}"), None), Kind::Image))
+            }
+            Grow::News => {
+                let file = std::fs::read(captures().join(format!("{name}.news.json"))).ok();
+                let tab = file.and_then(|f| serde_json::from_slice::<serde_json::Value>(&f).ok());
+                tab.and_then(|tab| {
+                    let html = tab["snapshot"].as_str()?;
+                    let html = html.trim_start_matches(|c: char| c.is_ascii_digit());
+                    Some((Saved(String::new(), Some(with_marks(html))), Kind::News))
+                })
+            }
+            _ => None,
+        };
+        if let Some((tab, kind)) = tab {
             let page = HiddenPage {
-                reader: &Saved(format!("<main></main>{tab}"), None),
+                reader: &tab,
                 engine: original.engine().unwrap_or(SearchEngine::Google),
             };
-            let spread = page.spread(&original, zephium_search::Kind::Image);
+            let spread = page.spread(&original, kind);
             let (spread, subject) = tokio::runtime::Handle::current().block_on(spread)?;
             let urls = spread.pieces.iter().take(60);
             let urls = urls.filter_map(|p| Some(p.picture.as_ref()?.url.clone()));
@@ -900,7 +1139,7 @@ pub(super) fn wall(shots: &mut Shots) -> anyhow::Result<()> {
                         layer.prime(url, image, cx);
                     }
                     let found = search::reads::Prepared::new(subject);
-                    layer.fill_wall(ticket, Some((spread.pieces, found)), cx);
+                    layer.fill_wall(ticket, Ok((spread.pieces, found)), cx);
                 });
             })?;
             shots.take(&format!("{name}-4"))?;
@@ -1008,9 +1247,6 @@ pub(super) fn day(shots: &mut Shots) -> anyhow::Result<()> {
     }
     shots.bench.update(|s, _, cx| s.show_search(cx))?;
     shots.take("open")?;
-    shots.bench.update(|s, _, cx| {
-        s.search.update(cx, |layer, cx| layer.fold(cx));
-    })?;
     shots.bench.update(|s, _, cx| s.show_all(cx))?;
-    shots.take("folded")
+    shots.take("far")
 }

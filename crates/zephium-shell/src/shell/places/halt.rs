@@ -3,7 +3,7 @@
 
 use gpui::{
     div, AnyElement, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    Styled,
+    SharedString, Styled,
 };
 use zephium_core::ports::engine::{NavigationBlockReason as Block, NavigationFailureReason as Why};
 use zephium_ui::parts::{Button, ButtonKind, Halt, Tone};
@@ -14,6 +14,7 @@ use super::act;
 use crate::model::CardId;
 use crate::shell::ask::{Answer, Asking, Question};
 use crate::shell::{Command, Shell};
+use zephium_host::contract::PageState;
 
 /// A stopped page the person went back from, while the page before it is
 /// still there.
@@ -215,6 +216,63 @@ impl Shell {
         self.everyday.halt.proxy_notice.get() == Some(id)
     }
 
+    /// Whether it went through the proxy and may have failed for that.
+    fn through_proxy(&self, page: &PageState) -> bool {
+        self.store.state.settings.value.proxy().is_some()
+            && matches!(
+                page.failure,
+                None | Some(
+                    Why::Offline
+                        | Why::HostNotFound
+                        | Why::Unreachable
+                        | Why::TimedOut
+                        | Why::Other
+                )
+            )
+    }
+
+    /// What is told about a page that did not come.
+    fn tells(&self, page: &PageState, own: bool, host: &str) -> Told {
+        if own {
+            Told {
+                sign: Sign::Wrong,
+                tone: Tone::Plain,
+                name: "This page couldn’t be opened".into(),
+                about: format!("It belongs to {host}, an extension. Try it again."),
+                first: Do::Again,
+                then: Some(Do::Back),
+            }
+        } else if self.through_proxy(page) {
+            Told {
+                sign: Sign::Offline,
+                tone: Tone::Plain,
+                name: "Couldn’t open this page through the proxy".into(),
+                about: "Check the proxy address and your connection, then try again.".into(),
+                first: Do::Again,
+                then: Some(Do::Back),
+            }
+        } else {
+            told(page.failure, host)
+        }
+    }
+
+    /// The same in one line, for where the page stands on the canvas.
+    pub(crate) fn halted(&self, id: CardId, page: &PageState) -> Option<SharedString> {
+        if !page.failed || page.loading {
+            return None;
+        }
+        let known = Some(page.url.as_str()).filter(|url| !url.is_empty());
+        let address = page.refused.as_deref().or(known);
+        let address = address.or_else(|| self.store.address(id))?;
+        let own = zephium_core::navigation::extension_page(address).is_some();
+        let host = crate::media::site(address).unwrap_or_default();
+        let host = match own {
+            true => self.board.borrow().site_words(&host).to_string(),
+            false => host,
+        };
+        Some(self.tells(page, own, &host).name.into())
+    }
+
     /// Over the place of a page that has nothing to show, and the room it
     /// takes from the page.
     pub(in crate::shell) fn render_stopped(
@@ -306,38 +364,8 @@ impl Shell {
             {
                 return None;
             }
-            let through_proxy = self.store.state.settings.value.proxy().is_some()
-                && matches!(
-                    page.failure,
-                    None | Some(
-                        Why::Offline
-                            | Why::HostNotFound
-                            | Why::Unreachable
-                            | Why::TimedOut
-                            | Why::Other
-                    )
-                );
-            let told = if own {
-                Told {
-                    sign: Sign::Wrong,
-                    tone: Tone::Plain,
-                    name: "This page couldn’t be opened".into(),
-                    about: format!("It belongs to {host}, an extension. Try it again."),
-                    first: Do::Again,
-                    then: Some(Do::Back),
-                }
-            } else if through_proxy {
-                Told {
-                    sign: Sign::Offline,
-                    tone: Tone::Plain,
-                    name: "Couldn’t open this page through the proxy".into(),
-                    about: "Check the proxy address and your connection, then try again.".into(),
-                    first: Do::Again,
-                    then: Some(Do::Back),
-                }
-            } else {
-                told(page.failure, &host)
-            };
+            let through_proxy = self.through_proxy(&page);
+            let told = self.tells(&page, own, &host);
             let may_continue = page.list_stop().is_some()
                 && self.pages.borrow().main.as_ref().is_some_and(|m| {
                     let m = m.borrow();

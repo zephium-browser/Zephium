@@ -4,11 +4,6 @@ use crate::moments;
 pub(super) use projection::rows;
 use zephium_core::product as p;
 
-fn valid_camera(camera: &Camera) -> bool {
-    camera.zoom_milli > 0
-        && zephium_core::work::environment::valid_work_coordinates(camera.x, camera.y)
-}
-
 pub(super) struct Worker {
     private: bool,
     service: Product,
@@ -40,6 +35,7 @@ impl Publisher {
             levels: profile.zoom.feed(),
             lists: profile.lists.subscribe(),
             sites: profile.controls.feed(),
+            looks: profile.looks.feed(),
             extensions: profile.extensions.feed(),
             downloads: profile.downloads.feed(),
             credentials: profile.credentials.feed(),
@@ -219,7 +215,7 @@ impl Window {
                 .workspace
                 .zip(
                     camera
-                        .filter(valid_camera)
+                        .filter(Camera::is_valid)
                         .filter(|_| Some(scope) == desired),
                 )
                 .into_iter()
@@ -261,9 +257,11 @@ impl Window {
                 app_views: profile.app_views.clone(),
                 temporary: profile.temporary(),
                 export_store: Arc::downgrade(&profile.store),
+                aside: super::library::Aside::here(),
                 downloaded: Arc::downgrade(&profile.downloads),
                 credentials: Arc::downgrade(&profile.credentials),
                 passwords: profile.passwords.line(),
+                looks: (profile.looks.line(), profile.looks.feed()),
                 system: profile.system.clone(),
                 issued,
                 service,
@@ -320,6 +318,7 @@ impl Worker {
             workspace: scope.workspace,
             revision: state.revision,
             preview: None,
+            earlier: None,
             #[cfg(feature = "measure")]
             timing: None,
         };
@@ -341,7 +340,7 @@ impl Worker {
                         .await
                         .map_err(|_| Error::Unavailable)?
                         .map_err(|_| Error::Invalid)?;
-                    Ask::Media(name, bytes, (0, 0))
+                    Ask::Media(name, bytes, (0, 0), None)
                 }
             };
             self.switch(state, self.sidebar, Intent::Today, committed)
@@ -358,6 +357,18 @@ impl Worker {
                     return Err(Error::Conflict);
                 }
                 self.visible(state, ids).await?;
+            }
+            Ask::AsItWas(at) => {
+                let (tell, told) = tokio::sync::oneshot::channel();
+                let look = CanvasEdit::AsItWas(
+                    at,
+                    Box::new(move |was| {
+                        let _ = tell.send(was);
+                    }),
+                );
+                self.service.edit(scope, state.revision, look).await?;
+                let was = told.await.map_err(|_| Error::Unavailable)?;
+                done.earlier = Some(Box::new(was));
             }
             Ask::Peek(w) => {
                 let ws = state
@@ -465,7 +476,7 @@ impl Worker {
                     .await?
             }
             Ask::Edit(Intent::Camera(camera)) if self.slot != 0 => {
-                if !valid_camera(&camera) {
+                if !camera.is_valid() {
                     return Err(Error::Invalid);
                 }
                 let workspace = scope.workspace.ok_or(Error::Missing)?;
@@ -580,12 +591,15 @@ impl Worker {
                     ask,
                     Ask::Reorder { .. }
                         | Ask::Undo
+                        | Ask::Redo
+                        | Ask::GoBackTo(_)
+                        | Ask::TakeBackRun(_)
                         | Ask::BringBack(_)
                         | Ask::RemoveWorkspace(_)
                         | Ask::RestoreWorkspace(_)
                         | Ask::DropInto(..)
                         | Ask::TakeIn(..)
-                        | Ask::Edit(Intent::Move { .. })
+                        | Ask::Edit(Intent::Move { .. } | Intent::Gather { .. })
                 );
                 let edit = match ask {
                     Ask::Edit(Intent::Open {
@@ -695,7 +709,8 @@ impl Worker {
                     }
                     Ask::Planner(_, edit) => CanvasEdit::Planner(edit),
                     Ask::Edit(intent) => CanvasEdit::Intent(intent),
-                    Ask::DropText(text, bounds) => CanvasEdit::DropText(text, bounds),
+                    Ask::DropText(text, bounds, from) => CanvasEdit::DropText(text, bounds, from),
+                    Ask::Paper(text) => CanvasEdit::Paper(text),
                     Ask::KeepNote(answer, text) => CanvasEdit::KeepNote(answer, text),
                     Ask::Compare(cards, on) => CanvasEdit::Compare(cards, on),
                     Ask::Note {
@@ -717,9 +732,13 @@ impl Worker {
                     Ask::Remove(ids) if self.private => CanvasEdit::RemovePrivate(ids),
                     Ask::Remove(ids) => CanvasEdit::Remove(ids),
                     Ask::Undo => CanvasEdit::Undo,
+                    Ask::Redo => CanvasEdit::Redo,
+                    Ask::GoBackTo(at) => CanvasEdit::GoBackTo(at),
+                    Ask::TakeBackRun(run) => CanvasEdit::TakeBackRun(run),
+                    Ask::Used(card) => CanvasEdit::Used(card),
                     Ask::BringBack(ids) => CanvasEdit::BringBack(ids),
                     Ask::Place(moves) => CanvasEdit::Place(moves),
-                    Ask::Grow(id, height) => CanvasEdit::Grow(id, height),
+                    Ask::Grow(id, size) => CanvasEdit::Grow(id, size),
                     Ask::TakeIn(cards, name) => CanvasEdit::TakeIn(cards, name),
                     Ask::Visit(card, changed) => CanvasEdit::Visit { card, changed },
                     Ask::Document(path, center, replace) => {
@@ -738,10 +757,11 @@ impl Worker {
                                 .ok_or(Error::Invalid)?;
                         CanvasEdit::Document(document, center, replace)
                     }
-                    Ask::Media(name, bytes, center) => CanvasEdit::Media {
+                    Ask::Media(name, bytes, center, from) => CanvasEdit::Media {
                         name,
                         bytes,
                         center,
+                        from,
                     },
                     Ask::Reorder { workspace, to } => CanvasEdit::Reorder { workspace, to },
                     Ask::RemoveWorkspace(w) | Ask::RestoreWorkspace(w) => {
@@ -755,6 +775,7 @@ impl Worker {
                     Ask::Set(_)
                     | Ask::ResetSiteZoom(_)
                     | Ask::Site(_)
+                    | Ask::Look(_)
                     | Ask::Extension(_)
                     | Ask::Download(_)
                     | Ask::CheckUpdates
@@ -772,11 +793,13 @@ impl Worker {
                     | Ask::Position(..)
                     | Ask::Visible(_)
                     | Ask::Peek(_)
+                    | Ask::AsItWas(_)
                     | Ask::Enter(_)
                     | Ask::NewSpace(_)
                     | Ask::Today(_) => return Err(Error::Invalid),
                 };
                 let making = matches!(edit, CanvasEdit::App(AppAction::Make(_)));
+                let takes_back = matches!(edit, CanvasEdit::Undo);
                 let showing = match &edit {
                     CanvasEdit::App(AppAction::Show(id) | AppAction::Home(id)) => Some(*id),
                     _ => None,
@@ -799,9 +822,20 @@ impl Worker {
                         None
                     }
                 });
-                // Recover a missed projection without replaying a committed edit.
-                if self.patch(state, op).await.is_err() || (menu && self.menu(state).await.is_err())
+                // What made the workspace in front was taken back, so there is
+                // none any more.
+                let here = scope.workspace.map(Change::Workspace);
+                let is_unmade = takes_back
+                    && here.is_some_and(|here| op.changes.contains(&here))
+                    && self.load(scope).await.is_err();
+                if is_unmade {
+                    self.switch(state, scope.space, Intent::Today, committed)
+                        .await?;
+                    done.workspace = state.canvas.scope.workspace;
+                } else if self.patch(state, op).await.is_err()
+                    || (menu && self.menu(state).await.is_err())
                 {
+                    // Recover a missed projection without replaying a committed edit.
                     *state = self.load(state.canvas.scope).await?;
                 }
                 if making {
@@ -833,8 +867,8 @@ impl Worker {
         let retryable = cmd.ask.retryable();
         // One-shot payloads can be large. Move them, never duplicate them.
         let ask = match &mut cmd.ask {
-            Ask::Media(name, bytes, center) => {
-                Ask::Media(std::mem::take(name), std::mem::take(bytes), *center)
+            Ask::Media(name, bytes, center, from) => {
+                Ask::Media(std::mem::take(name), std::mem::take(bytes), *center, *from)
             }
             other => other.clone(),
         };
@@ -995,6 +1029,7 @@ impl Worker {
                 Ok(())=changes.levels.changed()=>{queue.signal();continue;}
                 Ok(())=changes.lists.changed()=>{queue.signal();continue;}
                 Ok(())=changes.sites.changed()=>{queue.signal();continue;}
+                Ok(())=changes.looks.changed()=>{queue.signal();continue;}
                 Ok(())=changes.extensions.changed()=>{queue.signal();continue;}
                 Ok(())=changes.downloads.changed()=>{queue.signal();continue;}
                 Ok(())=changes.credentials.changed()=>{queue.signal();continue;}
@@ -1043,7 +1078,12 @@ impl Worker {
                             } else {
                                 None
                             };
-                            let result = book.apply(entry.scope, entry.base,ask).await;
+                            // An answer goes to where it was asked.
+                            let scope = match &ask {
+                                RunAsk::Reply(key, _) => key.scope(),
+                                _ => entry.scope,
+                            };
+                            let result = book.apply(scope, entry.base,ask).await;
                             (entry, result)
                         });
                         continue;
@@ -1081,6 +1121,7 @@ impl Worker {
                             workspace: entry.scope.workspace,
                             revision: state.revision,
                             preview: None,
+                            earlier: None,
                             #[cfg(feature = "measure")]
                             timing: None,
                         }),

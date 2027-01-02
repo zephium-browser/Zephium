@@ -214,14 +214,15 @@ async fn a_person_typing_wins_over_an_agent_and_one_failure_is_not_forever() {
     // truncated PNG exercises the decoder refusal that this test needs.
     done(
         &mut link,
-        Ask::Media("image/png".into(), b"no".to_vec(), (0, 0)),
+        Ask::Media("image/png".into(), b"no".to_vec(), (0, 0), None),
     )
     .await;
     assert!(matches!(
         link.ask(Ask::Media(
             "image/png".into(),
             b"\x89PNG\r\n\x1a\n".to_vec(),
-            (0, 0)
+            (0, 0),
+            None,
         ))
         .settled
         .await,
@@ -425,6 +426,29 @@ async fn a_submission_after_handoff_is_refused_and_makes_the_close_unclean() {
 }
 
 #[tokio::test]
+async fn an_answer_seen_while_it_closes_leaves_the_close_clean() {
+    let (_temp, profile, mut link, writer) = open().await;
+    let task = written(Owner::Agent);
+    done(
+        &mut link,
+        Ask::Edit(Intent::SaveTask(Box::new(task.clone()))),
+    )
+    .await;
+    // Another window saw it first, and this one doesn't know yet. The writer
+    // has its turn only once the queue closes.
+    let scope = link.current().canvas.scope;
+    let ask = Ask::Edit(Intent::Reviewed(task.id));
+    let seen = writer.queue.push(scope, None, ask, None, true);
+    assert!(writer.finish().await);
+    assert!(matches!(
+        seen.settled.await,
+        Ok(Outcome::Refused(Refusal::Invalid))
+    ));
+    drop(link);
+    assert!(profile.close().await);
+}
+
+#[tokio::test]
 async fn a_refused_position_or_edit_after_the_save_barrier_fails_close() {
     let (_temp, profile, mut link, writer) = open().await;
     let card = done(&mut link, page()).await.card.unwrap();
@@ -526,6 +550,7 @@ async fn queued_edits_are_durable_before_the_window_receiver_drains() {
                 name: "sample.png".into(),
                 bytes: bytes.clone(),
                 center: (10, 20),
+                from: None,
             },
         )
         .await
@@ -540,6 +565,7 @@ async fn queued_edits_are_durable_before_the_window_receiver_drains() {
         x: 45,
         y: -12,
         zoom_milli: 850,
+        at: None,
     };
     let bounds = Bounds {
         x: 398,
@@ -746,6 +772,53 @@ async fn refused(link: &Window, ask: Ask) {
         link.ask(ask).settled.await,
         Ok(Outcome::Refused(Refusal::Scope))
     ));
+}
+
+/// Only an answer goes to another workspace, and only while it is waited for.
+#[tokio::test]
+async fn a_run_elsewhere_hears_an_answer_only_while_it_asks() {
+    use crate::cards::runs::{Asks, Key, Reply, RunAsk};
+    let (_temp, profile, link, writer) = open().await;
+    let mut frame = (**link.current()).clone();
+    let key = Key {
+        profile: frame.canvas.scope.profile,
+        space: frame.canvas.scope.space,
+        workspace: WorkspaceId::generate(),
+        run: ResourceId::generate(),
+    };
+    let through =
+        |frame: &Frame, ask| crate::door::window(link.queue.id, frame, &Ask::Run(ask), None);
+    let asks = Asks {
+        question: "Which evening?".into(),
+        answers: vec!["Friday".into(), "Saturday".into()],
+        said: None,
+    };
+    let to = |key, asks: Option<&Asks>| {
+        let words = "Friday".into();
+        let to = asks.cloned();
+        RunAsk::Reply(key, Reply { words, to })
+    };
+    let answer = |key| to(key, Some(&asks));
+    assert!(!through(&frame, answer(key)));
+    Arc::make_mut(&mut frame.attention)
+        .asked
+        .insert(key.run, (key, asks.clone()));
+    assert!(through(&frame, answer(key)));
+    // It may have asked something else since they looked.
+    let other = Asks {
+        question: "Which day do you leave?".into(),
+        ..asks.clone()
+    };
+    assert!(!through(&frame, to(key, Some(&other))));
+    assert!(!through(&frame, to(key, None)));
+    assert!(!through(&frame, RunAsk::Stop(key)));
+    let elsewhere = Key {
+        workspace: WorkspaceId::generate(),
+        ..key
+    };
+    assert!(!through(&frame, answer(elsewhere)));
+    assert!(writer.finish().await);
+    assert!(profile.close().await);
 }
 
 #[tokio::test]
@@ -1075,7 +1148,7 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     let bytes = png.into_inner();
     let card = done(
         &mut link,
-        Ask::Media("map.png".into(), bytes.clone(), (0, 0)),
+        Ask::Media("map.png".into(), bytes.clone(), (0, 0), None),
     )
     .await
     .card
@@ -1110,6 +1183,8 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
                 run,
                 state: TaskState::Done,
                 result: Some(ResultBoard {
+                    shows: vec![],
+                    came: None,
                     summary: "Take the ferry".into(),
                     picture: Some(picture),
                     pieces: vec![],
@@ -1140,8 +1215,13 @@ async fn today_follows_a_result_into_another_space_and_remembers_leaving_and_qui
     done(&mut link, Ask::Enter(workspace)).await;
     assert_eq!(link.current().places.space, work.space);
     done(&mut link, Ask::Edit(Intent::Reviewed(run))).await;
+    // No news any more, and what came of it can still be looked at. Only by
+    // the run it belongs to.
     assert!(!link.current().attention.outcomes.contains_key(&run));
-    assert!(link.outcome_picture(run).await.is_err());
+    assert_eq!(link.current().attention.past[&run].picture, Some(picture));
+    assert_eq!(link.outcome_picture(run).await.unwrap(), bytes);
+    assert!(link.outcome_picture(picture).await.is_err());
+    assert!(link.outcome_picture(7.into()).await.is_err());
     done(&mut link, Ask::Edit(Intent::CreateWorkspace("Last".into()))).await;
     let last = link.current().canvas.workspace.id;
     assert!(!link.current().places.visits.contains_key(&last));
@@ -1189,6 +1269,7 @@ async fn windows_share_cards_and_keep_separate_drafts_even_when_the_queue_is_ful
         x: -123,
         y: 36,
         zoom_milli: 850,
+        at: Some(zephium_core::product::Landmark { card, x: -40, y: 8 }),
     };
     done(&mut b, Ask::Edit(Intent::Camera(camera))).await;
     assert_ne!(a.advance().canvas.workspace.camera, camera);
@@ -2186,13 +2267,13 @@ async fn clearing_history_also_forgets_the_pages_closed_in_that_time() {
     assert!(link.keep_page_picture(url(), picture).await);
     let (start, end) = (now - 60, now + 60);
     ask(HistoryAsk::Range { start, end }).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
     assert!(settles(&mut link, 0).await);
     ask(HistoryAsk::Restore).await;
     assert!(settles(&mut link, 1).await);
     assert!(link.keep_page_picture(url(), picture).await);
     ask(HistoryAsk::Clear).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
     assert!(settles(&mut link, 0).await);
     assert!(writer.finish().await);
 }
@@ -2277,12 +2358,15 @@ async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     // Not taken again on every visit.
     assert!(!link.keep_page_picture(url(), || panic!()).await);
     link.forget_pictures(vec![url()]).await;
-    let kept = link.page_picture(url()).await.unwrap();
-    assert_eq!(kept.dimensions(), (480, 350));
+    let kept = link.page_picture(url(), PAGE_WIDE).await.unwrap();
+    // As large as it was seen, and no larger than somebody asks for.
+    assert_eq!(kept.dimensions(), (960, 700));
+    let small = link.page_picture(url(), 480).await.unwrap();
+    assert_eq!(small.dimensions(), (480, 350));
     ask(BookmarkAsk::Remove(row)).await;
     assert_eq!(*profile.bookmarks.latest().value.gone, [url()]);
     link.forget_pictures(vec![url()]).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
 
     let card = done(&mut link, page()).await.card.unwrap();
     let item = link.current().canvas.positions[&card].0;
@@ -2290,17 +2374,76 @@ async fn a_picture_is_kept_of_a_page_somebody_has_and_goes_with_it() {
     // Closed, it can still be brought back, and has its picture then.
     done(&mut link, Ask::Remove(vec![card])).await;
     link.forget_pictures(vec![url()]).await;
-    assert!(link.page_picture(url()).await.is_some());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_some());
     done(&mut link, Ask::Undo).await;
     // It goes with the data of its site and with the history.
     link.forget_site_pictures("example.org".into()).await;
-    assert!(link.page_picture(url()).await.is_none());
+    assert!(link.page_picture(url(), PAGE_WIDE).await.is_none());
     let at = PagePosition {
         scroll: 721,
         zoom_percent: 100,
     };
     done(&mut link, Ask::Position(item, url(), at)).await;
     assert_eq!(link.position_of(url()).await, Some(at));
+    assert!(writer.finish().await);
+}
+
+/// Waits on a thread that knows no runtime, as the ones behind a window do.
+async fn outside<T: Send + 'static>(asked: impl Future<Output = T> + Send + 'static) -> T {
+    struct Wakes(std::thread::Thread);
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let (done, waits) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let wakes = Arc::new(Wakes(std::thread::current())).into();
+        let mut asked = std::pin::pin!(asked);
+        let mut cx = std::task::Context::from_waker(&wakes);
+        let told = loop {
+            match asked.as_mut().poll(&mut cx) {
+                std::task::Poll::Ready(told) => break told,
+                std::task::Poll::Pending => std::thread::park(),
+            }
+        };
+        let _ = done.send(told);
+    });
+    waits.await.expect("it ended on that thread")
+}
+
+#[tokio::test]
+async fn what_a_window_is_asked_may_be_waited_for_from_anywhere() {
+    use crate::bookmarks::BookmarkAsk;
+    let (_temp, profile, mut link, writer) = open().await;
+    let url = || "https://example.org/".to_owned();
+    let picture = || image::RgbaImage::from_pixel(960, 700, [9; 4].into());
+    let card = done(&mut link, page()).await.card.unwrap();
+    let found = move || vec![("One".to_owned(), Some(url()), picture())];
+    assert!(outside(link.keep_found(card, found)).await);
+    assert_eq!(outside(link.found_pictures(card)).await.len(), 1);
+
+    // A bookmark that is removed, of a page that stands nowhere else.
+    let other = || "https://example.net/".to_owned();
+    let add = BookmarkAsk::Add {
+        parent: None,
+        title: String::new(),
+        url: other(),
+    };
+    let ask = async |ask| profile.bookmarks.ask(ask).unwrap().await.unwrap().unwrap();
+    ask(add).await;
+    let row = profile.bookmarks.latest().value.rows[0].id;
+    assert!(outside(link.keep_page_picture(other(), move || Some(picture()))).await);
+    assert!(outside(link.page_picture(other(), PAGE_WIDE))
+        .await
+        .is_some());
+    ask(BookmarkAsk::Remove(row)).await;
+    outside(link.forget_pictures(vec![other()])).await;
+    assert!(outside(link.page_picture(other(), PAGE_WIDE))
+        .await
+        .is_none());
+    assert!(outside(link.unchecked_pages(i64::MAX, 5)).await.is_empty());
     assert!(writer.finish().await);
 }
 

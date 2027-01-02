@@ -68,7 +68,7 @@ impl Shell {
             SettingRow::new("startup", self.tr("When you start Zephium"))
                 .about(match chosen {
                     0 => "The page you had open comes back.",
-                    1 => "The canvas of the workspace you were in.",
+                    1 => "Your workspace, with no page open.",
                     _ => "The same pages open every time.",
                 })
                 .control(
@@ -112,7 +112,7 @@ impl Shell {
                     .collect::<Vec<_>>()
                     .join("\n");
                 if !P::StartupPages.spec().accepts(&list) {
-                    this.notice("Choose up to ten different pages.", cx);
+                    this.notice("Up to ten pages.", cx);
                     return false;
                 }
                 this.save_startup(now, list, Some((handle, words)), cx);
@@ -154,14 +154,14 @@ impl Shell {
             );
         }
         let row = SettingRow::new("startup-pages", "Pages to start with")
-            .about("Up to ten addresses.")
+            .about("Up to ten.")
             .control(
                 div()
                     .flex()
                     .items_center()
                     .gap(space::s8())
                     .child(
-                        Button::new("save-open", "Add what’s open")
+                        Button::new("save-open", "Add open pages")
                             .kind(ButtonKind::Bare)
                             .on_press(act(cx, |this, _, cx| this.add_workspace_pages(cx))),
                     )
@@ -202,8 +202,8 @@ impl Shell {
             cx,
         );
         let about = match self.keys_of("nav.home") {
-            Some(keys) => format!("Where {keys} takes you. Empty is the canvas."),
-            None => "Where Go Home takes you. Empty is the canvas.".to_owned(),
+            Some(keys) => format!("Opens with {keys}. Leave empty for the canvas."),
+            None => "Leave empty for the canvas.".to_owned(),
         };
         (
             "home page address go home".into(),
@@ -292,7 +292,7 @@ impl Shell {
         if before == pages.len() {
             self.notice(
                 if before == MAX_STARTUP_PAGES {
-                    "You can keep up to ten startup pages."
+                    "Up to ten pages."
                 } else {
                     "No new pages in this workspace."
                 },
@@ -326,7 +326,7 @@ impl Shell {
         let chips: Vec<_> = chips.collect();
         Some((
             words,
-            SettingRow::new("site-levels", "Sites with their own size")
+            SettingRow::new("site-levels", "Zoomed sites")
                 .under(div().flex().flex_wrap().gap(space::s6()).children(chips))
                 .into_any_element(),
         ))
@@ -355,7 +355,7 @@ impl Shell {
                     "import-browser",
                     "Import from Zephium 1.0 or another browser",
                 )
-                .about("Review profiles, bookmarks and history before importing.")
+                .about("You choose what to import.")
                 .control(
                     Button::new("bring-settings", "Import…")
                         .on_press(act(cx, |this, _, cx| this.show_bringing(cx))),
@@ -365,9 +365,7 @@ impl Shell {
             (
                 "export bookmarks history html csv backup".into(),
                 SettingRow::new("export-data", "Export")
-                    .about(
-                        "A file other browsers can read. Keep it safe: so can anybody who has it.",
-                    )
+                    .about("Saves a file other browsers can open. Anyone with it can read it.")
                     .control(export)
                     .into_any_element(),
             ),
@@ -494,7 +492,7 @@ impl Shell {
             (
                 Erase::Cache,
                 "Cached files",
-                "Pages may take longer to load next time.",
+                "Pages may load slower once.",
                 "cache images files",
             ),
             (
@@ -509,7 +507,74 @@ impl Shell {
                 .control(kind.menu(title, detail, cx));
             rows.push((format!("clear remove {terms}"), row.into_any_element()));
         }
+        rows.push(self.quit_row(cx));
         rows
+    }
+
+    /// What goes by itself whenever the app quits.
+    fn quit_row(&self, cx: &Context<Self>) -> Row {
+        const KINDS: [(&str, &str, &str); 4] = [
+            ("history", "History", "history"),
+            ("cookies", "Cookies and site data", "cookies"),
+            ("cache", "Cached files", "cached files"),
+            ("downloads", "Download history", "downloads"),
+        ];
+        let kept = self.word(P::ClearOnQuit, "");
+        let on = |kind: &str| kept.lines().any(|line| line == kind);
+        let chosen: Vec<_> = KINDS.iter().filter(|(kind, ..)| on(kind)).collect();
+        let now = match chosen.as_slice() {
+            [] => "Nothing".to_owned(),
+            [one] => one.1.to_owned(),
+            all if all.len() == KINDS.len() => "Everything".to_owned(),
+            all => format!("{} kinds", all.len()),
+        };
+        let items = KINDS.iter().enumerate().map(|(n, (kind, name, _))| {
+            let next = KINDS
+                .iter()
+                .filter(|(one, ..)| on(one) != (one == kind))
+                .map(|(one, ..)| *one)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let item = MenuItem::new(("quit-clears", n), *name)
+                .on_press(act(cx, move |this, _, cx| {
+                    this.set(P::ClearOnQuit, V::Text(next.clone()), cx)
+                }));
+            match on(kind) {
+                true => item.ticked(),
+                false => item,
+            }
+        });
+        let menu = Menu::new("quit-menu", size::kept() * 1.9).group(items.collect());
+        let about = match chosen.as_slice() {
+            [] => "Your pages and files stay either way.".to_owned(),
+            all => {
+                let names: Vec<_> = all.iter().map(|(.., name)| name.to_string()).collect();
+                let signs_out = match on("cookies") {
+                    true => " You sign in again after each start.",
+                    false => "",
+                };
+                format!(
+                    "Clears {}.{signs_out}",
+                    super::super::settings_owned::listed(&names)
+                )
+            }
+        };
+        let row = SettingRow::new("clear-on-quit", "Clear when Zephium quits")
+            .about(about)
+            .control(
+                Opens::new(
+                    "quit-open",
+                    move |open, press| {
+                        MenuButton::new("quit-button", now)
+                            .open(open)
+                            .on_press(move |w, cx| press(w, cx))
+                    },
+                    Body::Menu(menu),
+                )
+                .anchor(gpui::Anchor::TopRight),
+            );
+        let words = "clear when quit exit close history cookies cache downloads automatically";
+        (words.into(), row.into_any_element())
     }
 }
 
@@ -527,10 +592,10 @@ impl Erase {
         cx: &Context<Shell>,
     ) -> impl IntoElement + use<> {
         let options = [
-            ("The last hour", Some(3600)),
-            ("The last day", Some(86400)),
-            ("The last 7 days", Some(604800)),
-            ("The last 4 weeks", Some(28 * 86400)),
+            ("Last hour", Some(3600)),
+            ("Last 24 hours", Some(86400)),
+            ("Last 7 days", Some(604800)),
+            ("Last 4 weeks", Some(28 * 86400)),
             ("All time", None),
         ];
         let id = self as usize;
@@ -539,10 +604,18 @@ impl Erase {
             .enumerate()
             .map(|(i, (label, span))| {
                 MenuItem::new(("forget-span", i), label).on_press(act(cx, move |this, w, cx| {
-                    let prompt = format!("Remove this? {title} · {label}. {detail}");
-                    this.confirm_setting(
+                    let what = title.to_lowercase();
+                    let prompt = match span {
+                        Some(_) => {
+                            let range = label.to_lowercase();
+                            format!("Clear {what} from the {range}? {detail}")
+                        }
+                        None => format!("Clear all {what}? {detail}"),
+                    };
+                    this.confirm_change(
                         w,
                         prompt,
+                        "Clear",
                         move |this, cx| {
                             let since = span.map(|s| jiff::Timestamp::now().as_second() - s);
                             let ask = match self {

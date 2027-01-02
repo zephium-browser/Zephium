@@ -15,7 +15,7 @@ use super::captions::captions;
 use super::menu::Subject;
 use super::side::keys;
 use super::{head, Chrome, Command, Place, Shell};
-use crate::model::{CardId, CardKind};
+use crate::model::{Ask, CardId, CardKind, Origin, ResourceId};
 
 /// Below this width the sidebar steps aside for the canvas.
 const NARROW: f32 = 880.;
@@ -48,6 +48,8 @@ impl Shell {
         for spring in [&mut self.dock, &mut self.top] {
             moving |= spring.step(now);
         }
+        let reduce = self.reduce();
+        moving |= self.island.step(now, reduce);
         if moving {
             let side = self.side.layer.entity_id();
             window.on_next_frame(move |_, cx| cx.notify(side));
@@ -82,7 +84,9 @@ impl Shell {
             let shell = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = shell.update(cx, |this, cx| {
-                    this.search.update(cx, |l, cx| l.set_room(room, cx));
+                    for stander in &this.searches {
+                        stander.layer.update(cx, |l, cx| l.set_room(room, cx));
+                    }
                     this.rest_again(true, cx);
                 });
             });
@@ -99,7 +103,6 @@ impl Shell {
             b.doc_width = f32::from(settled_well.size.width).max(320.);
             b.center = well.center();
         }
-        self.keep_day(resized, cx);
         let bar = f32::from(head::bar());
         self.follow_sides(window, cx);
         if self.move_sides(cx.background_executor().now()) {
@@ -109,9 +112,8 @@ impl Shell {
         self.find_spot();
         self.keep_aside(window, cx);
         let drawn = self.render_field(well, self.beside(), window, cx);
-        self.keep_clear(cx);
         let mut overlays = Vec::new();
-        let head = self.render_head(well, cx);
+        let head = self.render_head(well, (drawn.covers, drawn.closed), cx);
         let caption = (self.chrome == Chrome::Windows).then(|| captions(window, cx));
         let switcher = self.render_switcher(well.size.width, window, cx);
         let placed = self.places.open.is_some();
@@ -132,9 +134,22 @@ impl Shell {
                 overlays.push(b);
                 el
             });
-        let island = self.render_island(well.size, window, cx);
-        self.island_bounds = island.as_ref().map(|(_, b)| *b + well.origin);
-        let island = island.map(|(el, b)| {
+        let mut tools = self.canvas_tools(well.size, cx);
+        let capsule = self.render_capsule(well.size, self.seen_in_well(), &mut tools, window, cx);
+        self.capsule.bounds = capsule.as_ref().map(|(_, b)| *b + well.origin);
+        // What has grown out of the tools is one with them.
+        let has_grown = tools.is_none() && self.island.at.get().is_some();
+        let alone = self.island.at.get().map(|at| at + well.origin);
+        self.island_bounds = if has_grown {
+            self.capsule.bounds
+        } else {
+            alone
+        };
+        let island = tools.map(|(el, b)| {
+            overlays.push(b);
+            self.draw_tools((el, b), cx)
+        });
+        let capsule = capsule.map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -142,7 +157,8 @@ impl Shell {
             overlays.push(b);
             el
         });
-        let notices = self.render_notices(cw, ch, cx).map(|(el, b)| {
+        let foot = self.island_bounds.map(|b| well.bottom() - b.top());
+        let notices = self.render_notices(cw, ch, foot, cx).map(|(el, b)| {
             overlays.push(b);
             el
         });
@@ -220,6 +236,7 @@ impl Shell {
                 cx.defer(move |cx| canvas.update(cx, |_, cx| cx.notify()));
             }
         }
+        self.tell_begins(cx);
         // Work that is open in full covers every page but its own.
         if self.place == Place::Canvas
             && let Some(talk) = self.whole_talk(well.size.width, cx)
@@ -294,13 +311,24 @@ impl Shell {
             overlays.push(b);
             el
         });
+        // By the time the side draws, the canvas has already reported focus.
+        if self.tools.out.part() > 0.
+            && let Some(place) = self.tools.tool.whole()
+        {
+            self.arrive_once(place, window, cx);
+        }
         let account = self.account_sheet(cx);
         if account.is_some() || self.carrying_page() {
             overlays.push(gpui::Bounds::new(Default::default(), well.size))
         }
-        let downloads = self.render_downloads(cw, ch, cx).map(|(el, b)| {
+        let downloads = self.render_downloads(ch, window, cx).map(|(el, b)| {
             overlays.push(b);
-            el
+            // What the field opens over it takes its place for as long.
+            let card = drawn
+                .card
+                .filter(|(at, _)| at.intersects(&(b + well.origin)));
+            let part = card.map_or(0., |(_, shown)| shown);
+            div().absolute().size_full().opacity(1. - part).child(el)
         });
         let permission = self.render_outside(cw, ch, cx).map(|(el, b)| {
             overlays.push(b);
@@ -315,7 +343,7 @@ impl Shell {
             bottom: tokens::space::s24(),
             ..Default::default()
         }));
-        let aside = self.render_aside(whole, cx);
+        let aside = self.render_aside(whole, window, cx);
         self.page_overlays = overlays;
 
         // Everything in the canvas counts from its corner, and ends where a
@@ -345,9 +373,9 @@ impl Shell {
         let private = self.store.link.private;
         let beside = self.beside_card(cx);
         let offers = ((empty > 0.01 || self.paper_rises())
-            && (!today || private)
+            && (!today || private || self.is_first_day(cx))
             && self.place == Place::Canvas
-            && !self.search.read(cx).is_shown())
+            && !self.shows_searches(cx))
         .then(|| {
             // The words are gone before they lie over what has come. They step
             // back while the field is open over them.
@@ -365,12 +393,18 @@ impl Shell {
             }
         });
         #[cfg(test)]
-        let drawn_form = super::pictures::form::layer(cx);
+        let drawn_form =
+            super::pictures::form::layer(cx).or_else(|| super::pictures::blocks::layer(cx));
         #[cfg(not(test))]
         let drawn_form: Option<AnyElement> = None;
         let offers = offers.filter(|_| drawn_form.is_none());
+        self.follow_pulls(window, cx);
+        let pulls = self.pulls.over;
         let content = place()
             .id("content")
+            .when(pulls, |el| {
+                el.border(tokens::space::s2()).border_color(look.ink.secondary)
+            })
             .when(self.speaks_to_session(), |el| {
                 el.capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, w, cx| {
                     this.press_beside(e, w, cx)
@@ -435,8 +469,8 @@ impl Shell {
                             && this.board.borrow().in_use.is_none()
                             && this.place == Place::Canvas
                             && this.dock.target() < 0.5
-                            && if this.is_today() {
-                                this.shows_day() && this.walk_day(&e.keystroke.key, window, cx)
+                            && if this.has_days(cx) {
+                                this.walk_days(&e.keystroke.key, cx)
                             } else {
                                 this.walk_offers(&e.keystroke.key, window, cx)
                             }
@@ -462,26 +496,38 @@ impl Shell {
                     .when(beside > 0., |el| {
                         let mut layers = div().absolute().inset_0().opacity(beside);
                         let fill = || gpui::StyleRefinement::default().absolute().size_full();
-                        if let Some(day) = self.day_sheet(window, cx) {
-                            layers = layers.child(day.cached(fill()));
+                        if !self.aged.read(cx).is_empty() {
+                            layers = layers.child(self.aged.clone().cached(fill()));
                         }
-                        if self.search.read(cx).is_shown() {
+                        if !self.offering.read(cx).is_empty() {
+                            layers = layers.child(self.offering.clone().cached(fill()));
+                        }
+                        for stander in self.searches.iter().filter(|s| s.layer.read(cx).is_shown()) {
                             // Bottom-anchored controls need the part above the island.
                             // The map still uses the canvas camera and full world bounds.
-                            let reserve=if island.is_some(){self.island.settled()+tokens::space::s8()}else{px(0.)};
-                            layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(self.search.clone().cached(fill())));
+                            let reserve=if self.island_bounds.is_some(){zephium_ui::parts::island::Island::foot()+tokens::space::s8()}else{px(0.)};
+                            layers = layers.child(div().absolute().left_0().right_0().top_0().bottom(reserve).child(stander.layer.clone().cached(fill())));
                         }
                         if !self.flow_layer.read(cx).is_empty() {
                             layers = layers.child(self.flow_layer.clone().cached(fill()));
                         }
-                        if !self.answer_layer.read(cx).is_empty() {
-                            layers = layers.child(self.answer_layer.clone().cached(fill()));
+                        for answer in self.answer_layers().filter(|l| !l.read(cx).is_empty()) {
+                            layers = layers.child(answer.clone().cached(fill()));
                         }
                         if !self.session_layer.read(cx).is_empty() {
                             layers = layers.child(self.session_layer.clone().cached(fill()));
                         }
                         if !self.around.read(cx).is_empty() {
                             layers = layers.child(self.around.clone().cached(fill()));
+                        }
+                        if self.place == Place::Canvas {
+                            layers = layers.child(self.edge.clone().cached(fill()));
+                        }
+                        if self.hand.read(cx).is_seen() {
+                            layers = layers.child(self.hand.clone().cached(fill()));
+                        }
+                        if self.whole.read(cx).is_seen() {
+                            layers = layers.child(self.whole.clone().cached(fill()));
                         }
                         el.child(layers)
                     })
@@ -518,12 +564,12 @@ impl Shell {
         });
         let over = place()
             .children(island)
+            .children(capsule)
             .children(switcher)
             .children(question)
             .children(grab)
             .children(recorder)
             .children(review)
-            .children(downloads)
             .children(notices)
             .children(said)
             .children(permission)
@@ -533,6 +579,7 @@ impl Shell {
         let mut parts = vec![ground::material(px(0.), &look).into_any_element()];
         parts.push(within(content.into_any_element()));
         parts.push(ground::turning(seen).into_any_element());
+        parts.extend(downloads.map(|el| within(place().child(el).into_any_element())));
         parts.push(drawn.outline.into_any_element());
         parts.push(drawn.field.into_any_element());
         parts.push(head::rim(self.chrome).into_any_element());
@@ -656,13 +703,20 @@ impl Render for Shell {
             // Their keys are the canvas's own while no page is in front.
             .on_action(cx.listener(|this, _: &GoBack, w, cx| {
                 if this.open_page_id().is_none() {
-                    return cx.propagate();
+                    // From a day the way back is the day before.
+                    if !this.turn_day(true, w, cx) {
+                        cx.propagate();
+                    }
+                    return;
                 }
                 this.command(Command::Back, w, cx);
             }))
             .on_action(cx.listener(|this, _: &GoForward, w, cx| {
                 if this.open_page_id().is_none() {
-                    return cx.propagate();
+                    if !this.turn_day(false, w, cx) {
+                        cx.propagate();
+                    }
+                    return;
                 }
                 this.command(Command::Forward, w, cx);
             }))
@@ -757,6 +811,25 @@ impl Shell {
         true
     }
 
+    /// The run that made all of these, once it is done with its work.
+    fn made_by(&self, all: &[CardId]) -> Option<ResourceId> {
+        let of = |id: &CardId| {
+            let Origin::Agent(session) = self.card(*id)?.origin else {
+                return None;
+            };
+            match self.run_cards().get(&session)?.kind {
+                CardKind::AgentSession(run) => Some(run),
+                _ => None,
+            }
+        };
+        let run = of(all.first()?)?;
+        let works = self.job_of(run).is_some_and(|job| {
+            use super::work::At;
+            matches!(job.at, At::Working | At::Asks)
+        });
+        (!works && all.iter().all(|id| of(id) == Some(run))).then_some(run)
+    }
+
     /// What can be done on the canvas, or with what is chosen on it.
     pub(super) fn canvas_menu(&self, selected: &[CardId], cx: &mut Context<Self>) -> Option<Menu> {
         if self.place != Place::Canvas {
@@ -821,6 +894,17 @@ impl Shell {
                 );
             }
         }
+        if let Some(run) = self.made_by(selected) {
+            let back = self.item(
+                "take-back",
+                "Take back what it did",
+                cx,
+                move |this, _, _| {
+                    this.enqueue(Ask::TakeBackRun(run));
+                },
+            );
+            with.push(back.sign(Sign::Return));
+        }
         if many > 1 {
             let group = self.item("group", "Group", cx, |this, _, cx| {
                 let selection: Vec<_> = this.canvas_selection(cx);
@@ -848,10 +932,16 @@ impl Shell {
         let all = self.item("all", "Show everything", cx, |this, _, cx| {
             this.show_all(cx)
         });
-        let here = vec![
+        let mut here = vec![
             note.sign(Sign::Note),
             all.sign(Sign::Whole).keys(self.shortcut("zoom.reset")),
         ];
+        if !self.store.link.private {
+            let earlier = self.item("earlier", "As it was before", cx, |this, _, _| {
+                this.look_back(None);
+            });
+            here.push(earlier.sign(Sign::Clock));
+        }
         let menu = Menu::new("canvas-menu", size::menu_wide());
         Some(if with.is_empty() {
             menu.group(here)

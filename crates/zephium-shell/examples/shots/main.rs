@@ -17,7 +17,7 @@ use zephium_host::cards::Profile;
 use zephium_host::product::{
     CanvasEdit, CardId, Change, Fixture, Intent, Open, Origin, Scope, WorkspaceId,
 };
-use zephium_shell::ask::{Access, Question};
+use zephium_shell::ask::{Access, Question, Why};
 use zephium_shell::model::Product;
 use zephium_shell::pages::{PageEvent, StandIn};
 use zephium_shell::search::{Mode, Picture, Search};
@@ -1160,6 +1160,7 @@ fn render(
                     let view = answer::AnswerView {
                         said: None,
                         stands: None,
+                        made: None,
                         road: None,
                         card: id,
                         asked: "Why does the lower town have such straight streets?".into(),
@@ -1333,6 +1334,7 @@ fn render(
                     3 => Question::Download {
                         name: "gpui-talk-slides.pdf".into(),
                         size: Some(4_812_000),
+                        why: Why::ByItself,
                     },
                     4 => Question::Files {
                         multiple: true,
@@ -1432,6 +1434,7 @@ fn render(
                     date: day.add_days(d),
                     time: time.map(String::from),
                     minutes: Some(if i == 2 { 45 } else { 30 }),
+                    project: None,
                     done: false,
                 })
                 .collect();
@@ -1460,7 +1463,7 @@ fn render(
             })?;
         }
         Shot::Morning(i) => {
-            let spot = cx.update_window(any, |_, _, cx| shell.read(cx).free_spot())?;
+            let spot = zephium_canvas_model::Point::default();
             let layer = cx.update_window(any, |_, _, cx| shell.read(cx).flow_layer())?;
             let mut item = pieces().remove(3);
             item.name = "Orders shipped".into();
@@ -1554,7 +1557,7 @@ fn render(
             }
         }
         Shot::Pieces | Shot::Board => {
-            let spot = cx.update_window(any, |_, _, cx| shell.read(cx).free_spot())?;
+            let spot = zephium_canvas_model::Point::default();
             let layer = cx.update_window(any, |_, _, cx| shell.read(cx).flow_layer())?;
             let list = pieces();
             let area = if shot == Shot::Pieces {
@@ -1785,7 +1788,7 @@ fn render(
             };
             act(&mut cx, &|s, w, cx| {
                 use answer::{Now, Remedy};
-                use zephium_shell::island::Voice;
+                use zephium_shell::capsule::Voice;
                 let works = Now::Working("Reading 3 pages about espresso machines".into());
                 let now = match ISLANDS[kind as usize] {
                     "works" | "opened" | "asks" => Some(works),
@@ -3056,6 +3059,7 @@ fn espresso_answer(
     answer::AnswerView {
         said: None,
         stands: None,
+        made: None,
         road: None,
         card: 0.into(),
         asked: s("Which espresso machine should I get for under $300?"),
@@ -3213,8 +3217,11 @@ fn day_tasks(trip: Option<WorkspaceId>, home: Option<WorkspaceId>, kind: u8) -> 
         agent: true,
         fresh: true,
         outcome: Some(Outcome {
+            came: None,
+            pictured: false,
             line: s(line),
             picture,
+            ended_ms: None,
             when: Some(s(when)),
         }),
         ..TaskRow::new(id.into(), s(title), Done)

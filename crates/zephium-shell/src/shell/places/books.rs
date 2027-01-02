@@ -14,6 +14,7 @@ use zephium_host::product::{words, Book};
 use zephium_ui::parts::inline::{InputEvent, TextareaState};
 use zephium_ui::parts::inline::{Rope, RopeExt};
 
+mod belongs;
 mod blank;
 mod commands;
 mod draw;
@@ -49,6 +50,10 @@ pub(super) struct Books {
     folder: Option<String>,
     before_folder: Option<super::Line>,
     note: Note,
+    around: belongs::Around,
+    /// The pictures out of the words of notes, as they were at that time.
+    faces: std::collections::HashMap<String, (String, Option<std::sync::Arc<gpui::RenderImage>>)>,
+    face_reads: Option<gpui::Task<()>>,
     listing: Option<gpui::Task<()>>,
     opening: Option<gpui::Task<()>>,
     action: Option<gpui::Task<()>>,
@@ -112,6 +117,25 @@ async fn load_note(
     .await
 }
 
+impl crate::shell::Board {
+    /// A page that a note speaks of.
+    pub(crate) fn known(&self, url: &str, card: Option<p::CardId>) -> Known {
+        let host = crate::media::site(url);
+        let face = card.and_then(|id| self.faces.get(&id));
+        Known {
+            title: face
+                .map(|face| face.title.clone())
+                .filter(|t| !t.is_empty()),
+            picture: card.and_then(|id| self.media.picture(id)),
+            watched: card.and_then(|id| self.watches.get(&id).cloned()),
+            icon: match card {
+                Some(id) => self.icon(id, host.as_deref()),
+                None => host.as_deref().and_then(|site| self.site_icon(site)),
+            },
+        }
+    }
+}
+
 impl Desk for Shell {
     fn note(&self) -> &Note {
         &self.places.books.note
@@ -137,6 +161,21 @@ impl Desk for Shell {
     }
     fn wrote(&self, cx: &mut Context<Self>) {
         gpui::App::notify(cx, self.window_layer.entity_id());
+    }
+    fn under_name(&self, away: gpui::Pixels, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        self.note_facts(away, cx)
+    }
+    fn under_all(&self, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        self.mentioned_in(cx)
+    }
+    fn draw_task(
+        &self,
+        row: usize,
+        id: ResourceId,
+        source: &str,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        Some(self.task_in_note(row, id, source, cx))
     }
     fn try_again(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.list_notes(false, w, cx)
@@ -171,20 +210,7 @@ impl Desk for Shell {
         card.map(|c| c.id)
     }
     fn known(&self, url: &str, card: Option<p::CardId>) -> Known {
-        let host = crate::media::site(url);
-        let board = self.board.borrow();
-        let face = card.and_then(|id| board.faces.get(&id));
-        Known {
-            title: face
-                .map(|face| face.title.clone())
-                .filter(|t| !t.is_empty()),
-            picture: card.and_then(|id| board.media.picture(id)),
-            watched: card.and_then(|id| board.watches.get(&id).cloned()),
-            icon: match card {
-                Some(id) => board.icon(id, host.as_deref()),
-                None => host.as_deref().and_then(|site| board.site_icon(site)),
-            },
-        }
+        self.board.borrow().known(url, card)
     }
     fn lead(&self, url: &str, name: &str) -> zephium_ui::parts::Lead {
         self.site_lead(url, name)
@@ -192,7 +218,7 @@ impl Desk for Shell {
     fn picture(&self, card: p::CardId) -> Option<std::sync::Arc<gpui::RenderImage>> {
         self.board.borrow().media.picture(card)
     }
-    fn task(&self, id: ResourceId) -> Option<super::TaskState> {
+    fn task(&self, id: ResourceId, _: &gpui::App) -> Option<super::TaskState> {
         self.places_task(id).map(|task| task.state)
     }
     fn tick(&mut self, id: ResourceId, done: bool, cx: &mut Context<Self>) {
@@ -234,7 +260,7 @@ impl Desk for Shell {
             self.open_page(target.into(), p::Origin::Field)
         }
     }
-    fn pieces(&self) -> Vec<Offer> {
+    fn pieces(&self, _: &gpui::App) -> Vec<Offer> {
         let mut pieces = vec![];
         let mut push =
             |label: &str, kind: &'static str, id: String| pieces.push(piece(label, kind, &id));
@@ -273,6 +299,7 @@ impl Shell {
     fn note_written(&mut self, cx: &mut Context<Self>) {
         let note = &cx.global::<Written>().0;
         let b = &mut self.places.books;
+        b.around.is_old();
         let listed = b.items.iter().find(|item| item.id == note.id);
         let whole = !b.trash && b.mentions.is_none();
         let old = listed.map_or(whole, |item| item.revision != note.revision);
@@ -806,7 +833,8 @@ impl Shell {
 #[cfg(feature = "measure")]
 impl Shell {
     pub fn note_seen(&self) -> Option<String> {
-        self.places.books.note.body()
+        let note = &self.places.books.note;
+        note.list().map(|_| note.words().to_string())
     }
 
     /// Writes at the end of the open note as somebody at its keys.
@@ -1518,7 +1546,7 @@ mod tests {
             )?;
             assert_eq!(
                 b.read(|s| s.places.books.note.doc.as_ref().unwrap().body.to_string()),
-                "# Proof\n\ntwo"
+                "# Proof\ntwo"
             );
             Ok(())
         })
@@ -1582,6 +1610,7 @@ mod tests {
                 created_at: "0".into(),
                 modified_at: "0".into(),
                 path: "Azul.md".into(),
+                glance: Default::default(),
             },
             markdown: markdown.clone(),
         });

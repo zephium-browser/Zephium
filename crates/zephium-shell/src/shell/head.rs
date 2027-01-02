@@ -6,7 +6,7 @@ use gpui::{
     div, px, Bounds, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, Stateful, Styled, WindowControlArea,
 };
-use zephium_ui::parts::{Button, Name, Private, Typed as _};
+use zephium_ui::parts::{ground, Button, Name, Private, Typed as _};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
@@ -19,6 +19,20 @@ pub(super) fn bar() -> Pixels {
     size::field_bar() + space::s4()
 }
 
+/// Whole buttons between each end of the line and the field's shoulder.
+fn tool_slots(
+    well: Bounds<Pixels>,
+    field: Bounds<Pixels>,
+    left: Pixels,
+    right: Pixels,
+) -> (usize, usize) {
+    let slots = |room: Pixels| ((room - space::s8() * 2.) / size::control_m()) as usize;
+    (
+        slots(field.left() - well.left() - left),
+        slots(well.right() - right - field.right()),
+    )
+}
+
 impl Shell {
     /// How much of the card at the left is away.
     fn away(&self) -> f32 {
@@ -27,7 +41,7 @@ impl Shell {
 
     /// The room the window's own buttons and the agent's face take from the
     /// line, on the left and on the right.
-    fn window_buttons(&self) -> (Pixels, Pixels) {
+    pub(super) fn window_buttons(&self) -> (Pixels, Pixels) {
         let (well, width) = (self.well(), px(self.size.0));
         let right = well.right() - self.captions_at(width);
         (
@@ -78,10 +92,14 @@ impl Shell {
     pub(super) fn render_head(
         &mut self,
         well: Bounds<Pixels>,
+        (field, closed): (Bounds<Pixels>, Bounds<Pixels>),
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let away = self.away();
         let (left, right) = self.window_buttons();
+        // What a side only comes out over is not seen there.
+        let seen = self.seen();
+        let right = right.max(well.right() - seen.right());
         let shell = cx.weak_entity();
         let tool = |id: &'static str, sign: Sign, name: &'static str, command: Command| {
             let shell = shell.clone();
@@ -127,9 +145,10 @@ impl Shell {
         let mut head = line();
         if beside > 0. {
             // An empty canvas says where you are in its middle.
-            let field = zephium_ui::parts::field::closed(well.size.width, self.beside());
-            let room = (well.size.width - field) / 2. - left - space::s24();
-            let room = room - private;
+            let days = [true, false].map(|before| self.day_beside(before).is_some());
+            let days = days.into_iter().any(|is| is).then_some(days);
+            let turns = days.map_or(px(0.), |_| size::control_m() * 2.);
+            let room = self.free_before(closed) - private - space::s24() - turns;
             // Less than this says nothing.
             let fits = room > size::control_l() * 2.;
             let over = self.session_layer.read(cx).whole.is_some();
@@ -137,6 +156,15 @@ impl Shell {
                 (fits && !over && self.dock.target() > 0.5).then(|| self.workspace_name());
             let pad = space::s8();
             let step = text::title();
+            // One word alone is there whole, or not at all.
+            let is_whole = |name: &SharedString| {
+                let (seen, _) = Name::seen(name, step, room - pad * 2., cx);
+                let kept = seen.trim_end_matches('…').len();
+                room >= size::control_l() * 5.
+                    || seen == *name
+                    || !name[kept..].starts_with(char::is_alphanumeric)
+            };
+            name = name.filter(is_whole);
             // Alone it goes on until just before the field.
             let mut across = room + space::s16();
             let mut stands = None;
@@ -162,9 +190,8 @@ impl Shell {
                     field => ((field.left() - ends) / space::s8()).clamp(0., 1.),
                 }
             });
-            if name.is_some() {
-                head = head.bg(cx.look().tone.well.opacity(beside));
-            }
+            let name_is_seen = name.is_some();
+            head = head.child(ground::top(&cx.look()).opacity(beside));
             // What stands beside the name takes of its room, not of the field's.
             let mut names = div().flex().items_center().min_w_0().max_w(room);
             names = names.children(name.map(|name| {
@@ -178,6 +205,26 @@ impl Shell {
                     .step(step)
                     .text_color(cx.look().ink.primary)
                     .child(Name::new(name))
+            }));
+            // From a day to the ones around it. The place of the way back
+            // from the last one stays free, so that the other never moves.
+            let seen = quiet > 0. && name_is_seen;
+            names = names.children(days.filter(|_| seen).map(|[before, after]| {
+                let shell = cx.weak_entity();
+                let turn = |id, sign, name, before| {
+                    let shell = shell.clone();
+                    Button::icon(id, sign, name).on_press(move |window, cx| {
+                        let _ = shell.update(cx, |this, cx| this.turn_day(before, window, cx));
+                    })
+                };
+                let back = turn("day-before", Sign::Previous, "The day before", true);
+                let on = turn("day-after", Sign::Next, "The day after", false);
+                div()
+                    .flex()
+                    .flex_none()
+                    .opacity(beside * quiet * clear)
+                    .child(back.disabled(!before).help_keys(self.shortcut("nav.back")))
+                    .children(after.then(|| on.help_keys(self.shortcut("nav.forward"))))
             }));
             if over && self.dock.target() > 0.5 {
                 names = names.child(
@@ -199,19 +246,32 @@ impl Shell {
         };
         let page = matches!(card.kind, CardKind::Page(_));
         let info = self.page_state(id).cloned().unwrap_or_default();
-        // One the field comes over is gone before it is cut.
+        // Count from the outside so the tools that stay never move. Only
+        // while the field opens over them do they fade.
+        let moves = self.chrome == Chrome::Mac && self.field_part() > 0.;
+        let at = if moves { closed } else { field };
+        let (before, after) = tool_slots(well, at, left + private, right + width);
         let from = well.left() + space::s8() + left + private;
-        let field = match self.field_bounds {
+        let previous = match self.field_bounds {
             field if field.is_empty() => well.right(),
             field => field.left(),
         };
-        let clear = move |n: f32, el: Button| {
-            let ends = from + size::control_m() * n;
-            let seen = ((field - ends) / space::s8()).clamp(0., 1.);
-            div()
-                .flex_none()
-                .size(size::control_m())
-                .when(seen > 0., |place| place.opacity(seen).child(el))
+        let clear = move |n: usize, el: Button| {
+            if n > before {
+                return None;
+            }
+            let seen = if !moves {
+                1.
+            } else {
+                let ends = from + size::control_m() * n as f32;
+                ((previous - ends) / space::s8()).clamp(0., 1.)
+            };
+            Some(
+                div()
+                    .flex_none()
+                    .size(size::control_m())
+                    .when(seen > 0., |place| place.opacity(seen).child(el)),
+            )
         };
         let tools = div()
             .absolute()
@@ -221,8 +281,8 @@ impl Shell {
             .flex()
             .items_center()
             .opacity(shown)
-            .child(clear(
-                1.,
+            .children(clear(
+                1,
                 tool(
                     "to-canvas",
                     Sign::Canvas,
@@ -232,20 +292,20 @@ impl Shell {
                 .help_keys("Esc"),
             ))
             .when(page, |el| {
-                el.child(clear(
-                    2.,
+                el.children(clear(
+                    2,
                     tool("back", Sign::Back, "Back", Command::Back)
                         .help_keys(self.shortcut("nav.back"))
                         .disabled(!self.can_travel(id, false, info.back)),
                 ))
-                .child(clear(
-                    3.,
+                .children(clear(
+                    3,
                     tool("forward", Sign::Forward, "Forward", Command::Forward)
                         .help_keys(self.shortcut("nav.forward"))
                         .disabled(!self.can_travel(id, true, info.forward)),
                 ))
-                .child(clear(
-                    4.,
+                .children(clear(
+                    4,
                     if info.loading {
                         tool(
                             "stop-loading",
@@ -261,7 +321,7 @@ impl Shell {
                 ))
             })
             .child(div().flex_1())
-            .when(page, |el| {
+            .when(page && after >= 2, |el| {
                 el.child(
                     tool(
                         "side-by-side",
@@ -273,7 +333,7 @@ impl Shell {
                     .help_keys(self.shortcut("split.choose")),
                 )
             })
-            .children(page.then(|| self.page_menu(cx)));
+            .children((page && after >= 1).then(|| self.page_menu(cx)));
         head.child(tools)
     }
 
@@ -301,5 +361,46 @@ pub(super) fn rim(chrome: Chrome) -> impl IntoElement {
     match chrome {
         Chrome::Windows => rim.window_control_area(WindowControlArea::Drag),
         Chrome::Mac => side::drag_area(rim, chrome),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::point;
+
+    fn line(left: Pixels, right: Pixels) -> Bounds<Pixels> {
+        Bounds::from_corners(point(left, px(0.)), point(right, size::field_bar()))
+    }
+
+    #[test]
+    fn the_page_menu_gives_way_before_the_field_reaches_its_dots() {
+        let scale = 1.25;
+        let width = px(1602. / scale);
+        let well = line(size::tools(), width - size::rim());
+        let face = width - size::caption_button() * 3. - space::s8() - size::control_m();
+        let right = well.right() - face;
+        let end = px(1351. / scale);
+        let field = line(end - size::field_open(), end);
+        assert_eq!(tool_slots(well, field, px(0.), right).1, 0);
+    }
+
+    #[test]
+    fn each_end_loses_one_whole_tool_at_a_time() {
+        let button = size::control_m();
+        let well = line(button * 4., button * 36.);
+        let bit = button / 100.;
+        let private = button * 2.5;
+        let media = button * 2.;
+        let left = well.left() + private + space::s16();
+        let right = well.right() - media - space::s16();
+        let slots = |a, b| tool_slots(well, line(a, b), private, media);
+        let start = left + button * 4.;
+        let end = right - button * 2.;
+        assert_eq!(slots(start, end), (4, 2));
+        assert_eq!(slots(start - bit, end), (3, 2));
+        assert_eq!(slots(start, end + bit), (4, 1));
+        assert_eq!(slots(left + button, right - button), (1, 1));
+        assert_eq!(slots(left, right), (0, 0));
     }
 }

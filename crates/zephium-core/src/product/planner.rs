@@ -122,6 +122,8 @@ pub enum TaskChange {
     Duration(Option<u32>),
     /// A day, the time it starts and how many minutes, all at once.
     Span(Date, String, u32),
+    /// The same for several on one day, each its own time.
+    Plan(Date, Vec<(String, u32)>),
     Deadline(Option<Date>),
     /// How many minutes before its time it is brought to mind. Without a
     /// number it is said when it is time.
@@ -190,6 +192,7 @@ pub struct Agenda {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Planned {
     pub id: ResourceId,
+    pub project: Option<ResourceId>,
     pub title: String,
     pub date: Option<Date>,
     pub time: Option<String>,

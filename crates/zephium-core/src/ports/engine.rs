@@ -300,6 +300,8 @@ pub enum ProfileDataErasureOutcome {
 /// One pipeline for everything injected into content: cosmetic CSS, Boosts,
 /// userscripts, adblock cosmetics and a future extensions layer.
 pub const MAX_USER_SCRIPTS_PER_SCOPE: usize = 256;
+/// The most one site's look may weigh, everything on it together.
+pub const MAX_PAGE_STYLE_BYTES: usize = 16 * 1024;
 pub const MAX_USER_STYLES_PER_SCOPE: usize = 256;
 pub const MAX_USER_SCRIPTS_PER_OWNER: usize = 64;
 pub const MAX_USER_STYLES_PER_OWNER: usize = 64;
@@ -1342,14 +1344,13 @@ pub trait Engine {
     ) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
-    /// Answers the download prompt `request` on `item`: true lets every
-    /// download it holds continue, false cancels them. A stale or unknown
+    /// Answers the download prompt `request` on `item`. A stale or unknown
     /// request is ignored.
     fn answer_download_permission(
         &self,
         _item: ItemId,
         _request: u32,
-        _allow: bool,
+        _answer: crate::permissions::DownloadAnswer,
     ) -> NativeDispatch {
         NativeDispatch::Unsupported
     }
@@ -2044,8 +2045,7 @@ pub enum EngineEvent {
         profile: ProfileId,
         probe: DiscardProbeId,
     },
-    /// A hidden page the shell asked to suspend refused, also on its retry,
-    /// and keeps running until it is shown or no longer meant to sleep.
+    /// A hidden page could not suspend and no retry could be scheduled.
     DormancyRefused {
         id: ItemId,
         profile: ProfileId,

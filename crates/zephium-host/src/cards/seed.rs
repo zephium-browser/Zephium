@@ -115,6 +115,8 @@ pub fn prepare_blocker_cache(bundle: BundledBlocker) -> Result<()> {
         return Ok(());
     }
     let worker = blocker_service::start_seed_only(&dir.path)?;
+    #[cfg(test)]
+    held(&dir.path);
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let scheduled = worker.compile(
         ProfileId::generate(),
@@ -158,6 +160,20 @@ pub fn prepare_blocker_cache(bundle: BundledBlocker) -> Result<()> {
         "blocker preparation failed"
     );
     Ok(())
+}
+
+/// For a test that stops the helper: it waits here, with the cache its own and
+/// the work before it, for as long as `hold` lies in the profile.
+#[cfg(test)]
+fn held(root: &Path) {
+    let hold = root.join("hold");
+    if hold.exists() {
+        std::fs::write(root.join("held"), "").unwrap();
+    }
+    let limit = Instant::now() + Duration::from_secs(60);
+    while hold.exists() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 pub const COMPILE_BLOCKER: &str = "--compile-blocker-catalog";

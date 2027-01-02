@@ -95,6 +95,12 @@ pub struct Mode {
 pub struct ModelChoice {
     pub id: String,
     pub label: String,
+    /// What it is good for, as its maker says it.
+    #[serde(default)]
+    pub about: String,
+    /// How thorough it can be told to be, where that is its own.
+    #[serde(default)]
+    pub efforts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -105,6 +111,12 @@ pub struct Capabilities {
     pub images: bool,
     pub plan_mode: bool,
     pub resume_after_restart: bool,
+    /// It sums up the talk when asked to.
+    #[serde(default)]
+    pub compact: bool,
+    /// A new session can begin from the talk as it was before a message.
+    #[serde(default)]
+    pub rewind: bool,
     pub modes: Vec<Mode>,
     pub models: Vec<ModelChoice>,
     pub efforts: Vec<String>,
@@ -285,6 +297,73 @@ pub struct Item {
     pub rev: u32,
     pub status: ItemStatus,
     pub body: ItemBody,
+    /// The sub-agent's item this was done under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Box<ItemId>>,
+}
+
+/// One window of the person's plan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    /// The program's own word for it.
+    pub name: String,
+    pub used_percent: Option<u8>,
+    /// Seconds since 1970.
+    pub resets_at: Option<i64>,
+    pub window_minutes: Option<u64>,
+}
+
+/// A slash command or a skill the program offers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// As it is typed, without the slash.
+    pub name: String,
+    pub about: String,
+    pub skill: bool,
+}
+
+/// A picture in a result, not yet decoded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum Picture {
+    Bytes {
+        mime: String,
+        bytes: Vec<u8>,
+    },
+    /// A file inside the folder the session works in.
+    File(std::path::PathBuf),
+}
+
+/// What a program says about itself beside the talk. The newest of a kind
+/// stands for the ones before it; pictures belong to their item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "fact", content = "value", rename_all = "snake_case")]
+pub enum Known {
+    /// What the last turn used.
+    Spent {
+        input: u64,
+        cached: u64,
+        output: u64,
+        reasoning: u64,
+        duration_ms: Option<u64>,
+    },
+    Limits(Vec<Limit>),
+    Offered(Vec<Offer>),
+    /// The talk was summed up to make room.
+    Compacted,
+    Folder {
+        repository: bool,
+        branch: Option<String>,
+    },
+    Pictures {
+        item: ItemId,
+        pictures: Vec<Picture>,
+    },
+    /// Where the talk stood when this turn ended.
+    Point {
+        turn: TurnId,
+        point: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -423,6 +502,7 @@ pub enum SessionEvent {
         turn: TurnId,
         diff: String,
     },
+    Known(Known),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

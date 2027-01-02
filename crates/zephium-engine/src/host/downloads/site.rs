@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use zephium_core::ids::ItemId;
 use zephium_core::permissions::{
-    download_answer_allows, download_gate, DownloadGate, DownloadPermissionPrompt,
+    download_answer_allows, download_gate, DownloadAnswer, DownloadGate, DownloadPermissionPrompt,
     MAX_DOWNLOAD_SITES,
 };
 use zephium_core::ports::engine::EngineEvent;
@@ -24,12 +24,23 @@ pub(in crate::host) struct SiteAsk {
     pub opened_by_click: bool,
 }
 
+/// How a download began, as far as the engine can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Began {
+    Pressed,
+    ByItself,
+    /// No proof of a press, and none that there was nothing. Asked about like
+    /// one nobody pressed, without saying so.
+    Unsure,
+}
+
 /// A transfer that may not choose its destination until the person answers.
 pub(super) struct SiteHold {
     ask: SiteAsk,
     site: PageOrigin,
     allowed: bool,
-    clicked: bool,
+    began: Began,
+    another: bool,
     preferences: Option<DownloadPreferences>,
     request: Option<u32>,
 }
@@ -57,13 +68,86 @@ fn gate(remembered: Option<bool>, clicked: bool, burst: bool) -> DownloadGate {
     }
 }
 
+/// What each profile's sites may do, and what they did just now.
+#[derive(Default)]
+pub(super) struct Sites {
+    /// As the profile keeps it.
+    kept: HashMap<ProfileId, HashMap<PageOrigin, bool>>,
+    /// Told never to, until the profile's own list is set again. All that a
+    /// private window has of it.
+    never: HashSet<(ProfileId, PageOrigin)>,
+    recent: HashMap<(ProfileId, PageOrigin), Instant>,
+}
+
+/// What is decided about one download before the person is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Verdict {
+    gate: DownloadGate,
+    allowed: bool,
+    another: bool,
+}
+
+impl Sites {
+    /// What is kept has the last word, also when the site was let again.
+    fn set(&mut self, profile: ProfileId, sites: Vec<(PageOrigin, bool)>) {
+        self.forget(profile);
+        let sites = sites.into_iter().take(MAX_DOWNLOAD_SITES).collect();
+        self.kept.insert(profile, sites);
+    }
+
+    pub(super) fn forget(&mut self, profile: ProfileId) {
+        self.never.retain(|(p, _)| *p != profile);
+    }
+
+    fn refuse(&mut self, profile: ProfileId, site: PageOrigin) {
+        if self.never.len() < MAX_DOWNLOAD_SITES {
+            self.never.insert((profile, site));
+        }
+    }
+
+    fn remembered(&self, profile: ProfileId, site: &PageOrigin) -> Option<bool> {
+        if self.never.contains(&(profile, site.clone())) {
+            return Some(false);
+        }
+        self.kept.get(&profile)?.get(site).copied()
+    }
+
+    /// `owner` is whose rules a private window follows.
+    fn decide(
+        &mut self,
+        profile: ProfileId,
+        owner: Option<ProfileId>,
+        site: &PageOrigin,
+        began: Began,
+        now: Instant,
+    ) -> Verdict {
+        let mut remembered = self.remembered(profile, site);
+        let mut known = true;
+        if let Some(owner) = owner.filter(|_| remembered != Some(false)) {
+            known = self.kept.contains_key(&owner);
+            // Refusals travel with network policy. Permission never does.
+            remembered = self.remembered(owner, site).filter(|allowed| !allowed);
+        }
+        self.recent
+            .retain(|_, at| now.duration_since(*at) < Duration::from_secs(2));
+        let another = self.recent.len() >= MAX_DOWNLOAD_SITES
+            || self.recent.insert((profile, site.clone()), now).is_some();
+        Verdict {
+            gate: if known {
+                gate(remembered, began == Began::Pressed, another)
+            } else {
+                DownloadGate::Refuse
+            },
+            allowed: remembered == Some(true),
+            another,
+        }
+    }
+}
+
 impl Downloads {
     /// Replaces what `profile` keeps per site.
     pub(in crate::host) fn set_sites(&self, profile: ProfileId, sites: Vec<(PageOrigin, bool)>) {
-        self.sites.borrow_mut().insert(
-            profile,
-            sites.into_iter().take(MAX_DOWNLOAD_SITES).collect(),
-        );
+        self.sites.borrow_mut().set(profile, sites);
     }
 
     /// `ask` is None for a download the person started from the browser
@@ -73,54 +157,56 @@ impl Downloads {
         profile: ProfileId,
         ask: Option<SiteAsk>,
         fallback: &PageOrigin,
-        clicked: bool,
+        began: Began,
     ) -> SiteAdmission {
-        // The temporary check may exercise refusal, never publish a file.
+        // The temporary check may exercise refusal, never publish a file: it
+        // hides the press, so there the question says "by itself" of a
+        // download that was pressed.
         #[cfg(all(debug_assertions, feature = "check-app", feature = "agentic-browser"))]
-        let clicked = if crate::host::workflow::CHECK_PAGE
+        let began = if crate::host::workflow::CHECK_PAGE
             .get()
             .is_some_and(|(id, _)| *id == profile)
         {
             if ask.is_none() {
                 return SiteAdmission::Refuse;
             }
-            false
+            Began::ByItself
         } else {
-            clicked
+            began
         };
         let Some(ask) = ask else {
             return SiteAdmission::Open;
         };
         let site = ask.site.clone().unwrap_or_else(|| fallback.clone());
-        let remembered = {
-            let sites = self.sites.borrow();
-            if let Some(owner) = crate::network::owner(profile) {
-                // Refusals travel with network policy. Permission never does.
-                let Some(rules) = sites.get(&owner) else {
-                    return SiteAdmission::Refuse;
-                };
-                rules.get(&site).copied().filter(|allowed| !allowed)
-            } else {
-                sites
-                    .get(&profile)
-                    .and_then(|rules| rules.get(&site).copied())
-            }
-        };
-        let burst = {
-            let mut recent = self.recent_sites.borrow_mut();
-            let now = Instant::now();
-            recent.retain(|_, at| now.duration_since(*at) < Duration::from_secs(2));
-            recent.len() >= MAX_DOWNLOAD_SITES
-                || recent.insert((profile, site.clone()), now).is_some()
-        };
-        match gate(remembered, clicked, burst) {
+        let verdict = self.sites.borrow_mut().decide(
+            profile,
+            crate::network::owner(profile),
+            &site,
+            began,
+            Instant::now(),
+        );
+        match verdict.gate {
             DownloadGate::Open => SiteAdmission::Open,
             DownloadGate::Refuse => SiteAdmission::Refuse,
+            // Count a pending preferences read too. Refuse concurrent requests
+            // before they can create history rows or queue more store work.
+            #[cfg(windows)]
+            DownloadGate::Ask
+                if self.active.borrow().values().any(|transfer| {
+                    transfer
+                        .site
+                        .as_ref()
+                        .is_some_and(|hold| hold.ask.item.get() == ask.item.get())
+                }) =>
+            {
+                SiteAdmission::Refuse
+            }
             DownloadGate::Ask => SiteAdmission::Hold(SiteHold {
                 ask,
                 site,
-                allowed: remembered == Some(true),
-                clicked,
+                allowed: verdict.allowed,
+                began,
+                another: verdict.another,
                 preferences: None,
                 request: None,
             }),
@@ -167,7 +253,8 @@ impl Downloads {
             site: hold.site.clone(),
             filename,
             allowed: hold.allowed,
-            unclicked: !hold.clicked,
+            unclicked: hold.began == Began::ByItself,
+            another: hold.another,
         };
         prompts.insert(
             request,
@@ -201,7 +288,7 @@ impl Downloads {
         self: &Rc<Self>,
         item: ItemId,
         request: u32,
-        allow: bool,
+        answer: DownloadAnswer,
     ) -> bool {
         let prompt = {
             let mut prompts = self.prompts.borrow_mut();
@@ -224,13 +311,18 @@ impl Downloads {
             let Some(hold) = transfer.site.take() else {
                 return false;
             };
+            if answer == DownloadAnswer::Never {
+                // From now on, whatever becomes of writing it down.
+                self.sites
+                    .borrow_mut()
+                    .refuse(transfer.partition.profile(), hold.site.clone());
+            }
             let remembered = self
                 .sites
                 .borrow()
-                .get(&transfer.partition.profile())
-                .and_then(|sites| sites.get(&hold.site).copied());
+                .remembered(transfer.partition.profile(), &hold.site);
             let expired = transfer.deadline.expired(Instant::now());
-            if !download_answer_allows(allow, remembered, expired) {
+            if !download_answer_allows(answer == DownloadAnswer::Save, remembered, expired) {
                 None
             } else {
                 transfer.confirmed = true;
@@ -323,9 +415,14 @@ impl crate::host::EngineHost {
         }
     }
 
-    pub(crate) fn answer_download_permission(&mut self, item: ItemId, request: u32, allow: bool) {
+    pub(crate) fn answer_download_permission(
+        &mut self,
+        item: ItemId,
+        request: u32,
+        answer: DownloadAnswer,
+    ) {
         if let Some(downloads) = self.downloads.clone() {
-            downloads.answer_site(item, request, allow);
+            downloads.answer_site(item, request, answer);
         }
     }
 }
@@ -341,5 +438,72 @@ mod tests {
             assert_eq!(gate(allowed, false, false), DownloadGate::Ask);
             assert_eq!(gate(allowed, true, true), DownloadGate::Ask);
         }
+    }
+
+    fn site() -> PageOrigin {
+        PageOrigin::parse_exact("https://example.org").unwrap()
+    }
+
+    #[test]
+    fn a_press_saves_and_everything_else_asks_and_says_why() {
+        let (mut sites, me, site) = (Sites::default(), ProfileId::generate(), site());
+        sites.set(me, vec![(site.clone(), true)]);
+        let start = Instant::now();
+        let at = |sites: &mut Sites, began, ms| {
+            sites.decide(me, None, &site, began, start + Duration::from_millis(ms))
+        };
+        let first = at(&mut sites, Began::Pressed, 0);
+        assert_eq!((first.gate, first.another), (DownloadGate::Open, false));
+        // A second file on the heels of the first, whatever was pressed.
+        let second = at(&mut sites, Began::Pressed, 1_999);
+        assert_eq!((second.gate, second.another), (DownloadGate::Ask, true));
+        let later = at(&mut sites, Began::Pressed, 4_000);
+        assert_eq!(later.gate, DownloadGate::Open);
+        // An allowed site still asks for what nobody pressed.
+        for (began, ms) in [(Began::ByItself, 7_000), (Began::Unsure, 10_000)] {
+            let verdict = at(&mut sites, began, ms);
+            assert_eq!((verdict.gate, verdict.another), (DownloadGate::Ask, false));
+        }
+    }
+
+    #[test]
+    fn never_holds_at_once_for_the_site_and_ends_when_it_is_let_again() {
+        let (mut sites, site) = (Sites::default(), site());
+        let (me, private) = (ProfileId::generate(), ProfileId::generate());
+        let other = PageOrigin::parse_exact("https://www.example.org").unwrap();
+        let mut now = Instant::now();
+        let mut asks = |sites: &mut Sites, who, owner, site: &PageOrigin| {
+            now += Duration::from_secs(3);
+            sites.decide(who, owner, site, Began::Pressed, now).gate
+        };
+        sites.set(me, vec![]);
+        // A private window's no is its own, and goes when it closes.
+        sites.refuse(private, site.clone());
+        assert_eq!(
+            asks(&mut sites, private, Some(me), &site),
+            DownloadGate::Refuse
+        );
+        assert_eq!(asks(&mut sites, me, None, &site), DownloadGate::Open);
+        sites.forget(private);
+        assert_eq!(
+            asks(&mut sites, private, Some(me), &site),
+            DownloadGate::Open
+        );
+        // The person's own no reaches into it.
+        sites.refuse(me, site.clone());
+        assert_eq!(asks(&mut sites, me, None, &site), DownloadGate::Refuse);
+        assert_eq!(
+            asks(&mut sites, private, Some(me), &site),
+            DownloadGate::Refuse
+        );
+        assert_eq!(asks(&mut sites, me, None, &other), DownloadGate::Open);
+        sites.set(me, vec![]);
+        assert_eq!(asks(&mut sites, me, None, &site), DownloadGate::Open);
+        // Rules that could not be read let nothing through.
+        let lost = ProfileId::generate();
+        assert_eq!(
+            asks(&mut sites, private, Some(lost), &site),
+            DownloadGate::Refuse
+        );
     }
 }

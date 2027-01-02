@@ -13,12 +13,22 @@ pub(super) struct Draft {
     doubtful: Vec<String>,
 }
 
+impl Draft {
+    pub(super) fn blocks(&self) -> &[Block] {
+        self.answer.blocks()
+    }
+}
+
 /// What it is sent back for, before anyone sees the answer.
 pub(super) enum Back {
     /// It hardly read anything.
     Read(String),
     /// Its table asks what nothing it read says.
     Fill(String),
+    /// Not all they asked for is in it, or done.
+    Whole(String),
+    /// What it recommends lacks something nobody can do without.
+    Open(String),
     /// Nothing is left of what it wrote.
     Again(String),
 }
@@ -76,7 +86,13 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.state.chat.page = words.to_owned();
         self.unseen = false;
         self.stands |= !parts.is_empty();
-        self.put(parts).await
+        let opens = self.has_made() && self.says_what_is_open();
+        self.put(parts).await?;
+        if opens {
+            self.stand_card().await?;
+            self.events.push(Event::Made);
+        }
+        Ok(())
     }
 
     fn has_written(&self) -> bool {
@@ -101,7 +117,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         self.show_answer(answer, values, changed).await
     }
 
-    fn writes(&mut self) {
+    pub(super) fn writes(&mut self) {
         if !std::mem::replace(&mut self.written, true) {
             self.log(Activity::Writing);
         }
@@ -110,6 +126,10 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// Takes in what is being written. What is whole and holds stands at once,
     /// and the line that follows is read as it comes.
     pub(super) async fn stream(&mut self, text: &str) -> Result<()> {
+        // The one sentence over what stands there comes when it is whole.
+        if self.has_made() {
+            return Ok(());
+        }
         // Where an answer stands already, this one takes its place in one piece.
         let there = !self.stands && self.has_written();
         if self.held || there {
@@ -141,7 +161,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         if end > self.settled {
             let words = &text[..end];
             let draft = self.draft(words)?;
-            let back = !self.stands && self.sent_back(&draft, words).is_some();
+            let back = !self.stands && self.sent_back(&draft, words, false).is_some();
             if back || self.second_reading(&draft).is_some() {
                 // It is told so once it has written all of it.
                 self.held = true;
@@ -181,19 +201,31 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         (self.state.chat.messages).push(WorkModelMessage::User(ask));
     }
 
-    /// What this still lacks and is worth going back for, each once.
-    pub(super) fn sent_back(&self, draft: &Draft, words: &str) -> Option<Back> {
+    /// What this still lacks and is worth going back for, each once. Whether
+    /// it is `whole`, or more of it is still to come.
+    pub(super) fn sent_back(&self, draft: &Draft, words: &str, whole: bool) -> Option<Back> {
         let chat = &self.state.chat;
         let first = !chat.thin && !chat.filling;
         let read = || self.too_little(draft).filter(|_| first).map(Back::Read);
         let gaps = || self.gaps(draft).or_else(|| self.guesses(draft));
+        let gaps = || gaps().or_else(|| self.unfounded(words));
         let gaps = || gaps().filter(|_| !chat.filling).map(Back::Fill);
+        let more = |back| match back {
+            Back::Read(ask) => Back::Read(self.and_lacks(draft, words, ask)),
+            Back::Fill(ask) => Back::Fill(self.and_lacks(draft, words, ask)),
+            other => other,
+        };
         read()
             .or_else(gaps)
+            .map(more)
             .or_else(|| self.came_to_nothing(draft, words))
+            .or_else(|| {
+                let lacks = || self.lacks(draft, words, whole).map(Back::Whole);
+                (!chat.whole).then(lacks).flatten()
+            })
     }
 
-    fn laid(&self, draft: &Draft) -> layout::Stands {
+    pub(super) fn laid(&self, draft: &Draft) -> layout::Stands {
         let words = &self.state.request.words;
         layout::Layout::of(draft.answer.blocks(), &self.state.sources, words).stands
     }
@@ -230,7 +262,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     }
 
     /// Whether they are to choose between things.
-    fn chooses(&self) -> bool {
+    pub(super) fn chooses(&self) -> bool {
         let mut guides = self.state.guides.iter();
         guides.any(|g| matches!(&**g, "Compare and choose" | "Shop"))
     }
@@ -282,6 +314,15 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         })
     }
 
+    /// It read to help them choose, and says what it thought before.
+    fn unfounded(&self, words: &str) -> Option<String> {
+        let marks = words.split('[').skip(1);
+        let mut marks = marks.filter(|after| after.starts_with(|c: char| c.is_ascii_digit()));
+        let read = self.pages() > 0 && self.chooses();
+        let own = self.state.request.beside || self.state.acted() || self.goes_on();
+        (read && !own && marks.next().is_none()).then(|| UNFOUNDED.replace("{}", UNSEEN))
+    }
+
     /// Its sum is mostly what it thought of, and what it read has some.
     fn guesses(&self, draft: &Draft) -> Option<String> {
         let sums = draft.answer.blocks().iter().filter_map(|b| match &b.part {
@@ -310,7 +351,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
 
     /// Whether it says anew what an earlier answer said, and had no reason to
     /// look for more.
-    fn goes_on(&self) -> bool {
+    pub(super) fn goes_on(&self) -> bool {
         let looks = |a: &Activity| {
             matches!(
                 a,
@@ -326,7 +367,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         let table = text.lines().any(|line| line.starts_with('|'));
         let parts = draft.answer.blocks().iter().map(|b| &b.part);
         let lost = table && self.empty == 0 && !has_table(parts);
-        if !lost && (self.has_answer() || !draft.answer.blocks().is_empty()) {
+        if !lost && (self.has_answer() || !draft.answer.is_empty()) {
             return None;
         }
         if !table {
@@ -336,7 +377,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         }
         let missing = &draft.left.missing;
         let missing = missing[..missing.len().min(MOST_GAPS)].join("\n- ");
-        Some(Back::Again(format!("Nothing you read says the values of your table:\n- {missing}\nWrite the whole answer again now, without looking anything up: with each value just as a page says it and that page behind it, or without the table, in a few sentences. {UNSEEN}")))
+        Some(Back::Again(format!("Nothing you read says the values of your table:\n- {missing}\nWrite the whole answer again now, without looking anything up: with each value just as a page says it and that page behind it, or without the table, in a few sentences. Keep what you found: a sum you worked out stands in your sentences, with the figures it comes from and their pages. {UNSEEN}")))
     }
 
     /// Figures in it that nobody gave, or what nobody sells today: worth a
@@ -391,11 +432,12 @@ fn has_table<'a>(mut parts: impl Iterator<Item = &'a Part>) -> bool {
 }
 
 /// How much may be written at once.
-const WRITTEN: usize = 32 * 1024;
+pub(super) const WRITTEN: usize = 32 * 1024;
 /// How much is written before it shows, while it may still turn out to need
 /// pages nobody has read.
 const HELD: usize = 600;
 const MOST_GAPS: usize = 8;
-const UNSEEN: &str = "Nobody has seen what you wrote, so not a word about this.";
+pub(super) const UNSEEN: &str = "Nobody has seen what you wrote, so not a word about this.";
 const THOUGHT: &str = "Your table holds what you think of them, and that belongs in your words. What tells them apart is what one can measure, count or look up: what it runs on, needs, holds or leaves out, and what it costs today if they would buy it. Look up now, at once, what of that you have not read, for each of them by its name. Then write the whole answer again, with that as its table, each value with its page. Nobody has seen what you wrote, so not a word about this.";
+const UNFOUNDED: &str = "Nothing in your answer comes from a page you read, so they could have had it from anyone. Take from those pages what decides it for them, each with its page: a bill in a case like theirs, what a test found, today's price, what changes next year. Where they were about something else, look once more now, at once, in other words. Then write the whole answer again. If nobody says it, that is half a sentence, and what you know of the things yourself still makes the choice: keep the one you would take. {}";
 const LOOK_FIRST: &str = "Not yet. What you began rests on nothing you read, and nobody has seen it. Look first, as far as this needs. Then write it whole. Only if they gave you all it takes, or it cannot be found, write it as it is, and say what you could not find out.";

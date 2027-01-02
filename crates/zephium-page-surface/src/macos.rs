@@ -1,11 +1,19 @@
 #[path = "macos/accessibility.rs"]
 mod accessibility;
+#[path = "macos/catch.rs"]
+mod catch;
 #[path = "macos/hold.rs"]
 mod hold;
+#[path = "macos/pressed.rs"]
+mod pressed;
+#[cfg(all(debug_assertions, feature = "check-app"))]
+#[path = "macos/pull.rs"]
+mod pull;
 #[path = "macos/veil.rs"]
 mod veil;
 use super::*;
 use anyhow::Context;
+pub use catch::{catch_drags, Catch};
 use gpui::{rgb, Focusable, FutureExt as _, NativeView};
 use objc2::{
     define_class, msg_send,
@@ -13,9 +21,14 @@ use objc2::{
     runtime::AnyClass,
     DefinedClass as _, MainThreadMarker, MainThreadOnly,
 };
-use objc2_app_kit::{NSColor, NSEvent, NSResponder, NSView};
+use objc2_app_kit::{
+    NSColor, NSEvent, NSEventMask, NSEventType, NSPasteboard, NSPasteboardNameDrag, NSResponder,
+    NSView, NSWindow,
+};
 use objc2_foundation::{NSObjectProtocol as _, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{CACornerMask, CALayer, CATransaction};
+#[cfg(all(debug_assertions, feature = "check-app"))]
+pub use pull::{pulled, Fingers, Hand, Pulled, Turned};
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
@@ -55,7 +68,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "ZephiumPageFrame"]
-    #[ivars = Weak<NSView>]
+    #[ivars = Framed]
     struct Frame;
 
     impl Frame {
@@ -76,7 +89,7 @@ define_class!(
         /// window's: on the canvas it moves the canvas.
         #[unsafe(method(magnifyWithEvent:))]
         fn magnify(&self, event: &NSEvent) {
-            if let Some(window) = self.ivars().load() {
+            if let Some(window) = self.ivars().window.load() {
                 window.magnifyWithEvent(event);
             }
         }
@@ -96,9 +109,23 @@ define_class!(
     }
 );
 
+/// What a page's frame knows.
+struct Framed {
+    /// The view the window draws in.
+    window: Weak<NSView>,
+    /// As bytes, because a class can't hold a number this large.
+    item: [u8; 16],
+    /// The wheel is the page's without the window hearing of it.
+    alone: Cell<bool>,
+}
+
 impl Frame {
-    fn new(mtm: MainThreadMarker, window: Weak<NSView>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(window);
+    fn new(mtm: MainThreadMarker, window: Weak<NSView>, item: ItemId) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Framed {
+            window,
+            item: item.bytes(),
+            alone: Cell::new(true),
+        });
         // SAFETY: NSView's own initializer, on the main thread.
         unsafe { msg_send![super(this), init] }
     }
@@ -123,7 +150,7 @@ impl Frame {
     /// page cannot be seen.
     fn take(&self) {
         let nobody = self.holder().is_none_or(|holder| {
-            let view = self.ivars().load();
+            let view = self.ivars().window.load();
             same(&holder, self)
                 || self.window().is_some_and(|window| same(&holder, &window))
                 || view.is_some_and(|view| same(&holder, &view))
@@ -136,6 +163,107 @@ impl Frame {
     fn holder(&self) -> Option<Retained<NSResponder>> {
         self.window()?.firstResponder()
     }
+}
+
+/// The frame `view` lies in, if it is one of a page or within one.
+fn frame_of(view: &NSView) -> Option<Retained<Frame>> {
+    let mut at: Option<Retained<NSView>> = Some(view.into());
+    while let Some(view) = at {
+        if let Some(frame) = view.downcast_ref::<Frame>() {
+            return Some(frame.into());
+        }
+        // SAFETY: on the main thread, and the view is only read.
+        at = unsafe { view.superview() };
+    }
+    None
+}
+
+/// The page that is shown in `view` or around it.
+fn page_of(view: &NSView) -> Option<ItemId> {
+    Some(u128::from_be_bytes(frame_of(view)?.ivars().item).into())
+}
+
+thread_local! {
+    static HEARS: RefCell<Option<Retained<objc2::runtime::AnyObject>>> = const { RefCell::new(None) };
+    /// The window has no use for the wheel that is on its way.
+    static PASSES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The wheel that is on its way to the window is for the page under it.
+pub fn pass_wheel() {
+    PASSES.set(true);
+}
+
+/// AppKit gives the wheel to the page under the pointer, and the window never
+/// hears of it. Over a page that has it not for itself the window hears of it
+/// first, and the page gets what it has no use for.
+fn hear_first() {
+    HEARS.with_borrow_mut(|hears| {
+        if hears.is_some() {
+            return;
+        }
+        let hear = block2::RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+            // SAFETY: AppKit lends the event during the local callback.
+            let heard = unsafe { event.as_ref() };
+            let window = MainThreadMarker::new().and_then(|mtm| heard.window(mtm));
+            let Some(window) = window else {
+                return event.as_ptr();
+            };
+            if heard.r#type() != NSEventType::ScrollWheel {
+                let frame = frame_under(&window, heard);
+                let page = frame.as_ref().and_then(|frame| page_in(frame));
+                // Out of a page that fills the window nothing is taken.
+                if let (Some(frame), Some(page)) = (&frame, &page)
+                    && !frame.ivars().alone.get()
+                {
+                    pressed::ask(page, heard);
+                }
+                forget_picture(page);
+            } else if window_takes(&window, heard) {
+                return std::ptr::null_mut();
+            }
+            event.as_ptr()
+        });
+        let mask = NSEventMask::ScrollWheel | NSEventMask::LeftMouseDown;
+        // SAFETY: the block takes an event and gives back that or none.
+        *hears = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &hear) };
+    });
+}
+
+/// The frame of the page under the pointer.
+fn frame_under(window: &NSWindow, event: &NSEvent) -> Option<Retained<Frame>> {
+    let content = window.contentView()?;
+    // SAFETY: on the main thread, and the view is only read.
+    let root = unsafe { content.superview() }.unwrap_or(content);
+    let under = root.hitTest(event.locationInWindow())?;
+    frame_of(&under)
+}
+
+/// WebKit keeps the last picture that was dragged out of a page, and hands it
+/// over again with the link or the words that are dragged out of it next. What
+/// it does where the drag is no longer its own lets go of it.
+fn forget_picture(page: Option<Retained<NSView>>) {
+    let forget = objc2::sel!(pasteboardChangedOwner:);
+    if let Some(page) = page.filter(|page| page.respondsToSelector(forget)) {
+        // SAFETY: AppKit's own notice to whoever wrote to a pasteboard. The
+        // name is the system's.
+        unsafe {
+            let board = NSPasteboard::pasteboardWithName(NSPasteboardNameDrag);
+            let _: () = msg_send![&page, pasteboardChangedOwner: &*board];
+        }
+    }
+}
+
+/// Gives the wheel to the view the window draws in, where a page under it has
+/// it not for itself.
+fn window_takes(window: &NSWindow, wheel: &NSEvent) -> bool {
+    let first = frame_under(window, wheel).filter(|frame| !frame.ivars().alone.get());
+    let Some(view) = first.and_then(|frame| frame.ivars().window.load()) else {
+        return false;
+    };
+    PASSES.set(false);
+    view.scrollWheel(wheel);
+    !PASSES.replace(false)
 }
 
 fn same(a: &NSResponder, b: &NSResponder) -> bool {
@@ -209,12 +337,12 @@ impl Host {
     pub fn new(
         engine: &WebviewEngine,
         stage: WindowId,
-        _: ItemId,
+        item: ItemId,
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Self> {
         let mtm = MainThreadMarker::new().context("off AppKit thread")?;
-        let root = Frame::new(mtm, window_view(window));
+        let root = Frame::new(mtm, window_view(window), item);
         let shrink = hold::holder(mtm);
         let scaler = NSView::new(mtm);
         root.setWantsLayer(true);
@@ -376,14 +504,19 @@ impl Host {
         }
     }
 
-    /// Whether a pinch over the page zooms it, or is left to the canvas.
-    pub fn pinch_zooms(&self, zooms: bool) {
+    /// Whether the page has the pinch and the wheel for itself, or the canvas
+    /// hears of them first.
+    pub fn alone(&self, alone: bool) {
+        self.root.ivars().alone.set(alone);
+        if !alone {
+            hear_first();
+        }
         if let Some(page) = page_in(&self.scaler) {
             // SAFETY: page_in found a live WKWebView on the main thread.
             unsafe {
                 let now: bool = msg_send![&*page, allowsMagnification];
-                if now != zooms {
-                    let _: () = msg_send![&*page, setAllowsMagnification: zooms];
+                if now != alone {
+                    let _: () = msg_send![&*page, setAllowsMagnification: alone];
                 }
             }
         }
@@ -563,11 +696,13 @@ pub struct Sent {
     window: Retained<objc2_app_kit::NSWindow>,
     events: Vec<Retained<objc2_app_kit::NSEvent>>,
     frame: Retained<Frame>,
+    /// The page itself gets them, too, where the window keeps them from it.
+    page: Option<Retained<NSView>>,
 }
 #[cfg(all(debug_assertions, feature = "check-app"))]
 impl Sent {
     pub fn send(self) {
-        use objc2_app_kit::NSEventType;
+        use objc2_app_kit::NSApplication;
         for event in self.events {
             let press = event.r#type() == NSEventType::LeftMouseDown;
             if press && let Some(content) = self.window.contentView() {
@@ -590,12 +725,31 @@ impl Sent {
                 && std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("documents")
             {
                 if self.window.isKeyWindow() {
-                    objc2_app_kit::NSApplication::sharedApplication(self.window.mtm())
-                        .sendEvent(&event);
+                    NSApplication::sharedApplication(self.window.mtm()).sendEvent(&event);
                 }
                 continue;
             }
-            self.window.sendEvent(&event);
+            // The way the system sends a hand, past whoever hears first. In a
+            // window behind others it would end before the page.
+            let hand = matches!(
+                event.r#type(),
+                NSEventType::LeftMouseDown
+                    | NSEventType::LeftMouseDragged
+                    | NSEventType::LeftMouseUp
+            );
+            if self.page.is_some() || (hand && self.window.isKeyWindow()) {
+                NSApplication::sharedApplication(self.window.mtm()).sendEvent(&event);
+            } else {
+                self.window.sendEvent(&event);
+            }
+            if let Some(page) = &self.page {
+                match event.r#type() {
+                    NSEventType::LeftMouseDown => page.mouseDown(&event),
+                    NSEventType::LeftMouseDragged => page.mouseDragged(&event),
+                    NSEventType::LeftMouseUp => page.mouseUp(&event),
+                    _ => {}
+                }
+            }
             if press {
                 PRESS_TARGET.set(None);
                 let holder = self.window.firstResponder();
@@ -781,6 +935,7 @@ impl Host {
             window,
             events: self.mouse(local)?.into(),
             frame: self.root.clone(),
+            page: None,
         }))
     }
 
@@ -820,6 +975,7 @@ impl Host {
             window,
             events,
             frame: self.root.clone(),
+            page: None,
         })
     }
 }

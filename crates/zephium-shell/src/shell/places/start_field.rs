@@ -13,7 +13,7 @@ use zephium_core::search::SearchEngine;
 use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::movement::{pointer_when, Opening};
 use zephium_ui::parts::field::under::{pad, place, under, Hit, Hits};
-use zephium_ui::parts::field::{body, Field, Hang, Rest, Under, Writing};
+use zephium_ui::parts::field::{body, Field, Hang, Rest, Under, Words, Writing};
 use zephium_ui::parts::{KeyHint, Lead, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, radius, size, space, text, ActiveLook as _};
@@ -257,8 +257,12 @@ impl Shell {
             open,
             beside: px(0.),
             corners: (None, None),
+            right_control: None,
+            ends: None,
             over: None,
             piece: None,
+            tab: None,
+            grown: px(0.),
         };
         let rest = Rest {
             lead: Lead::Sign(Sign::Search),
@@ -269,7 +273,7 @@ impl Shell {
             keys: Some(crate::shell::side::keys("L")),
         };
         let writing = Writing {
-            input,
+            input: Words::Line(input),
             typed: !words.is_empty(),
             hint: HINT.into(),
         };

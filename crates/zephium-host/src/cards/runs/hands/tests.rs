@@ -63,8 +63,7 @@ pub(crate) fn sits(hands: &Arc<Hands>, scope: Scope, pretended: Arc<Mutex<Preten
                         None => Err("There is no such setting".into()),
                     });
                 }
-                // It knows no better place than its row.
-                Order::Room { .. } | Order::Stands(..) => {}
+                Order::Stands(..) => {}
                 Order::Focus(minutes, _, reply) => {
                     let _ = reply.send(Ok(format!("{} minutes", minutes.unwrap_or(25))));
                 }
@@ -121,7 +120,14 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     let hands = profile.runs.hands.get().unwrap().clone();
     let pretended = Arc::new(Mutex::new(Pretended {
         front: None,
-        settings: vec![("look.dark", "Dark mode", "off".into())],
+        settings: vec![
+            ("look.dark", "Dark mode", "off".into()),
+            (
+                "look.size",
+                "Page size",
+                "110% | 90%, 100%, 110%, 125%".into(),
+            ),
+        ],
         shown: vec![],
     }));
     sits(&hands, here, pretended.clone());
@@ -200,6 +206,19 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     act(step(Do::Close, &[card(ferry)], "")).await;
     assert_eq!(see(Shelf::Pages, "").await, ["Hotel Alfama"]);
     back().await;
+
+    // Of two that went only the one they meant comes back, and the other
+    // still can.
+    act(step(Do::Close, &[card(ferry), card(hotel)], "")).await;
+    let again = act(step(Do::Undo, &[card(hotel)], "")).await;
+    assert_eq!((again.says.as_str(), again.back), ("Back again", false));
+    assert_eq!(see(Shelf::Pages, "").await, ["Hotel Alfama"]);
+    let twice = hands
+        .clone()
+        .act(key, vec![step(Do::Undo, &[card(hotel)], "")]);
+    assert!(!twice.await.unwrap()[0].done);
+    back().await;
+    assert_eq!(see(Shelf::Pages, "").await.len(), 2);
 
     // A task, on another day, done, and gone.
     let mut plan = step(Do::Task, &[], "Call the ferry office");
@@ -387,6 +406,19 @@ async fn what_it_does_is_done_and_can_be_taken_back() {
     assert_eq!(pretended.lock().unwrap().settings[0].2, "on");
     back().await;
     assert_eq!(pretended.lock().unwrap().settings[0].2, "off");
+    // "Bigger" is the next step, and there is none after the last.
+    let size = || pretended.lock().unwrap().settings[1].2.clone();
+    let bigger = |way: &str| step(Do::Set, &[Is::Setting("look.size".into())], way);
+    act(bigger("more")).await;
+    assert_eq!(size(), "125%");
+    back().await;
+    act(bigger("less")).await;
+    assert_eq!(size(), "100%");
+    pretended.lock().unwrap().settings[1].2 = "125% | 100%, 125%".into();
+    let did = hands.clone().act(key, vec![bigger("more")]);
+    let did = did.await.unwrap();
+    assert!(!did[0].done);
+    assert_eq!(did[0].says, "It is at its most already: 125%");
 
     // What is not there is not said to be done, and the rest goes on.
     let gone = step(Do::Finish, &[Is::Task(ResourceId::generate())], "");

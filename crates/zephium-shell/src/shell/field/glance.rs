@@ -2,7 +2,8 @@
 //! something that comes along with a question.
 
 use gpui::{
-    AnyElement, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window,
+    AnyElement, Context, IntoElement as _, ParentElement as _, Pixels, SharedString, Styled as _,
+    Window,
 };
 use zephium_ui::parts::field::piece::{gap, Along};
 use zephium_ui::parts::field::sites::Site;
@@ -49,17 +50,21 @@ impl Shell {
             && !self.glances().is_empty()
     }
 
-    pub(in crate::shell) fn glance_strip(&self, cx: &Context<Self>) -> AnyElement {
+    pub(in crate::shell) fn glance_strip(&self, wide: Pixels, cx: &Context<Self>) -> AnyElement {
         let look = cx.look();
-        let ids = self.glances();
+        let mut ids = self.glances();
+        // Fewer of them, and each can be made out.
+        let many = (wide / size::glance_least()).floor().max(2.) as usize;
+        ids.truncate(many);
+        self.field.glances.set(many);
         let board = self.board.borrow();
-        let search = self.search.read(cx);
         let places = ids
             .iter()
             .filter_map(|id| {
                 let Some(face) = board.faces.get(id) else {
                     // A search lies here without being a card.
-                    let (name, picture) = search.at_a_glance(*id)?;
+                    let layer = self.search_of(*id, cx)?;
+                    let (name, picture) = layer.read(cx).at_a_glance()?;
                     let sign = |side, ink| {
                         let sign = Glyph::new(Sign::Search).size(side).color(ink);
                         sign.into_any_element()
@@ -96,6 +101,7 @@ impl Shell {
         let shell = cx.weak_entity();
         let over = cx.weak_entity();
         Glances::new("glances", "Where you were", places)
+            .room(many)
             .chosen(self.field.glance)
             .on_over(move |at, _, cx| {
                 let _ = over.update(cx, |this, cx| {
@@ -119,7 +125,7 @@ impl Shell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let many = self.glances().len();
+        let many = self.glances().len().min(self.field.glances.get().max(1));
         let rows = self.field.rows.len();
         let next = match (key, self.field.glance) {
             ("right", Some(at)) => Some((at + 1) % many),
@@ -200,7 +206,8 @@ impl Shell {
         };
         let board = self.board.borrow();
         let Some(face) = board.faces.get(&id) else {
-            let name = self.search.read(cx).at_a_glance(id);
+            let layer = self.search_of(id, cx);
+            let name = layer.and_then(|layer| layer.read(cx).at_a_glance());
             let name = name.map_or("A search".into(), |(name, _)| name);
             return (name, sign(Sign::Search));
         };

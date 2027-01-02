@@ -29,6 +29,8 @@ pub enum SiteAsk {
     #[cfg(windows)]
     TakeDevices(watch::Receiver<bool>),
     Remember(Allowed),
+    /// This site may save no files here.
+    NoDownloads(PageOrigin),
     List,
     RefreshLists,
     Revoke(SitePermission),
@@ -85,6 +87,9 @@ pub struct SiteState {
     pub exceptions: Arc<[BlockerSite]>,
     pub hidden: Vec<PersonalHide>,
     pub grants: Arc<[SitePermission]>,
+    /// The system could not be asked for the ones it keeps itself. On Windows
+    /// it answers only once a page of the profile has been open.
+    pub grants_partly: bool,
     pub origin: Option<PageOrigin>,
     pub permissions: Vec<SitePermission>,
     pub blocking: Option<bool>,
@@ -210,6 +215,16 @@ impl Service {
                 self.take_devices(id, stopping)?;
                 return Ok(old.clone());
             }
+            SiteAsk::NoDownloads(origin) => {
+                if matches!(self.partition, Partition::Ephemeral(_)) {
+                    return Err(UNSUPPORTED);
+                }
+                let never = Some(RememberedPagePermission::Deny);
+                self.permission(id, origin, SitePermissionKind::Downloads, never)?;
+                let mut next = old.clone();
+                next.grants = self.list(id)?.into();
+                return Ok(next);
+            }
             SiteAsk::Remember(grant) => {
                 if matches!(self.partition, Partition::Ephemeral(_)) {
                     return Err(UNSUPPORTED);
@@ -325,10 +340,15 @@ impl Service {
             | SiteAsk::Blocking(_)
             | SiteAsk::Resume(_)
             | SiteAsk::Pause(_) => {
-                let mut grants = match ask {
-                    SiteAsk::List | SiteAsk::Revoke(_) => self.list(id)?.into(),
-                    _ => old.grants.clone(),
-                };
+                let (mut grants, mut partly) = (old.grants.clone(), old.grants_partly);
+                match ask {
+                    SiteAsk::List => {
+                        let (known, missing) = self.known(id)?;
+                        (grants, partly) = (known.into(), missing);
+                    }
+                    SiteAsk::Revoke(_) => (grants, partly) = (self.list(id)?.into(), false),
+                    _ => {}
+                }
                 match ask {
                     SiteAsk::Blocking(enabled) => {
                         let current = *self.policy.borrow();
@@ -375,6 +395,7 @@ impl Service {
                     enabled: self.policy.borrow().config.enabled,
                     exceptions: self.sites(id)?.paused_sites().cloned().collect(),
                     grants,
+                    grants_partly: partly,
                     ..Default::default()
                 });
             }
@@ -406,7 +427,7 @@ impl Service {
             }
             #[cfg(windows)]
             SiteAsk::TakeDevices(_) => return Err(STALE),
-            SiteAsk::Remember(_) => return Err(STALE),
+            SiteAsk::Remember(_) | SiteAsk::NoDownloads(_) => return Err(STALE),
             SiteAsk::Inspect(_) => {}
             SiteAsk::Permission { kind, decision, .. } => {
                 self.permission(id, &origin, kind, decision)?
@@ -512,6 +533,7 @@ impl Service {
                 engine.blocked_on_site(id, site, done);
                 true
             })?,
+            grants_partly: false,
             stored: None,
             partially_cleared: partial,
         })
@@ -584,18 +606,26 @@ impl Service {
         Ok(())
     }
     fn list(&self, id: ProfileId) -> Result<Vec<SitePermission>> {
+        match self.known(id)? {
+            (rows, false) => Ok(rows),
+            _ => Err(READ),
+        }
+    }
+    /// What is decided for sites, and whether some of it may be missing.
+    fn known(&self, id: ProfileId) -> Result<(Vec<SitePermission>, bool)> {
         use RememberedPagePermission::*;
         use SitePermissionKind::*;
-        let mut rows = if cfg!(windows) {
+        let native = if cfg!(windows) {
             let engine = self.engine()?;
             wait(|done| {
                 engine.site_permission_snapshot(id, done);
                 true
             })?
-            .ok_or(READ)?
         } else {
-            Vec::new()
+            Some(Vec::new())
         };
+        let partly = native.is_none();
+        let mut rows = native.unwrap_or_default();
         let mut add = |origin: PageOrigin, kind, decision, scheme| {
             if cfg!(windows)
                 && matches!(kind, Camera | Microphone)
@@ -631,7 +661,7 @@ impl Service {
             add(o, AppLinks, Allow, Some(scheme))
         }
         rows.sort_by(|a, b| a.origin.as_str().cmp(b.origin.as_str()));
-        Ok(rows)
+        Ok((rows, partly))
     }
     fn catalog(&self, id: ProfileId) -> Result<Arc<PagePermissionCatalog>> {
         if let Some(c) = self.permissions.all.borrow().clone() {

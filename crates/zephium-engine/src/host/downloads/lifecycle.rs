@@ -25,6 +25,7 @@ impl Downloads {
     ) {
         if let Some(profile) = profile {
             self.retired.borrow_mut().insert(profile);
+            self.sites.borrow_mut().forget(profile);
         } else {
             self.stopping.set(true);
         }

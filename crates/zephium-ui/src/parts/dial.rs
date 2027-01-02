@@ -20,6 +20,8 @@ use crate::tokens::{line, size, ActiveLook as _, Look};
 const HOUR: f32 = 60.;
 /// How much of its side the ring is thick.
 const THICK: f32 = 0.055;
+/// The same while it waits.
+const THIN: f32 = 0.018;
 
 fn at(center: Point<Pixels>, radius: Pixels, turn: f32) -> Point<Pixels> {
     let (sin, cos) = (turn * TAU).sin_cos();
@@ -45,6 +47,35 @@ fn arc(center: Point<Pixels>, radius: Pixels, thick: Pixels, turn: f32) -> PathB
     path
 }
 
+/// How much of something is full, in the size of a sign.
+#[derive(IntoElement)]
+pub struct Share(pub f32);
+
+impl RenderOnce for Share {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let look = cx.look();
+        let part = self.0.clamp(0., 1.);
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                let thick = line::focus();
+                let ring = Ring::within(bounds, thick);
+                for (part, ink) in [(1., look.track()), (part, look.ink.secondary)] {
+                    // A whole turn has no end to go to.
+                    let part = part.min(0.999);
+                    if part > 0.
+                        && let Ok(path) = arc(ring.center, ring.radius, thick, part).build()
+                    {
+                        window.paint_path(path, ink);
+                    }
+                }
+            },
+        )
+        .flex_none()
+        .size(size::key_sign())
+    }
+}
+
 struct Ring {
     center: Point<Pixels>,
     radius: Pixels,
@@ -64,7 +95,7 @@ impl Ring {
         let bounds = Bounds::centered_at(self.center, area(out * 2., out * 2.));
         Outline::rounded(bounds, out).paint(&Edge::closed(ink, self.thick), window);
     }
-    fn paint_time(&self, minutes: f32, look: &Look, window: &mut Window) {
+    fn paint_time(&self, minutes: f32, ink: Hsla, look: &Look, window: &mut Window) {
         let turns = minutes / HOUR;
         // The hours that are full lie under the one that is not.
         let rest = if turns > 1. {
@@ -74,11 +105,11 @@ impl Ring {
             turns
         };
         if rest >= 0.999 {
-            self.paint_way(look.ink.primary, window);
+            self.paint_way(ink, window);
         } else if rest > 0. {
             let path = arc(self.center, self.radius, self.thick, rest).build();
             if let Ok(path) = path {
-                window.paint_path(path, look.ink.primary);
+                window.paint_path(path, ink);
             }
         }
     }
@@ -113,7 +144,7 @@ impl RenderOnce for DialMark {
             move |bounds, _, window, _| {
                 let ring = Ring::within(bounds, line::mark() * 1.5);
                 ring.paint_way(look.fill.groove, window);
-                ring.paint_time(minutes, &look, window);
+                ring.paint_time(minutes, look.ink.primary, &look, window);
             },
         )
         .flex_none()
@@ -130,6 +161,8 @@ pub struct Dial {
     range: [f32; 2],
     side: Pixels,
     middle: Option<AnyElement>,
+    /// How far it has come forward from its rest.
+    forward: f32,
     change: Option<Changed<u16>>,
 }
 
@@ -150,6 +183,7 @@ impl Dial {
             range: [5., 180.],
             side: size::menu_choices(),
             middle: None,
+            forward: 1.,
             change: None,
         }
     }
@@ -164,6 +198,11 @@ impl Dial {
     /// What stands inside the circle.
     pub fn middle(mut self, middle: impl IntoElement) -> Self {
         self.middle = Some(middle.into_any_element());
+        self
+    }
+    /// At nothing it lies thin and quiet, at one it is what matters.
+    pub fn forward(mut self, part: f32) -> Self {
+        self.forward = part.clamp(0., 1.);
         self
     }
     pub fn on_change(mut self, change: impl Fn(u16, &mut Window, &mut App) + 'static) -> Self {
@@ -194,7 +233,9 @@ impl RenderOnce for Dial {
         let warm = touch.warm(window, cx);
         let focus = touch.shows_focus(window);
         let (side, range, minutes) = (self.side, self.range, self.minutes);
-        let thick = side * THICK;
+        let forward = self.forward;
+        let thick = side * (THIN + (THICK - THIN) * forward);
+        let ink = crate::material::mix(look.ink.secondary, look.ink.primary, forward);
         let place = Rc::new(Cell::new(Bounds::<Pixels>::default()));
         let seen = place.clone();
         let turned = window.use_keyed_state((self.id.clone(), "turn"), cx, |_, _| None::<Turn>);
@@ -226,7 +267,12 @@ impl RenderOnce for Dial {
                         }
                     });
                 }
-                let ring = Ring::within(bounds, thick);
+                // The line keeps its middle as it grows.
+                let ring = Ring {
+                    center: bounds.center(),
+                    radius: side * (1. - THICK) / 2.,
+                    thick,
+                };
                 ring.paint_way(look.fill.groove, window);
                 // Every five minutes has its place, a quarter a longer one.
                 for five in 0..12 {
@@ -236,7 +282,7 @@ impl RenderOnce for Dial {
                     } else {
                         line::dot() * 1.5
                     };
-                    let inside = ring.radius - thick * 1.4;
+                    let inside = ring.radius - side * THICK * 1.4;
                     let mark = at(ring.center, inside, five as f32 / 12.);
                     let ink = if quarter {
                         look.ink.tertiary
@@ -246,11 +292,11 @@ impl RenderOnce for Dial {
                     let mark = Bounds::centered_at(mark, area(dot, dot));
                     window.paint_quad(fill(mark, ink).corner_radii(dot / 2.));
                 }
-                ring.paint_time(minutes, &look, window);
+                ring.paint_time(minutes, ink, &look, window);
                 if !sets {
                     return;
                 }
-                let knob = thick * 1.9;
+                let knob = side * THICK * (1.3 + 0.6 * forward);
                 let middle = at(ring.center, ring.radius, minutes / HOUR);
                 let knob = Bounds::centered_at(middle, area(knob, knob));
                 paint_slab(
@@ -261,6 +307,7 @@ impl RenderOnce for Dial {
                         warm,
                         tones: [look.fill.slab_off, look.fill.slab_off],
                         lean: minutes / HOUR * 2. * PI,
+                        part: 1.,
                     },
                     &look,
                     window,

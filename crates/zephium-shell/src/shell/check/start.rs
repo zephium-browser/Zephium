@@ -158,7 +158,7 @@ impl<H: Capture> Check<'_, H> {
     /// A blank paper becomes a note. The way there is kept as it was drawn.
     async fn note_rises(&mut self) -> Result<()> {
         self.update(|_, _, cx| {
-            zephium_ui::theme::install(Appearance::Dark, cx);
+            stand::set_appearance(Appearance::Dark, cx);
             cx.refresh_windows();
         })?;
         self.pause(400).await;

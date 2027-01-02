@@ -22,8 +22,6 @@ pub struct Person {
     pub country: Option<[u8; 2]>,
 }
 
-static HERE: RwLock<Option<Person>> = RwLock::new(None);
-
 /// Where they live and what they pay with, as this computer has it. An agent
 /// goes by it. It never stands in what is asked of a site.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,7 +38,37 @@ pub struct Home {
     pub signs: Vec<String>,
 }
 
-static HOME: RwLock<Option<Home>> = RwLock::new(None);
+struct Region {
+    person: Option<Person>,
+    home: Option<Home>,
+}
+
+static REGION: RwLock<Region> = RwLock::new(Region {
+    person: None,
+    home: None,
+});
+
+impl Region {
+    fn replace(&mut self, person: Person, home: Option<Home>) {
+        self.person = Some(person);
+        self.home = home.filter(Home::valid);
+    }
+}
+
+#[test]
+fn a_failed_read_clears_the_previous_currency() {
+    let mut region = Region {
+        person: Some(Person::of("en-GB")),
+        home: Some(Home {
+            country: "GB".into(),
+            currency: "GBP".into(),
+            ..Home::default()
+        }),
+    };
+    region.replace(Person::of("pl-PL"), None);
+    assert_eq!(region.person.unwrap().country, Some(*b"PL"));
+    assert!(region.home.is_none());
+}
 
 /// Whether a word is the name, in whichever case it stands: "Polsce" and
 /// "polskie" are of "Polska".
@@ -58,18 +86,21 @@ fn names(word: &str, name: &str, inflected: bool) -> bool {
 }
 
 impl Home {
-    pub fn set(self) {
+    fn valid(&self) -> bool {
         let letters = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_uppercase());
-        if letters(&self.country, 2)
-            && letters(&self.currency, 3)
-            && let Ok(mut home) = HOME.write()
+        letters(&self.country, 2) && letters(&self.currency, 3)
+    }
+
+    pub fn set(self) {
+        if self.valid()
+            && let Ok(mut region) = REGION.write()
         {
-            *home = Some(self);
+            region.home = Some(self);
         }
     }
 
     pub fn get() -> Option<Self> {
-        HOME.read().ok().and_then(|home| home.clone())
+        REGION.read().ok().and_then(|region| region.home.clone())
     }
 
     /// The query without the country and its money. What they said themselves
@@ -127,20 +158,31 @@ impl Person {
 
     /// Whom everything is told to from now on.
     pub fn set(self) {
-        if let Ok(mut here) = HERE.write() {
-            *here = Some(self);
+        if let Ok(mut region) = REGION.write() {
+            region.person = Some(self);
+        }
+    }
+
+    /// Replace both together, even when the new currency is unknown.
+    pub fn set_region(self, home: Option<Home>) {
+        if let Ok(mut region) = REGION.write() {
+            region.replace(self, home);
         }
     }
 
     /// Until it is known who asks, a page is told as it is.
-    pub(crate) fn here() -> Option<Self> {
-        HERE.read().ok().and_then(|here| *here)
+    pub fn here() -> Option<Self> {
+        REGION.read().ok().and_then(|region| region.person)
     }
 
     /// The country set on this computer, which its language does not tell:
     /// many who live in Poland have it speak English.
     pub(crate) fn lives_in() -> Option<String> {
-        let country = Self::here()?.country?;
+        Self::here()?.country_code()
+    }
+
+    pub(crate) fn country_code(self) -> Option<String> {
+        let country = self.country?;
         let is_one = country.iter().all(u8::is_ascii_alphabetic);
         is_one.then(|| {
             country
@@ -208,6 +250,76 @@ impl Person {
         self.date(&told)
     }
 
+    /// Running text with its heat, ways and weights as they read them. Where
+    /// these are somebody else's words, their own figure stays behind it.
+    pub fn text(self, raw: &str, quoted: bool) -> String {
+        static BOTH: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(-?\d{1,3} ?° ?[CF]) ?(?:/ ?|\()(-?\d{1,3} ?° ?[CF])\)?")
+                .expect("a pattern")
+        });
+        static HEAT: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?:(-?\b\d{1,3})(?: ?°(?: ?[CF])?)?( ?[–-] ?| (?:to|and|bis|do|a|à) ))?(-?\b\d{1,3}) ?(?:° ?|degrees )(C|F|Celsius|Fahrenheit)\b")
+                .expect("a pattern")
+        });
+        static REST: LazyLock<Regex> = LazyLock::new(|| {
+            let units = "feet|ft|miles|mi|mph|lbs|lb|ounces|oz|km/h|km|kg";
+            Regex::new(&format!(r"\b({DIGITS}) ?({units})\b")).expect("a pattern")
+        });
+        let theirs = if self.fahrenheit { 'F' } else { 'C' };
+        // A page that has both already says it.
+        let raw = replaced(raw, &BOTH, |c| {
+            let own = [&c[1], &c[2]].into_iter().find(|one| one.ends_with(theirs));
+            own.unwrap_or(&c[0]).to_owned()
+        });
+        let kept = |told: String, was: &str| match quoted {
+            true => format!("{told} ({was})"),
+            false => told,
+        };
+        let told_ = replaced(&raw, &HEAT, |c| {
+            if c[4].starts_with(theirs) {
+                return c[0].to_owned();
+            }
+            let degrees = |raw: &str| {
+                let value = self.degrees(raw.parse().unwrap_or_default(), !self.fahrenheit);
+                // An oven is set by fives.
+                match value.abs() > 110 {
+                    true => (value + 2).div_euclid(5) * 5,
+                    false => value,
+                }
+            };
+            let last = format!("{} °{theirs}", degrees(&c[3]));
+            let all = match (c.get(1), c.get(2)) {
+                (Some(first), Some(to)) => {
+                    format!("{}{}{last}", degrees(first.as_str()), to.as_str())
+                }
+                _ => last,
+            };
+            kept(all, &c[0])
+        });
+        replaced(&told_, &REST, |c| {
+            if unsure(&c[1], &c[2]) {
+                return c[0].to_owned();
+            }
+            let value = number(&c[1]);
+            let (value, unit) = match (&c[2], self.feet, self.miles) {
+                ("feet" | "ft", false, _) => (value * FOOT, "m"),
+                ("miles" | "mi", _, false) => (value * MILE, "km"),
+                ("mph", _, false) => (value * MILE, "km/h"),
+                ("lbs" | "lb", false, _) => (value * POUND, "kg"),
+                ("ounces" | "oz", false, _) => (value * POUND * 1000. / 16., "g"),
+                ("km", _, true) => (value / MILE, "miles"),
+                ("km/h", _, true) => (value / MILE, "mph"),
+                ("kg", true, _) => (value / POUND, "lb"),
+                _ => return c[0].to_owned(),
+            };
+            let value = match value < 10. {
+                true => (value * 10.).round() / 10.,
+                false => value.round(),
+            };
+            kept(format!("{} {unit}", told(value)), &c[0])
+        })
+    }
+
     /// "Jul 13, 2010" is "13 Jul 2010".
     pub fn date(self, raw: &str) -> String {
         const MONTH: &str = r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)";
@@ -249,6 +361,14 @@ pub(crate) fn read_clock(clock: &str) -> Option<(u8, u8)> {
         None => hour,
     };
     (hour < 24 && minute < 60).then_some((hour, minute))
+}
+
+/// "12.500 km" are more than twelve thousand where a German page says it, and
+/// twelve and a half in an English one. Only English pages count miles.
+fn unsure(raw: &str, unit: &str) -> bool {
+    let split = raw.split_once('.');
+    matches!(unit, "km" | "kg" | "km/h" | "m" | "km²" | "m²" | "ha")
+        && split.is_some_and(|(head, tail)| head != "0" && !head.contains(',') && tail.len() == 3)
 }
 
 /// A number as an English page writes it, or with a comma for its part.
@@ -339,6 +459,9 @@ fn to_feet(raw: &str) -> String {
             .get(2)
             .or_else(|| c.get(3))
             .map_or("", |unit| unit.as_str());
+        if unsure(&c[1], unit) {
+            return c[0].to_owned();
+        }
         let told = match unit {
             // As tall as somebody is.
             "m" if (0.5..2.6).contains(&value) => {
@@ -390,6 +513,53 @@ fn everyone_reads_their_own_measures() {
         assert_eq!(us.value(raw), want);
     }
     assert_eq!(gb.value("5′ 9″"), "1.75 m");
+}
+
+#[test]
+fn running_text_has_their_measures() {
+    let (us, gb, de) = (
+        Person::of("en-US"),
+        Person::of("en-GB"),
+        Person::of("de-DE"),
+    );
+    for (raw, want) in [
+        (
+            "keep the dough around 75–80°F and wait",
+            "keep the dough around 24–27 °C and wait",
+        ),
+        ("At 75°F or above", "At 24 °C or above"),
+        ("Bake at 450 °F to 475 °F", "Bake at 230 to 245 °C"),
+        (
+            "Bake at 230°C (450°F) for 20 minutes",
+            "Bake at 230°C for 20 minutes",
+        ),
+        ("70 degrees Fahrenheit", "21 °C"),
+        ("a walk of 5 miles, 300 feet up", "a walk of 8 km, 91 m up"),
+        (
+            "8 oz of flour, 2 lb of meat",
+            "227 g of flour, 0.9 kg of meat",
+        ),
+        ("It costs 250 pounds", "It costs 250 pounds"),
+        ("6.7 inches, 24°C", "6.7 inches, 24°C"),
+        (
+            "Vitamin C, 3 Feet Under, page 40 F",
+            "Vitamin C, 3 Feet Under, page 40 F",
+        ),
+    ] {
+        assert_eq!(de.text(raw, false), want);
+    }
+    assert_eq!(
+        de.text("At 75°F or above", true),
+        "At 24 °C (75°F) or above"
+    );
+    assert_eq!(
+        us.text("10–15 °C, 20 km away", false),
+        "50–59 °F, 12 miles away"
+    );
+    assert_eq!(
+        gb.text("10 °C, 5 miles, 20 km/h", false),
+        "10 °C, 5 miles, 12 mph"
+    );
 }
 
 #[test]

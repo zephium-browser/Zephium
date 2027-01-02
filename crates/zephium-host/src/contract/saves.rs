@@ -93,6 +93,9 @@ impl Ask {
                     | Self::Compare(..)
                     | Self::Remove(_)
                     | Self::Undo
+                    | Self::Redo
+                    | Self::GoBackTo(_)
+                    | Self::TakeBackRun(_)
                     | Self::TakeIn(..)
                     | Self::BringBack(_)
                     | Self::Reorder { .. }
@@ -230,6 +233,7 @@ impl Queue {
             levels: feeds.levels.borrow().clone(),
             lists: feeds.lists.borrow().clone(),
             sites: feeds.sites.borrow().clone(),
+            looks: feeds.looks.borrow().clone(),
             extensions: feeds.extensions.borrow().clone(),
             downloads: feeds.downloads.borrow().clone(),
             credentials: feeds.credentials.borrow().clone(),
@@ -453,15 +457,16 @@ impl Queue {
             Ask::External(_)
             | Ask::Draft(..)
             | Ask::Note { .. }
+            | Ask::Paper(_)
             | Ask::Set(_)
             | Ask::Remove(_)
             | Ask::Place(_)
             | Ask::Grow(..)
             | Ask::SidebarScroll(_)
             | Ask::AddTask { .. }
-            | Ask::Run(RunAsk::Adjust(..) | RunAsk::Hand(..) | RunAsk::Road(..)) => {
-                Some(OnClose::Save)
-            }
+            | Ask::Run(
+                RunAsk::Adjust(..) | RunAsk::Hand(..) | RunAsk::Road(..) | RunAsk::Keep(_),
+            ) => Some(OnClose::Save),
             Ask::Planner(..) => Some(OnClose::Plan),
             Ask::Visit(id, _) | Ask::Reopen(id, _) => Some(OnClose::Visit(*id)),
             Ask::Edit(Intent::SetOpen(id, open)) => Some(OnClose::State(*id, *open)),
@@ -658,7 +663,10 @@ impl Queue {
                     ));
                 }
             } else {
-                q.refused |= q.draining && !matches!(cmd.ask, Ask::Peek(_));
+                // That something was seen which has nothing to show any more
+                // is no edit that is lost.
+                let asks_nothing = matches!(cmd.ask, Ask::Peek(_) | Ask::Edit(Intent::Reviewed(_)));
+                q.refused |= q.draining && !asks_nothing;
             }
         }
         self.update(&q);

@@ -1,7 +1,8 @@
 use super::*;
+use gpui_component::input::TextareaState;
 use zephium_core::product::Scope;
 use zephium_host::{
-    contract::SkillInfo,
+    contract::{SkillEdit, SkillInfo},
     settings::rules::{Access, Action, Rule, Rules},
 };
 
@@ -11,8 +12,17 @@ pub(super) struct State {
     reading: Option<gpui::Task<()>>,
     problem: Option<&'static str>,
     inside: Option<String>,
-    draft: Option<(Scope, [Entity<InputState>; 3])>,
+    draft: Option<Draft>,
     history: bool,
+}
+/// A skill that is being written.
+struct Draft {
+    scope: Scope,
+    /// The one it was, when it is not a new one.
+    was: Option<String>,
+    name: Entity<InputState>,
+    hint: Entity<InputState>,
+    body: Entity<TextareaState>,
 }
 fn row(words: &str, r: SettingRow) -> Row {
     (words.to_owned(), r.into_any_element())
@@ -22,7 +32,7 @@ const SITES: &str = "sites addresses websites agent access allow block never pag
 const ACTIONS: [(Action, &str, &str); 6] = [
     (
         Action::Local,
-        "Use controls on a page",
+        "Click and type on pages",
         "The agent can click and fill fields while it works.",
     ),
     (
@@ -47,8 +57,8 @@ const ACTIONS: [(Action, &str, &str); 6] = [
     ),
     (
         Action::Irreversible,
-        "Other permanent changes",
-        "The agent can make a change you can’t undo once you approve it.",
+        "Anything else it can’t undo",
+        "The agent will ask before anything it can’t undo.",
     ),
 ];
 fn name(action: Action) -> &'static str {
@@ -58,18 +68,14 @@ fn name(action: Action) -> &'static str {
         .map_or("Action", |r| r.1)
 }
 impl Shell {
-    pub(super) fn read_skills(
-        &mut self,
-        add: Option<(String, String, String)>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn read_skills(&mut self, edit: Option<SkillEdit>, cx: &mut Context<Self>) {
         let scope = self.store.state.canvas.scope;
-        let adding = add.is_some();
-        let query = self.store.link.edit_skills(add);
+        let keeps = matches!(edit, Some(SkillEdit::Keep { .. }));
+        let query = self.store.link.edit_skills(edit);
         let state = &mut self.everyday.settings.agent;
         state.problem = None;
         let invalid =
-            "Use a unique name, a short description and instructions under 4 KB without secrets.";
+            "Use a new name and a short description, under 4 KB, with no passwords or keys.";
         state.reading = Some(cx.spawn(async move |this, cx| {
             let result = query.await;
             let _ = this.update(cx, |this, cx| {
@@ -79,12 +85,12 @@ impl Shell {
                     match result {
                         Ok(list) => {
                             state.skills = Some((scope, list));
-                            if adding {
+                            if keeps {
                                 state.draft = None;
                             }
                         }
                         Err(_) => {
-                            state.problem = Some(if adding {
+                            state.problem = Some(if keeps {
                                 invalid
                             } else {
                                 "Couldn’t read these skills."
@@ -97,17 +103,119 @@ impl Shell {
         }));
         cx.notify()
     }
-    fn skill_form(&mut self, values: [String; 3], w: &mut Window, cx: &mut Context<Self>) {
-        let mut values = values.into_iter();
-        let fields = ["Name", "When to use it", "Instructions"].map(|hint| {
+    fn skill_form(
+        &mut self,
+        was: Option<String>,
+        [name, hint, body]: [String; 3],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut line = |placeholder: &'static str, words: String| {
+            let placeholder = self.tr(placeholder).to_owned();
             cx.new(|cx| {
                 InputState::new(w, cx)
-                    .placeholder(self.tr(hint))
-                    .default_value(values.next().unwrap_or_default())
+                    .placeholder(placeholder)
+                    .default_value(words)
             })
+        };
+        let (name, hint) = (line("Name", name), line("When to use it", hint));
+        let placeholder = self.tr("What to do, step by step").to_owned();
+        let body = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(5, 16)
+                .placeholder(placeholder)
+                .default_value(body)
         });
-        self.everyday.settings.agent.draft = Some((self.store.state.canvas.scope, fields));
+        let state = &mut self.everyday.settings.agent;
+        state.problem = None;
+        state.draft = Some(Draft {
+            scope: self.store.state.canvas.scope,
+            was,
+            name,
+            hint,
+            body,
+        });
         cx.notify()
+    }
+
+    /// Opens one to read, or to write in.
+    #[cfg(test)]
+    pub(in crate::shell) fn show_skill(
+        &mut self,
+        name: &str,
+        writes: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.everyday.settings.agent;
+        state.inside = Some(name.to_owned());
+        let skills = state.skills.as_ref().map_or(&[][..], |(_, list)| list);
+        let skill = skills.iter().find(|skill| skill.name == name).cloned();
+        if let Some(skill) = skill.filter(|_| writes) {
+            let words = [skill.name.clone(), skill.hint, skill.body];
+            self.skill_form(Some(skill.name), words, w, cx);
+        }
+        cx.notify()
+    }
+
+    fn keep_skill(&mut self, cx: &mut Context<Self>) {
+        let state = &self.everyday.settings.agent;
+        let Some(draft) = &state.draft else { return };
+        if draft.scope != self.store.state.canvas.scope || state.reading.is_some() {
+            return;
+        }
+        let edit = SkillEdit::Keep {
+            was: draft.was.clone(),
+            name: draft.name.read(cx).value().trim().into(),
+            hint: draft.hint.read(cx).value().trim().into(),
+            body: draft.body.read(cx).value().trim().into(),
+        };
+        self.read_skills(Some(edit), cx)
+    }
+
+    /// The form of one, where it stands or at the top for a new one.
+    fn skill_editor(&self, draft: &Draft, cx: &Context<Self>) -> AnyElement {
+        let state = &self.everyday.settings.agent;
+        let busy = state.reading.is_some();
+        let form = div()
+            .flex()
+            .flex_col()
+            .gap(space::s8())
+            .child(TextField::new(
+                &draft.name,
+                "Skill name",
+                size::kept() * 2.5,
+            ))
+            .child(TextField::new(&draft.hint, "When to use it", size::ask()))
+            .child(TextBlock::new(&draft.body, "Instructions"))
+            .child(
+                div()
+                    .flex()
+                    .gap(space::s8())
+                    .child(
+                        Button::new("keep-skill", "Save")
+                            .kind(ButtonKind::Main)
+                            .busy(busy.then_some(Turning::Going))
+                            .on_press(act(cx, |this, _, cx| this.keep_skill(cx))),
+                    )
+                    .child(
+                        Button::new("cancel-skill", self.tr("Cancel"))
+                            .kind(ButtonKind::Bare)
+                            .on_press(act(cx, |this, _, cx| {
+                                this.everyday.settings.agent.draft = None;
+                                cx.notify()
+                            })),
+                    ),
+            );
+        let title = match &draft.was {
+            Some(was) => was.clone(),
+            None => self.tr("New skill").to_owned(),
+        };
+        SettingRow::new("write-skill", title)
+            .about("The agent follows it when the second line fits what it is asked. No passwords or keys.")
+            .error(state.problem)
+            .under(form)
+            .into_any_element()
     }
     fn skill_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
@@ -155,7 +263,7 @@ impl Shell {
                     return;
                 }
                 if let Some(fields) = skill {
-                    this.skill_form(fields, w, cx)
+                    this.skill_form(None, fields, w, cx)
                 } else {
                     this.notice(invalid, cx)
                 }
@@ -165,112 +273,127 @@ impl Shell {
     fn skill_rows(&self, rules: &Rules, cx: &Context<Self>) -> Vec<Row> {
         let scope = self.store.state.canvas.scope;
         let state = &self.everyday.settings.agent;
+        let skills = state.skills.as_ref().filter(|(s, _)| *s == scope);
+        let skills = skills.map_or(&[][..], |(_, list)| list);
+        let draft = state.draft.as_ref().filter(|draft| draft.scope == scope);
         let mut rows = vec![];
-        let skills = state
-            .skills
-            .as_ref()
-            .filter(|(s, _)| *s == scope)
-            .map(|(_, list)| list);
-        if let Some((_, [n, h, b])) = state.draft.as_ref().filter(|(s, _)| *s == scope) {
-            let fields = div()
-                .flex()
-                .flex_col()
-                .gap(space::s8())
-                .child(TextField::new(n, "Skill name", size::kept() * 2.))
-                .child(TextField::new(h, "When to use it", size::kept() * 2.5))
-                .child(TextField::new(b, "Instructions", size::kept() * 2.5))
-                .child(
-                    div()
-                        .flex()
-                        .gap(space::s8())
-                        .child(
-                            Button::new("keep-skill", "Add to this space")
-                                .disabled(state.reading.is_some())
-                                .on_press(act(cx, move |this, _, cx| {
-                                    if let Some((s, [n, h, b])) =
-                                        &this.everyday.settings.agent.draft
-                                        && *s == this.store.state.canvas.scope
-                                    {
-                                        let fields = (
-                                            n.read(cx).value().trim().into(),
-                                            h.read(cx).value().trim().into(),
-                                            b.read(cx).value().trim().into(),
-                                        );
-                                        this.read_skills(Some(fields), cx)
-                                    }
-                                })),
-                        )
-                        .child(Button::new("cancel-skill", self.tr("Cancel")).on_press(act(
-                            cx,
-                            |this, _, cx| {
-                                this.everyday.settings.agent.draft = None;
-                                cx.notify()
-                            },
-                        ))),
-                );
-            rows.push(row(
-                SKILLS,
-                SettingRow::new("write-skill", self.tr("New skill"))
-                    .about(
-                        "Review the instructions before adding them. Leave out keys and passwords.",
-                    )
-                    .under(fields),
-            ));
+        if let Some(new) = draft.filter(|draft| draft.was.is_none()) {
+            rows.push((SKILLS.to_owned(), self.skill_editor(new, cx)));
         } else {
             let add = div()
                 .flex()
-                .flex_wrap()
                 .gap(space::s8())
                 .child(
-                    Button::new("write", "Write").on_press(act(cx, |this, w, cx| {
-                        this.skill_form(Default::default(), w, cx)
-                    })),
+                    Button::new("import-skill", "From file…")
+                        .kind(ButtonKind::Bare)
+                        .on_press(act(cx, Self::skill_file)),
                 )
                 .child(
-                    Button::new("import-skill", "From file…").on_press(act(cx, Self::skill_file)),
+                    Button::new("write", "Write").on_press(act(cx, |this, w, cx| {
+                        this.skill_form(None, Default::default(), w, cx)
+                    })),
                 );
-            let row_title = SettingRow::new("add-skill", "Teach it something")
-                .about("A skill is a name, when to use it, and what to do. A text file has them in that order, one below the other.")
-                .error(state.problem)
+            let row_title = SettingRow::new("add-skill", "Add a skill")
+                .about("Instructions the agent follows for a kind of task.")
+                .error(state.problem.filter(|_| draft.is_none()))
                 .control(add);
             rows.push(row(SKILLS, row_title));
         }
-        for (i, s) in skills.into_iter().flatten().enumerate() {
-            let name = s.name.clone();
-            let inside = state.inside.as_ref() == Some(&name);
-            let enabled = rules.skill(&name);
-            let toggle = self.rule_switch(
-                ("skill-enabled", i),
-                &name,
-                Rule::Skill(name.clone()),
-                enabled,
-                cx,
-            );
-            let buttons = div()
-                .flex()
-                .items_center()
-                .gap(space::s8())
-                .child(
-                    Button::new(
-                        ("inspect-skill", i),
-                        if inside { "Close" } else { "Look inside" },
-                    )
-                    .size(ButtonSize::Small)
-                    .on_press(act(cx, move |this, _, cx| {
-                        this.everyday.settings.agent.inside = (!inside).then(|| name.clone());
-                        cx.notify()
-                    })),
-                )
-                .child(toggle);
-            let mut r = SettingRow::new(("skill", i), s.name.clone())
-                .about(s.hint.clone())
-                .control(buttons);
-            if inside {
-                r = r.under(div().step(text::body()).child(s.body.clone()))
-            }
-            rows.push(row(&format!("skills {} {}", s.name, s.hint), r));
+        // Theirs first: those are what they come here for.
+        let theirs = skills.iter().filter(|s| s.own);
+        let ours = skills.iter().filter(|s| !s.own);
+        for (i, skill) in theirs.chain(ours).enumerate() {
+            let words = format!("skills {} {}", skill.name, skill.hint);
+            let edited = draft.filter(|draft| draft.was.as_ref() == Some(&skill.name));
+            let row = match edited {
+                Some(draft) => self.skill_editor(draft, cx),
+                None => self.skill_row(i, skill, rules, cx),
+            };
+            rows.push((words, row));
         }
         rows
+    }
+
+    fn skill_row(
+        &self,
+        i: usize,
+        skill: &SkillInfo,
+        rules: &Rules,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let name = skill.name.clone();
+        let inside = self.everyday.settings.agent.inside.as_ref() == Some(&name);
+        let toggle = self.rule_switch(
+            ("skill-enabled", i),
+            &name,
+            Rule::Skill(name.clone()),
+            rules.skill(&name),
+            cx,
+        );
+        let look = |word: &'static str| {
+            Button::new(("inspect-skill", i), word)
+                .kind(ButtonKind::Bare)
+                .size(ButtonSize::Small)
+        };
+        let look = look(if inside { "Close" } else { "Read" }).on_press(act(cx, {
+            let name = name.clone();
+            move |this, _, cx| {
+                this.everyday.settings.agent.inside = (!inside).then(|| name.clone());
+                cx.notify()
+            }
+        }));
+        let controls = div().flex().items_center().gap(space::s8());
+        let row = SettingRow::new(("skill", i), name.clone())
+            .about(skill.hint.clone())
+            .control(controls.child(look).child(toggle));
+        if !inside {
+            return row.into_any_element();
+        }
+        let change = Button::new(("change-skill", i), "Change")
+            .size(ButtonSize::Small)
+            .on_press(act(cx, {
+                let skill = skill.clone();
+                move |this, w, cx| {
+                    let words = [&skill.name, &skill.hint, &skill.body].map(Clone::clone);
+                    this.skill_form(Some(skill.name.clone()), words, w, cx)
+                }
+            }));
+        // What they changed of ours goes back to how it came, and only what
+        // is all theirs is gone for good.
+        let (word, asks) = match skill.ours {
+            true => (
+                "Back to the original",
+                format!("Undo your changes to “{name}”?"),
+            ),
+            false => ("Remove…", format!("Remove “{name}”? This can’t be undone.")),
+        };
+        let remove = Button::new(("remove-skill", i), word)
+            .kind(ButtonKind::Bare)
+            .size(ButtonSize::Small)
+            .on_press(act(cx, move |this, w, cx| {
+                let name = name.clone();
+                this.confirm_change(
+                    w,
+                    asks.clone(),
+                    "Remove",
+                    move |this, cx| this.read_skills(Some(SkillEdit::Remove(name)), cx),
+                    cx,
+                )
+            }));
+        let body = div()
+            .step(text::body())
+            .text_color(cx.look().ink.secondary)
+            .child(skill.body.trim_end().to_owned());
+        let deeds = div().flex().gap(space::s8()).child(change);
+        row.under(
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::s8())
+                .child(body)
+                .child(deeds.children(skill.own.then_some(remove))),
+        )
+        .into_any_element()
     }
     pub(super) fn rules(&self) -> std::sync::Arc<Rules> {
         self.store.state.settings.value.rules()
@@ -450,7 +573,7 @@ impl Shell {
         may.push(row(
             "cookies refuse reject optional banner consent",
             SettingRow::new("refuse-cookies", "Refuse optional cookies")
-                .about("Only on pages it opens for itself. It never accepts any.")
+                .about("Only on pages the agent opens. It never accepts any.")
                 .control(self.rule_switch(
                     "refuse-cookies-switch",
                     "Refuse optional cookies",
@@ -468,7 +591,7 @@ impl Shell {
         let mut memory = vec![row(
             "memory off remember forget facts",
             SettingRow::new("use-memory", "Remember things about you")
-                .about("Turned off, what it knows stays here and is left out of answers.")
+                .about("When off, memories are kept but not used.")
                 .control(self.rule_switch(
                     "use-memories",
                     "Remember things about you",
@@ -504,8 +627,8 @@ impl Shell {
         });
         row(
             SITES,
-            SettingRow::new("other-sites", "The agent reads")
-                .about("On every site without a rule of its own.")
+            SettingRow::new("other-sites", "The agent can read")
+                .about("Unless a site has its own rule.")
                 .control(choice("other-sites-menu", said, choices.into())),
         )
     }
@@ -517,9 +640,9 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let word = |value| match value {
-            None => "As every other site",
-            Some(Access::Never) => "Never reads it",
-            Some(_) => "May read it",
+            None => "Default",
+            Some(Access::Never) => "Blocked",
+            Some(_) => "Allowed",
         };
         let choices = [None, Some(Access::Allow), Some(Access::Never)].map(|value| {
             let site = name.to_owned();
@@ -539,11 +662,11 @@ impl Shell {
         let own = rules.sites.len();
         rows.push(row(
             SITES,
-            SettingRow::new("agent-sites", "Settings for one site")
+            SettingRow::new("agent-sites", "Site settings")
                 .about(match own {
-                    0 => "Let it read one site, or keep it out of one.".to_owned(),
-                    1 => "One site has a rule of its own.".to_owned(),
-                    n => format!("{n} sites have a rule of their own."),
+                    0 => "Allow or block single sites.".to_owned(),
+                    1 => "1 site has its own rule.".to_owned(),
+                    n => format!("{n} sites have their own rules."),
                 })
                 .control(
                     Button::new("agent-sites-open", "Sites…")
@@ -559,7 +682,7 @@ impl Shell {
                 &format!("{SITES} signed in as me open {site} {name}"),
                 SettingRow::new(("enters", i), format!("Opens {name} as you"))
                     .about(format!(
-                        "Without asking, when you name it. It only reads on {site}."
+                        "Read only on {site}, without asking, when you mention it."
                     ))
                     .control(
                         Button::new(("enters-ask", i), "Ask each time")
@@ -570,22 +693,20 @@ impl Shell {
             ));
         }
         let show = self.everyday.settings.agent.history;
-        let mut history = SettingRow::new("rule-history", "Changes to the agent’s rules")
-            .about("When each rule was changed, the latest first.")
-            .control(
-                Button::new(
-                    "history-rules",
-                    if show {
-                        self.tr("Hide")
-                    } else {
-                        self.tr("Show")
-                    },
-                )
-                .on_press(act(cx, move |this, _, cx| {
-                    this.everyday.settings.agent.history = !show;
-                    cx.notify()
-                })),
-            );
+        let mut history = SettingRow::new("rule-history", "Rule history").control(
+            Button::new(
+                "history-rules",
+                if show {
+                    self.tr("Hide")
+                } else {
+                    self.tr("Show")
+                },
+            )
+            .on_press(act(cx, move |this, _, cx| {
+                this.everyday.settings.agent.history = !show;
+                cx.notify()
+            })),
+        );
         if show {
             let mut list = div().flex().flex_col().gap(space::s8());
             if rules.history.is_empty() {

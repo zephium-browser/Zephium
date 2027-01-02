@@ -4,7 +4,7 @@ use gpui::{div, App, IntoElement, ParentElement, RenderOnce, SharedString, Style
 
 use crate::material::{Lit as _, Reach, Relief};
 use crate::parts::{KeyHint, Typed as _};
-use crate::tokens::{radius, size, space, text, ActiveLook as _};
+use crate::tokens::{radius, size, space, text};
 
 /// One cap for each key, and an empty one before there are any.
 #[derive(IntoElement)]
@@ -29,7 +29,7 @@ impl KeyCaps {
 
 impl RenderOnce for KeyCaps {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         let mut caps = KeyHint(self.keys).caps();
         let empty = caps.is_empty();
         if empty {

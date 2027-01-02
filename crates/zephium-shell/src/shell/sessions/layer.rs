@@ -1,6 +1,9 @@
 //! The work of every coding agent here, drawn over the canvas where its card
 //! lies.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use gpui::prelude::FluentBuilder as _;
 use zephium_ui::movement::Opening;
 use zephium_ui::parts::answer::{Marks, Scale, Trace};
@@ -10,10 +13,6 @@ use super::pace::Manner;
 use super::page::{traceless, Page};
 use super::whole::{Stage, Whole};
 use super::*;
-
-/// How large a piece of work is on the canvas.
-pub(in crate::shell) const WIDE: f32 = 800.;
-pub(in crate::shell) const HIGH: f32 = 460.;
 
 /// Farther off than the first it becomes its plate, nearer than the second it
 /// is all there again. Between them it stays what it is.
@@ -31,6 +30,11 @@ pub(super) fn holds(rect: Rect, at: Point) -> bool {
 pub enum SessionIntent {
     /// It is the one that is spoken to now.
     Choose(CardId),
+    /// The same, with the keyboard in its line.
+    Speak(CardId),
+    Stop(CardId),
+    /// Says what began this turn in another way. The talk goes on from there.
+    Anew(CardId, protocol::TurnId),
     Open(CardId),
     /// Shows all of what it asks, only to be answered.
     Look(CardId),
@@ -44,10 +48,16 @@ pub enum SessionIntent {
     /// Puts the page it serves beside it.
     Serve(CardId),
     Copy(String),
-    Moved(CardId, Point),
+    /// It lies there now, and is so large.
+    /// From where to where. One that only grew is no place somebody chose.
+    Moved(CardId, Rect, Rect),
     /// Lets another one look over it, or go on with it.
     Over(CardId, protocol::Provider),
     GoOn(CardId),
+    /// Says once more what nothing came of.
+    Again(CardId),
+    /// Signs them in with its own program, or no longer waits for that.
+    SignIn(CardId, bool),
     /// The one that waits for this one, from 0, starts now or not at all.
     Next(CardId, usize, bool),
     /// Speaks of a place in a file.
@@ -77,11 +87,23 @@ pub(in crate::shell) struct Address {
     pub there: bool,
 }
 
-/// A piece of work that is being moved.
+/// The next one, before anything was said to it.
+#[derive(Clone, PartialEq)]
+pub(in crate::shell) struct Begins {
+    pub maker: zephium_ui::maker::Maker,
+    pub who: SharedString,
+    pub about: SharedString,
+    pub row: Option<crate::model::GroupId>,
+    pub at: Rect,
+}
+
+/// A piece of work that is being moved, or made larger or smaller.
 struct Held {
     card: CardId,
     from: gpui::Point<gpui::Pixels>,
-    at: Point,
+    at: Rect,
+    /// To the right and down.
+    grows: Option<(bool, bool)>,
     /// The page at its side goes along.
     page: Option<(CardId, Rect)>,
     moved: bool,
@@ -89,15 +111,27 @@ struct Held {
 
 pub struct SessionLayer {
     pub(super) frame: Entity<(Camera, Rect)>,
-    canvas: Option<gpui::WeakEntity<Canvas>>,
+    pub(super) canvas: Option<gpui::WeakEntity<Canvas>>,
     pub(in crate::shell) works: Vec<Work>,
-    places: HashMap<CardId, Point>,
+    /// What each of them put up, which stands right behind it.
+    pub(in crate::shell) parts: HashMap<CardId, super::parts::Parts>,
+    places: HashMap<CardId, Rect>,
+    /// Those on their way to a new place, and since when. They go as the
+    /// cards beside them do.
+    glides: HashMap<CardId, (Rect, std::time::Instant)>,
+    pub(super) talks: HashMap<CardId, super::section::Talk>,
+    pub(in crate::shell) begins: Option<Begins>,
+    /// The line to speak to one, and where the next one is to work.
+    pub(super) words: Option<super::foot::Stands>,
+    pub(super) starts: Option<super::foot::Stands>,
     pub(super) far: Opening,
     pub(super) distant: Option<bool>,
     pub(in crate::shell) whole: Option<Whole>,
     pub(super) chosen: Option<CardId>,
-    /// How high the field stands over the foot of the talk.
-    pub(super) foot: gpui::Pixels,
+    /// What is said in another way, and the place of it in the talk.
+    pub(super) anew: Option<(CardId, usize)>,
+    /// The pictures that came of what was done, once they were read.
+    pub(super) shown: RefCell<HashMap<protocol::ItemId, Vec<Arc<gpui::RenderImage>>>>,
     /// How its page looked last, until the page itself is there.
     pub(in crate::shell) picture: Option<std::sync::Arc<gpui::RenderImage>>,
     /// Where that page is.
@@ -109,8 +143,6 @@ pub struct SessionLayer {
     pub(super) turning: Turning,
     /// The words that are marked in the one that is open in full.
     pub(in crate::shell) marks: Marks,
-    /// How high the words of each came out, and the room they had.
-    pub(super) high: HashMap<CardId, std::rc::Rc<std::cell::Cell<(f32, f32)>>>,
 }
 
 impl EventEmitter<SessionIntent> for SessionLayer {}
@@ -121,24 +153,40 @@ impl SessionLayer {
             frame: canvas.read(cx).projection.frame.clone(),
             canvas: Some(canvas.downgrade()),
             works: vec![],
+            parts: HashMap::new(),
             places: HashMap::new(),
+            glides: HashMap::new(),
+            talks: HashMap::new(),
+            begins: None,
+            words: None,
+            starts: None,
             far: Opening::fold(),
             distant: None,
             whole: None,
             chosen: None,
-            foot: px(0.),
+            anew: None,
+            shown: RefCell::default(),
             picture: None,
             address: Address::default(),
             held: None,
             others: vec![],
             turning: Turning::Going,
             marks: Marks::default(),
-            high: HashMap::new(),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.works.is_empty()
+        self.works.is_empty() && self.begins.is_none()
+    }
+
+    /// The line at the foot of one, which the window fills.
+    pub(in crate::shell) fn speaks(layer: &Entity<Self>, cx: &mut Context<Shell>) {
+        use super::foot::{Of, Stands};
+        let (words, starts) = (Stands::new(Of::Words, cx), Stands::new(Of::Begins, cx));
+        layer.update(cx, |l, _| {
+            l.words = Some(words);
+            l.starts = Some(starts);
+        });
     }
 
     #[cfg(test)]
@@ -170,7 +218,8 @@ impl SessionLayer {
 
     pub fn remove(&mut self, card: CardId, cx: &mut Context<Self>) {
         self.works.retain(|w| w.card != card);
-        self.high.remove(&card);
+        self.talks.remove(&card);
+        self.parts.remove(&card);
         if self.whole.as_ref().is_some_and(|w| w.card == card) {
             self.whole = None;
         }
@@ -179,26 +228,54 @@ impl SessionLayer {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.works.clear();
+        self.parts.clear();
         self.places.clear();
-        self.high.clear();
+        self.glides.clear();
+        self.talks.clear();
         self.whole = None;
         cx.notify();
     }
 
-    pub fn place(&mut self, places: &[(CardId, Point)], cx: &mut Context<Self>) {
+    /// They stand here now. The view went along by `by` at once.
+    pub fn place(&mut self, places: &[(CardId, Rect)], by: Point, cx: &mut Context<Self>) {
         let mut moved = false;
-        for (card, at) in places {
-            moved |= self.places.insert(*card, *at) != Some(*at);
+        let held = self.held.as_ref().map(|h| h.card);
+        let now = cx.background_executor().now();
+        let slides = !self.slides_for(cx).is_zero();
+        for (card, at) in places.iter().filter(|(card, _)| Some(*card) != held) {
+            let from = self.shown(*card, cx).map(|from| from.translated(by));
+            if self.places.insert(*card, *at) == Some(*at) {
+                continue;
+            }
+            moved = true;
+            match from.filter(|from| slides && from.origin != at.origin) {
+                Some(from) => self.glides.insert(*card, (from, now)),
+                None => self.glides.remove(card),
+            };
         }
         if moved {
             cx.notify();
         }
     }
 
-    /// Where everything lies but `card`.
-    pub fn places(&self, card: CardId) -> impl Iterator<Item = Rect> + '_ {
-        let others = self.works.iter().filter(move |w| w.card != card);
-        others.filter_map(|w| self.bounds(w.card))
+    fn slides_for(&self, cx: &gpui::App) -> std::time::Duration {
+        let canvas = self.canvas.as_ref().and_then(|c| c.upgrade());
+        canvas.map_or(std::time::Duration::ZERO, |c| c.read(cx).slides_for())
+    }
+
+    /// Where it is seen, on its way or there.
+    fn shown(&self, card: CardId, cx: &gpui::App) -> Option<Rect> {
+        let to = *self.places.get(&card)?;
+        let Some((from, since)) = self.glides.get(&card) else {
+            return Some(to);
+        };
+        let gone = cx.background_executor().now().duration_since(*since);
+        let part = gone.as_secs_f32() / self.slides_for(cx).as_secs_f32().max(0.001);
+        let part = zephium_canvas::settle(part.min(1.));
+        Some(Rect {
+            origin: from.origin.lerp(to.origin, part),
+            size: to.size,
+        })
     }
 
     /// The piece of work that lies at `at` on the canvas.
@@ -208,16 +285,17 @@ impl SessionLayer {
     }
 
     pub fn bounds(&self, card: CardId) -> Option<Rect> {
-        self.bounds_as(card, self.work(card).is_some_and(|w| w.beside))
+        self.bounds_as(card, self.work(card).and_then(|w| w.narrow))
     }
 
-    fn bounds_as(&self, card: CardId, beside: bool) -> Option<Rect> {
-        let at = self.places.get(&card)?;
-        let wide = if beside { super::near::SAID } else { WIDE };
-        Some(Rect::new(at.x, at.y, wide, HIGH))
+    fn bounds_as(&self, card: CardId, narrow: Option<f32>) -> Option<Rect> {
+        let at = *self.places.get(&card)?;
+        let wide = narrow.map_or(at.size.x, |most| at.size.x.min(most));
+        Some(Rect::new(at.origin.x, at.origin.y, wide, at.size.y))
     }
 
-    pub(super) fn origin(&self, card: CardId) -> Option<Point> {
+    /// Where it lies, whatever stands on a part of it.
+    pub(super) fn whole_room(&self, card: CardId) -> Option<Rect> {
         self.places.get(&card).copied()
     }
 
@@ -227,7 +305,7 @@ impl SessionLayer {
         const OFF: f32 = 12.;
         let ends = self.works.iter().filter_map(|w| {
             let at = self.bounds(w.card)?;
-            let high = zephium_ui::parts::session::Head::MARK;
+            let high = zephium_ui::parts::session::Section::HEAD;
             let end = Rect::new(at.origin.x - OFF, at.origin.y, at.size.x + OFF, high);
             Some((super::super::canvas_id(w.card), end))
         });
@@ -284,13 +362,6 @@ impl SessionLayer {
         }
     }
 
-    pub fn stands_over(&mut self, foot: gpui::Pixels, cx: &mut Context<Self>) {
-        if self.foot != foot {
-            self.foot = foot;
-            cx.notify();
-        }
-    }
-
     pub fn knows(&mut self, others: Vec<protocol::Provider>) {
         self.others = others;
     }
@@ -305,8 +376,8 @@ impl SessionLayer {
 
     /// What was just said is seen, wherever one was reading.
     pub fn follow_talk(&mut self) {
-        if let Some(whole) = &mut self.whole {
-            whole.talk.follow();
+        if let Some(talk) = self.chosen.and_then(|card| self.talks.get_mut(&card)) {
+            talk.rows.follow();
         }
     }
 
@@ -335,14 +406,13 @@ impl SessionLayer {
                     gpui::Focusable::focus_handle(canvas.read(cx), cx).focus(window, cx);
                     if let Some(at) = this.places.get(&card).copied() {
                         let beside = this.work(card).filter(|w| w.beside);
-                        let page = beside.and_then(|w| w.page).and_then(|page| {
-                            let id = super::super::canvas_id(page);
-                            Some((page, canvas.read(cx).lies(id)?))
-                        });
+                        let page = beside.and_then(|w| w.page);
+                        let page = page.and_then(|page| Some((page, this.lies(page, cx)?)));
                         this.held = Some(Held {
                             card,
                             from: e.position,
                             at,
+                            grows: None,
                             page,
                             moved: false,
                         });
@@ -370,7 +440,21 @@ impl SessionLayer {
         }
         held.moved = true;
         let by = Point::new(x / zoom, y / zoom);
-        let at = Point::new(held.at.x + by.x, held.at.y + by.y);
+        let was = held.at;
+        let (at, by) = match held.grows {
+            None => (was.translated(by), by),
+            Some((across, down)) => {
+                let least = super::section::LEAST;
+                let side = |of: f32, by: f32, least: f32, grows| match grows {
+                    true => (of + by).max(least),
+                    false => of,
+                };
+                let wide = side(was.size.x, by.x, least.0, across);
+                let high = side(was.size.y, by.y, least.1, down);
+                let at = Rect::new(was.origin.x, was.origin.y, wide, high);
+                (at, Point::new(wide - was.size.x, 0.))
+            }
+        };
         self.places.insert(held.card, at);
         let page = held.page;
         if let Some(((page, was), canvas)) =
@@ -388,10 +472,37 @@ impl SessionLayer {
             if held.moved
                 && let Some(at) = self.places.get(&held.card)
             {
-                cx.emit(SessionIntent::Moved(held.card, *at));
+                cx.emit(SessionIntent::Moved(held.card, held.at, *at));
             }
             cx.notify();
         }
+    }
+
+    /// Takes hold of an edge.
+    pub(super) fn grow(
+        &mut self,
+        card: CardId,
+        from: gpui::Point<gpui::Pixels>,
+        grows: (bool, bool),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = self.bounds(card) else { return };
+        let page = self.work(card).filter(|w| w.beside).and_then(|w| w.page);
+        let page = page.and_then(|page| Some((page, self.lies(page, cx)?)));
+        self.held = Some(Held {
+            card,
+            from,
+            at,
+            grows: Some(grows),
+            page,
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    fn lies(&self, page: CardId, cx: &gpui::App) -> Option<Rect> {
+        let canvas = self.canvas.as_ref()?.upgrade()?;
+        canvas.read(cx).lies(super::super::canvas_id(page))
     }
 
     pub(super) fn tells(
@@ -429,6 +540,15 @@ impl SessionLayer {
     }
 }
 
+fn placed(at: Point, el: AnyElement) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(at.x))
+        .top(px(at.y))
+        .child(el)
+        .into_any_element()
+}
+
 impl Render for SessionLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
@@ -448,6 +568,9 @@ impl Render for SessionLayer {
             false => Manner::Words,
         };
         let open = self.whole.as_ref().map(|w| w.card);
+        for stands in [&self.words, &self.starts].into_iter().flatten() {
+            stands.rests();
+        }
         let mut writes = false;
         for work in &mut self.works {
             // Nobody watches the words of what is far off or out of sight.
@@ -455,9 +578,8 @@ impl Render for SessionLayer {
                 Some(card) => card == work.card,
                 None => {
                     let at = self.places.get(&work.card);
-                    let at = at.map(|at| Rect::new(at.x, at.y, WIDE, HIGH));
                     self.distant != Some(true)
-                        && at.is_some_and(|at| camera.project(at, view).overlaps(view))
+                        && at.is_some_and(|at| camera.project(*at, view).overlaps(view))
                 }
             };
             writes |= work.write_on(now, if read { manner } else { Manner::Now });
@@ -487,12 +609,21 @@ impl Render for SessionLayer {
             window.request_animation_frame();
         }
         let far = self.far.part();
+        let slides = self.slides_for(cx);
+        self.glides
+            .retain(|_, (_, since)| now.duration_since(*since) < slides);
+        if !self.glides.is_empty() {
+            window.request_animation_frame();
+        }
         let mut works = std::mem::take(&mut self.works);
         let mut kids: Vec<AnyElement> = Vec::new();
         for work in &mut works {
-            let Some(world) = self.bounds_as(work.card, work.beside) else {
+            let Some(mut world) = self.bounds_as(work.card, work.narrow) else {
                 continue;
             };
+            world.origin = self
+                .shown(work.card, cx)
+                .map_or(world.origin, |at| at.origin);
             let at = camera.project(world, view);
             let at = at.translated(Point::default() - view.origin);
             // Its mark and its shadow reach a little over its edge.
@@ -500,25 +631,30 @@ impl Render for SessionLayer {
             if !at.overlaps(near) {
                 continue;
             }
-            let place = |el: AnyElement, seen: f32| {
-                div()
-                    .absolute()
-                    .left(px(at.origin.x))
-                    .top(px(at.origin.y))
-                    .opacity(seen)
-                    .child(el)
-                    .into_any_element()
-            };
-            if far < 1. {
-                let near = self.near(work, Scale(zoom), window, cx);
-                kids.push(place(near, 1. - far));
-            }
-            if far > 0. {
-                let plate = self.plate(work, px(at.size.x), cx);
-                kids.push(place(plate, far));
-            }
+            let side = gpui::size(px(at.size.x), px(at.size.y));
+            let drawn = self.section(work, side, (Scale(zoom), far), cx);
+            kids.push(placed(at.origin, drawn));
         }
         self.works = works;
+        for parts in self.parts.values() {
+            let Some(world) = self.shown(parts.card, cx) else {
+                continue;
+            };
+            let at = camera.project(world, view);
+            let at = at.translated(Point::default() - view.origin);
+            let near = Rect::new(0., 0., view.size.x, view.size.y).overlaps(at);
+            parts.seen(zoom, near, cx);
+            if near {
+                kids.push(placed(at.origin, parts.drawn(Scale(zoom), cx)));
+            }
+        }
+        if let Some(begins) = &self.begins {
+            let at = camera.project(begins.at, view);
+            let at = at.translated(Point::default() - view.origin);
+            let side = gpui::size(px(at.size.x), px(at.size.y));
+            let drawn = self.begins(side, Scale(zoom));
+            kids.extend(drawn.map(|el| placed(at.origin, el)));
+        }
         root.children(kids).when(self.held.is_some(), |el| {
             el.on_mouse_move(cx.listener(move |this, e, _, cx| this.carry(e, zoom, cx)))
                 .on_mouse_up(

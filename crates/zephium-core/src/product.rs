@@ -28,6 +28,15 @@ pub struct PagePosition {
     pub zoom_percent: u16,
 }
 
+/// One of the first pictures a search showed, small, as a JPEG.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundPicture {
+    pub name: String,
+    /// The page it is from, where that is known.
+    pub page: Option<String>,
+    pub body: Vec<u8>,
+}
+
 /// A page that was closed and can be opened again where it stood.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedPage {
@@ -63,6 +72,18 @@ pub struct ClosedStep {
 
 pub const MAX_SELECTION: usize = 4096;
 
+/// Who changed something on a canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Author {
+    #[default]
+    Person,
+    /// The chat, at their word. They take it back like something of their own.
+    Chat,
+    Run(ResourceId),
+    /// Nobody asked for it.
+    App,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub profile: ProfileId,
@@ -84,6 +105,27 @@ pub struct Camera {
     pub x: i32,
     pub y: i32,
     pub zoom_milli: u16,
+    /// What was seen there. Rows stand elsewhere until all of them has been
+    /// read again, and the view is found by this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Landmark>,
+}
+
+/// A card, and where it stood when the view was kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landmark {
+    pub card: CardId,
+    pub x: i32,
+    pub y: i32,
+}
+
+impl Camera {
+    pub fn is_valid(&self) -> bool {
+        let is_there = crate::work::environment::valid_work_coordinates;
+        self.zoom_milli > 0
+            && is_there(self.x, self.y)
+            && self.at.is_none_or(|at| is_there(at.x, at.y))
+    }
 }
 
 impl Default for Camera {
@@ -92,6 +134,7 @@ impl Default for Camera {
             x: 0,
             y: 0,
             zoom_milli: 1000,
+            at: None,
         }
     }
 }
@@ -100,6 +143,10 @@ impl Default for Camera {
 pub struct Workspace {
     /// Host of the first kept page, without path, credentials or query.
     pub site: Option<String>,
+    /// The first kept page itself, for its picture.
+    pub page: Option<String>,
+    /// What was searched for last there and has pictures of its own.
+    pub found: Option<CardId>,
     /// What its first kept pages are called.
     pub pages: Vec<std::sync::Arc<str>>,
     /// Display only, derived from content while the workspace is unnamed.
@@ -128,11 +175,37 @@ impl Bounds {
     }
 }
 
+/// The longest note a canvas keeps, in bytes.
+pub const MAX_CANVAS_NOTE: usize = 64 * 1024;
+
+/// How wide a note lies there until somebody makes it wider.
+pub const NOTE_WIDE: u16 = 280;
+
+/// A note that nobody made wider is no wider than this. A table always is, and
+/// a document is [`DOCUMENT`].
+pub const NOTE_WIDEST: u16 = 360;
+
+/// How large a file lies on a canvas that shows nothing of itself.
+pub const FILE: (u16, u16) = (260, 76);
+
+/// How large a picture lies on a canvas until somebody changes it.
+pub fn picture_size(wide: u32, high: u32) -> (u16, u16) {
+    const WIDE: u32 = 320;
+    let high = u64::from(high) * u64::from(WIDE) / u64::from(wide.max(1));
+    (WIDE as u16, high.clamp(120, 480) as u16)
+}
+
+/// How large a document lies on the canvas: a page to write on.
+pub const DOCUMENT: (u16, u16) = (640, 820);
+
 /// How large a note lies on the canvas: as high as its words are, so that they
-/// can be read where they lie.
+/// can be read where they lie. A table is as large as what it holds.
 pub fn note_size(words: &str) -> (u16, u16) {
     const ACROSS: usize = 31;
     const MOST: usize = 18;
+    if let Some(table) = crate::notes::table::Table::whole(words) {
+        return table_size(&table);
+    }
     let rows = words.trim_end().lines().take(MOST).map(|line| {
         let long = line.chars().take(ACROSS * MOST).count();
         long.div_ceil(ACROSS).max(1)
@@ -141,7 +214,33 @@ pub fn note_size(words: &str) -> (u16, u16) {
         0 | 1 => 56,
         rows => 40 + rows * 22,
     };
-    (280, height)
+    (NOTE_WIDE, height)
+}
+
+/// The same from its letters alone. Whoever draws it measures it and says so.
+fn table_size(table: &crate::notes::table::Table) -> (u16, u16) {
+    /// A letter, the air beside a cell, and how narrow and wide a column is.
+    const LETTER: usize = 7;
+    const AIR: usize = 46;
+    const COLUMN: (usize, usize) = (80, 320);
+    /// What stands over the rows and what is free under them, and one row.
+    const NAMED: usize = 54;
+    const ROW: usize = 30;
+    const FREE: usize = 36;
+    const WIDEST: usize = 1120;
+    const HIGHEST: usize = 760;
+    let columns = table.columns.iter().enumerate().map(|(at, column)| {
+        let cells = table.rows.iter().map(|row| row[at].as_str());
+        let all = cells.chain([column.name.as_str()]);
+        let long = all.map(|cell| cell.lines().next().unwrap_or_default().chars().count());
+        match long.max().unwrap_or(0) {
+            0 => COLUMN.0 * 2,
+            long => (long * LETTER + AIR).clamp(COLUMN.0, COLUMN.1),
+        }
+    });
+    let wide = (columns.sum::<usize>() + FREE).clamp(usize::from(NOTE_WIDEST) + 12, WIDEST);
+    let high = (NAMED + (table.rows.len() + 2) * ROW).min(HIGHEST);
+    (wide as u16, high as u16)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,9 +387,29 @@ pub struct Canvas {
     pub workspace: Workspace,
     pub cards: Vec<Card>,
     pub groups: Vec<Group>,
+    /// When somebody was last at a row, where that was later than its newest
+    /// card came.
+    pub used: std::collections::BTreeMap<GroupId, i64>,
     pub connections: Vec<(CardId, CardId)>,
     pub removed_since_open: Vec<CardId>,
     pub tasks_changed_since_open: Vec<ResourceId>,
+}
+
+/// A canvas as it was when they left it, and when else they left it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Earlier {
+    pub canvas: Canvas,
+    pub at: i64,
+    /// The end of every time they were at it, the earliest first. What is
+    /// there now is not among them.
+    pub left: Vec<i64>,
+}
+
+/// Neither is there for a run that is at work or came to nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunSays {
+    pub came: Option<String>,
+    pub asks: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -497,6 +616,113 @@ pub struct ResultBoard {
     pub picture: Option<ResourceId>,
     pub summary: String,
     pub pieces: Vec<Piece>,
+    /// Where the one thing it came to can be seen, the best place first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shows: Vec<ShownAt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came: Option<Came>,
+}
+
+/// Where a thing can be seen.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ShownAt {
+    pub url: String,
+    /// A page that names a picture of it, and not the picture itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub page: bool,
+}
+
+/// The thing a run left, as much of it as is seen in a list of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Came {
+    /// The files that were changed, those that changed most first.
+    Files {
+        first: Vec<Changed>,
+        all: u32,
+        added: u32,
+        removed: u32,
+    },
+    /// The upper left of a comparison.
+    Table {
+        head: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+}
+
+/// One file by its name, without where it lies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changed {
+    pub name: String,
+    pub added: u32,
+    pub removed: u32,
+}
+
+impl Came {
+    const FILES: usize = 4;
+    const ROWS: usize = 4;
+    const COLUMNS: usize = 3;
+    const CELL: usize = 48;
+
+    /// Every file once, with all that was changed in it.
+    pub fn files(all: impl IntoIterator<Item = Changed>) -> Option<Self> {
+        let mut files: Vec<Changed> = Vec::new();
+        for file in all {
+            match files.iter_mut().find(|old| old.name == file.name) {
+                Some(old) => {
+                    old.added = old.added.saturating_add(file.added);
+                    old.removed = old.removed.saturating_add(file.removed);
+                }
+                None => files.push(file),
+            }
+        }
+        let sum = |of: fn(&Changed) -> u32| files.iter().map(of).fold(0, u32::saturating_add);
+        let (added, removed) = (sum(|f| f.added), sum(|f| f.removed));
+        let all = files.len() as u32;
+        files.sort_by_key(|f| std::cmp::Reverse(u64::from(f.added) + u64::from(f.removed)));
+        files.truncate(Self::FILES);
+        (all > 0).then_some(Self::Files {
+            first: files,
+            all,
+            added,
+            removed,
+        })
+    }
+
+    /// None where it compares nothing.
+    pub fn table(head: Vec<String>, rows: Vec<Vec<String>>) -> Option<Self> {
+        let cut = |row: Vec<String>| -> Vec<String> {
+            let cells = row.into_iter().take(Self::COLUMNS);
+            let cells = cells.map(|cell| {
+                let line = cell.lines().next().unwrap_or_default().trim();
+                line.chars().take(Self::CELL).collect()
+            });
+            cells.collect()
+        };
+        let rows: Vec<_> = rows.into_iter().take(Self::ROWS).map(cut).collect();
+        (head.len() > 1 && rows.len() > 1).then(|| Self::Table {
+            head: cut(head),
+            rows,
+        })
+    }
+
+    /// Nothing larger or stranger is kept.
+    pub fn valid(&self) -> bool {
+        let fits =
+            |s: &String, most: usize| s.chars().count() <= most && !s.chars().any(char::is_control);
+        match self {
+            Self::Files { first, all, .. } => {
+                (1..=Self::FILES).contains(&first.len())
+                    && first.len() as u64 <= u64::from(*all)
+                    && first.iter().all(|f| fits(&f.name, 255))
+            }
+            Self::Table { head, rows } => {
+                rows.len() <= Self::ROWS
+                    && std::iter::once(head).chain(rows).all(|row| {
+                        row.len() <= Self::COLUMNS && row.iter().all(|c| fits(c, Self::CELL))
+                    })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -578,7 +804,6 @@ pub enum Intent {
         origin: Origin,
     },
     /// Revision returned by the opening operation, scoped to this workspace.
-    UndoOpen(Revision),
     Place {
         card: CardId,
         bounds: Bounds,
@@ -602,6 +827,12 @@ pub enum Intent {
     Move {
         cards: Vec<CardId>,
         to: Destination,
+    },
+    /// What came back on several days becomes a workspace, with everything it
+    /// was on those days.
+    Gather {
+        rows: Vec<(WorkspaceId, GroupId)>,
+        name: String,
     },
     RenameGroup(GroupId, String),
     Merge {
@@ -675,8 +906,12 @@ pub struct FieldEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunOutcome {
+    /// What it came to: "Galaxy A16, 599 zł".
     pub line: String,
+    pub came: Option<Came>,
     pub picture: Option<ResourceId>,
+    /// Where the thing it came to can be seen, where no picture was kept.
+    pub shows: Vec<ShownAt>,
     pub finished_ms: Option<i64>,
 }
 
@@ -685,7 +920,12 @@ pub struct WindowTask {
     pub task: Task,
     pub workspace: Option<(WorkspaceId, String)>,
     pub space: Option<(SpaceId, String)>,
+    /// What came of it, and nobody has looked at yet.
     pub outcome: Option<RunOutcome>,
+    /// What came of it, and was looked at. Only of the latest.
+    pub past: Option<RunOutcome>,
+    /// Why a run stopped by itself. One that was paused has none.
+    pub failed: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -701,6 +941,8 @@ pub enum Query {
     Outline,
     /// The runs of a workspace that are answered in the chat.
     Talks,
+    /// The days before today, the newest first.
+    Days,
     WindowTasks,
     Visits,
     Snapshot,
@@ -710,6 +952,8 @@ pub enum Query {
     Card(CardId),
     Resource(ResourceId),
     RunResult(ResourceId),
+    /// What a run came to, or what it waits to hear.
+    RunSays(ResourceId),
     Piece(ResourceId),
     Page(ItemId),
     Search(SearchId),
@@ -723,6 +967,51 @@ pub enum Query {
     Knowledge,
 }
 
+/// A day before today, and what it was about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PastDay {
+    pub workspace: WorkspaceId,
+    pub day: Date,
+    /// What took most of it: the workspaces one was in longest, then what
+    /// most was opened for.
+    pub about: Vec<Took>,
+    /// The tasks that got finished.
+    pub done: Vec<String>,
+}
+
+/// A row on the canvas of a day in which something was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskedRow {
+    pub workspace: WorkspaceId,
+    pub day: Date,
+    pub row: GroupId,
+    pub name: String,
+    pub things: u32,
+}
+
+/// Something that took a good part of a day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Took {
+    pub name: String,
+    pub of: TookPlace,
+    /// The page of it that was read last, where one was opened.
+    pub page: Option<String>,
+    /// What came of it last: the answer of a run, or else what that page is
+    /// called.
+    pub said: Option<String>,
+    /// The search or the run it began with.
+    pub began: Option<CardId>,
+    pub things: u32,
+}
+
+/// Where one goes on with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TookPlace {
+    Workspace(WorkspaceId),
+    /// A row on the canvas of that day.
+    Row(GroupId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     TaskList(TaskPage),
@@ -734,6 +1023,7 @@ pub enum View {
     ClosedPages(Vec<ClosedPage>),
     Outline(Vec<CardId>),
     Talks(Vec<ResourceId>),
+    Days(Vec<PastDay>),
     WindowTasks(Vec<WindowTask>),
     Visits(Vec<(WorkspaceId, i64)>),
     Snapshot(Box<Snapshot>),
@@ -743,6 +1033,7 @@ pub enum View {
     Card(Option<Card>),
     Resource(Box<crate::resources::ResourceRecord>),
     RunResult(ResultBoard),
+    RunSays(RunSays),
     Piece(Piece),
     Page {
         url: String,
@@ -844,5 +1135,46 @@ impl Workflow {
                         .enumerate()
                         .all(|(i, d)| (1..=7).contains(d) && !s.weekdays[..i].contains(d))
             })
+    }
+}
+
+#[cfg(test)]
+mod came {
+    use super::*;
+
+    #[test]
+    fn only_the_upper_left_of_a_comparison_is_kept_and_nothing_larger_is_taken() {
+        let row = |n: usize| (0..9).map(|c| format!("{n}.{c}\nmore")).collect::<Vec<_>>();
+        let came = Came::table(row(0), (1..9).map(row).collect()).unwrap();
+        assert!(came.valid());
+        let Came::Table { head, rows } = &came else {
+            panic!()
+        };
+        assert_eq!(head, &["0.0", "0.1", "0.2"]);
+        assert_eq!((rows.len(), rows[3][2].as_str()), (4, "4.2"));
+        // One thing, or one column, compares nothing.
+        assert_eq!(Came::table(row(0), vec![row(1)]), None);
+        assert_eq!(Came::table(vec!["a".into()], vec![row(1), row(2)]), None);
+
+        assert_eq!(Came::files([]), None);
+        let table = |cell: &str| Came::Table {
+            head: vec![cell.into()],
+            rows: vec![],
+        };
+        assert!(!table(&"x".repeat(49)).valid() && !table("a\u{7}").valid());
+        let files = |n| Came::Files {
+            first: vec![
+                Changed {
+                    name: "a".into(),
+                    added: 1,
+                    removed: 0
+                };
+                n
+            ],
+            all: 9,
+            added: 1,
+            removed: 0,
+        };
+        assert!(files(4).valid() && !files(5).valid() && !files(0).valid());
     }
 }

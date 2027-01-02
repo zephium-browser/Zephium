@@ -49,6 +49,7 @@ pub(super) async fn load<T, F: Future<Output = Result<T, crate::model::Error>>>(
     }
 }
 
+mod behind;
 pub(super) mod bell;
 mod bookmarks;
 pub(crate) mod books;
@@ -65,11 +66,13 @@ mod lexicon;
 pub(super) mod library;
 pub(super) mod listed;
 mod needs;
+mod offers;
 mod passwords;
 pub(super) mod people;
 mod person;
 mod plan;
 pub(crate) mod planner;
+mod runs;
 pub(super) mod settings;
 mod settings_owned;
 mod start;
@@ -103,8 +106,9 @@ pub(crate) fn week_start() -> u8 {
 
 pub mod words;
 
+pub use behind::{open_software_update, system_is};
 pub use needs::Suggestion;
-pub(super) use needs::{Act, DayNeed, Need};
+pub(super) use needs::{named, Act, Need};
 pub use settings::Group as SettingsGroup;
 pub use start::Step as StartStep;
 pub use system::{Fact, Known, Outside};
@@ -170,8 +174,13 @@ pub struct Outcome {
     /// The result in one line.
     pub line: SharedString,
     pub picture: Option<Arc<RenderImage>>,
+    /// Whether there is a picture, also before it was read.
+    pub pictured: bool,
+    /// The thing it left.
+    pub came: Option<zephium_core::product::Came>,
     /// When it ended, in words: "07:40", "Yesterday".
     pub when: Option<SharedString>,
+    pub ended_ms: Option<i64>,
 }
 
 impl TaskRow {
@@ -242,6 +251,8 @@ pub struct PlacesState {
     #[cfg(all(debug_assertions, feature = "check-app"))]
     pub(super) answer: crate::shell::check::Target,
     scope: Option<zephium_core::product::Scope>,
+    /// Runs that were just answered, until they heard it.
+    replying: std::collections::HashSet<ResourceId>,
     trail: Vec<Panel>,
     /// Where each place in the middle was left, on the way back to it.
     left: HashMap<Panel, Hand>,
@@ -258,6 +269,10 @@ pub struct PlacesState {
     lines: bell::Lines,
     /// The bell shows what is watched.
     watching: bool,
+    /// Failed work they know of. It is told anew once it fails again.
+    pub(super) passed: std::collections::HashSet<ResourceId>,
+    /// Agent’s work as it stands in the middle.
+    runs: listed::Listed,
     watching_high: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     pub(super) open: Option<Panel>,
     pub(super) today: Option<Date>,
@@ -336,6 +351,11 @@ impl gpui::EventEmitter<PlaceIntent> for Shell {}
 
 impl Shell {
     pub fn set_tasks(&mut self, tasks: TasksView, cx: &mut Context<Self>) {
+        // One that was begun again may fail again, which is news.
+        let again = tasks.tasks.iter().filter(|t| t.state == TaskState::Running);
+        for task in again {
+            self.places.passed.remove(&task.id);
+        }
         self.places.tasks = tasks;
         self.refresh_calendar_cards();
         cx.notify();
@@ -675,9 +695,9 @@ impl Shell {
 
     /// What is said now is written down.
     fn hears(&self) -> bool {
-        use super::island::Voice;
+        use super::capsule::Voice;
         matches!(
-            self.island.voice,
+            self.capsule.voice,
             Some(Voice::Listening(_) | Voice::Finishing)
         )
     }
@@ -745,11 +765,6 @@ impl Shell {
         self.arrive_once(panel, window, cx);
         // It is laid out once for where the window comes to rest.
         let settled = self.settled_well().size.width;
-        #[cfg(test)]
-        let drawn = self.tools.drawn[1].map(|draw| draw(self, settled, window, cx));
-        #[cfg(test)]
-        let body = drawn.unwrap_or_else(|| self.panel_body(panel, settled, false, window, cx));
-        #[cfg(not(test))]
         let body = self.panel_body(panel, settled, false, window, cx);
         let body = div().h_full().w(settled).child(body).into_any_element();
         // The well stays opaque even on the first frame over a page.

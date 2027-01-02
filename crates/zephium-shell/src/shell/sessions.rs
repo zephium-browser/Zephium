@@ -3,21 +3,27 @@
 
 mod apart;
 mod asks;
+mod coders;
 #[cfg(test)]
 mod cost;
 pub(super) mod diff;
 mod field;
 mod files;
+mod foot;
 mod given;
 mod hand;
 pub(super) mod layer;
 mod live;
 mod made;
 mod menu;
+mod mind;
 pub(super) mod model;
 mod near;
+mod parts;
 mod point;
 mod programs;
+mod section;
+mod sign_in;
 mod start;
 mod turns;
 mod visits;
@@ -30,7 +36,10 @@ pub use layer::SessionIntent;
 pub(super) use layer::SessionLayer;
 #[cfg(test)]
 pub(super) use model::Copy;
-pub(super) use model::{known, maker_of, Work};
+pub(super) use model::{known, maker_of, spoken, Work};
+pub(super) use point::called;
+pub(super) use section::{room, SIDE};
+pub(super) use sign_in::SignsIn;
 pub(super) use start::Given;
 use start::{New, Starting};
 
@@ -44,7 +53,8 @@ use gpui::{
 };
 use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_canvas::Canvas;
-use zephium_host::cards::outside::protocol;
+use zephium_host::cards::outside::kept::{Set, Ways};
+use zephium_host::cards::outside::{careful, protocol};
 use zephium_ui::tokens::ActiveLook as _;
 
 use super::conversation::{pace, page, rows};
@@ -54,13 +64,13 @@ use crate::model::{CanvasBounds as _, CardId};
 /// One that was just started and is about to be told of.
 struct Come {
     card: CardId,
-    at: Option<Point>,
     /// What stood there for it until now.
     before: CardId,
     /// The person is still at it, and has not gone elsewhere meanwhile.
     follows: bool,
     /// Nobody chose a model for it.
     plain: bool,
+    words: String,
     given: Vec<Given>,
 }
 
@@ -70,6 +80,8 @@ pub(super) struct Working {
     pub(super) live: HashMap<CardId, live::Live>,
     /// The programs that came in by themselves.
     pub(super) visits: HashMap<CardId, visits::Visit>,
+    /// Parts that were read from what is kept.
+    told_parts: HashSet<CardId>,
     /// Those of them that were put away.
     left: Vec<menu::Earlier>,
     /// They just let one of those read a page. It is read from the screen.
@@ -109,9 +121,17 @@ pub(super) struct Working {
     set: Vec<(protocol::Provider, Set)>,
     /// What each maker's program said of itself when one began.
     ways: Vec<(protocol::Provider, Ways)>,
+    /// Those that are asked what they can do, and those that were.
+    able: Vec<(protocol::Provider, coders::Asked)>,
+    /// The one they sign in for, until that is done.
+    signing: Option<(CardId, Task<()>)>,
+    /// Those that say they were signed in to just now, and have not worked
+    /// since.
+    signed: Vec<protocol::Provider>,
     /// Those that began with the model their program takes by itself.
     plain: HashSet<zephium_core::product::ResourceId>,
     names: files::Names,
+    choice: mind::Choice,
     earlier: Vec<menu::Earlier>,
     /// Those that were put away, or gone on from.
     pub(super) away: std::collections::HashSet<CardId>,
@@ -127,23 +147,6 @@ pub(super) struct Working {
     reading: Option<Task<()>>,
 }
 
-/// What a person chose for an agent. Full access is not kept: that is said
-/// anew each time.
-#[derive(Clone, Default)]
-struct Set {
-    model: Option<String>,
-    effort: Option<String>,
-    mode: Option<protocol::ModeId>,
-}
-
-/// What can be chosen for the next one of a maker, once a program told it.
-#[derive(Clone, Default)]
-struct Ways {
-    can: protocol::Capabilities,
-    /// The model it takes where nobody chose one.
-    model: Option<String>,
-}
-
 /// One of them in the sidebar.
 #[derive(Clone, PartialEq)]
 pub(super) struct Told {
@@ -151,12 +154,28 @@ pub(super) struct Told {
     pub maker: zephium_ui::maker::Maker,
     pub run: Option<zephium_ui::parts::RunState>,
     pub end: Option<SharedString>,
+    /// What it asks, where that is read and answered in one line.
+    pub plainly: Option<asks::Plainly>,
 }
 
 impl Working {
     fn set(&self, provider: &protocol::Provider) -> Set {
         let known = self.set.iter().find(|(p, _)| p == provider);
         known.map(|(_, set)| set.clone()).unwrap_or_default()
+    }
+
+    /// The same for one that begins: what the model it takes cannot do is not
+    /// asked of it.
+    fn set_for(&self, provider: &protocol::Provider) -> Set {
+        let mut set = self.set(provider);
+        let mut ways = self.ways(provider);
+        let model = set.model.as_ref().or(ways.model.as_ref());
+        model::fits(&mut ways.can, model);
+        let efforts = &ways.can.efforts;
+        if !efforts.is_empty() {
+            set.effort = set.effort.filter(|e| efforts.contains(e));
+        }
+        set
     }
 
     fn ways(&self, provider: &protocol::Provider) -> Ways {
@@ -200,7 +219,14 @@ impl Working {
         model: &str,
     ) {
         let model = Some(model.into());
-        self.ways.push((provider, Ways { can, model }));
+        self.ways.push((
+            provider,
+            Ways {
+                can,
+                model,
+                said: None,
+            },
+        ));
     }
 
     fn keep_set(&mut self, provider: &protocol::Provider, change: &protocol::ConfigChange) {
@@ -210,8 +236,7 @@ impl Working {
             protocol::ConfigChange::Effort(effort) => set.effort = Some(effort.clone()),
             protocol::ConfigChange::Mode(mode) => {
                 // More than asking is allowed to one session, never to the next.
-                let careful = matches!(mode.0.as_str(), "plan" | "read_only");
-                set.mode = careful.then(|| mode.clone());
+                set.mode = Some(mode.clone()).filter(careful);
             }
         }
         self.set.retain(|(p, _)| p != provider);
@@ -257,6 +282,12 @@ impl Shell {
                 self.focus_canvas(window, cx);
                 self.choose_session(Some(*card), window, cx);
             }
+            SessionIntent::Speak(card) => {
+                self.choose_session(Some(*card), window, cx);
+                self.open_words(window, cx);
+            }
+            SessionIntent::Stop(card) => self.halt_session(*card, cx),
+            SessionIntent::Anew(card, turn) => self.say_anew(*card, turn.clone(), window, cx),
             SessionIntent::Menu(card, at) => {
                 let key = super::side::card_key(*card);
                 self.open_menu(super::menu::Subject::Row(key), *at, window, cx);
@@ -278,23 +309,7 @@ impl Shell {
             }
             SessionIntent::Serve(card) => self.open_served(*card, window, cx),
             SessionIntent::Copy(words) => self.copy_words(words.clone(), cx),
-            SessionIntent::Moved(card, at) => {
-                if let Some(known) = self.run_cards().get(card) {
-                    let mut bounds = known.bounds;
-                    let was = (bounds.x, bounds.y);
-                    (bounds.x, bounds.y) = (at.x.round() as i32, at.y.round() as i32);
-                    let mut moves = vec![(*card, bounds)];
-                    // The page at its side came along.
-                    let work = self.session_layer.read(cx).work(*card);
-                    let page = work.filter(|w| w.beside).and_then(|w| w.page);
-                    if let Some(mut page) = page.and_then(|p| Some((p, self.card(p)?.bounds))) {
-                        page.1.x += bounds.x - was.0;
-                        page.1.y += bounds.y - was.1;
-                        moves.push(page);
-                    }
-                    self.enqueue(crate::model::Ask::Place(moves));
-                }
-            }
+            SessionIntent::Moved(card, was, at) => self.session_moved(*card, *was, *at, window, cx),
             SessionIntent::Over(card, by) => self.second_look(*card, by.clone(), cx),
             SessionIntent::Point(at) => self.point_words(at, window, cx),
             SessionIntent::Undo(card) => self.undo_turn(*card, cx),
@@ -331,6 +346,15 @@ impl Shell {
                     false => self.open_words(window, cx),
                 }
             }
+            SessionIntent::Again(card) => {
+                self.sign_in_no_more(*card, cx);
+                self.choose_session(Some(*card), window, cx);
+                if !self.say_again(*card, cx) {
+                    self.open_words(window, cx);
+                }
+            }
+            SessionIntent::SignIn(card, true) => self.sign_in_to(*card, cx),
+            SessionIntent::SignIn(card, false) => self.sign_in_no_more(*card, cx),
             SessionIntent::Next(card, n, begins) => self.settle_held(*card, *n, *begins, cx),
         }
     }
@@ -414,7 +438,10 @@ impl Shell {
             return;
         }
         let on = |bounds: gpui::Bounds<gpui::Pixels>| bounds.contains(&e.position);
-        if self.island_bounds.is_some_and(on) || on(self.field_bounds) {
+        if self.island_bounds.is_some_and(on)
+            || self.capsule.bounds.is_some_and(on)
+            || on(self.field_bounds)
+        {
             return;
         }
         let at = self.drop_world(e.position, cx);
@@ -422,7 +449,16 @@ impl Shell {
             .cards()
             .iter()
             .any(|c| layer::holds(c.bounds.rect(), at));
-        if card || self.session_layer.read(cx).under(at).is_some() {
+        let layer = self.session_layer.read(cx);
+        let begins = layer
+            .begins
+            .as_ref()
+            .is_some_and(|b| layer::holds(b.at, at));
+        if card || begins || layer.under(at).is_some() {
+            return;
+        }
+        // Whoever began to say something goes on where they left it.
+        if self.working.new.is_some() && !self.typed_words(cx).trim().is_empty() {
             return;
         }
         self.keep_draft(cx);
@@ -430,7 +466,7 @@ impl Shell {
         self.choose_session(None, window, cx);
     }
 
-    /// Whether the island is taken by a session.
+    /// Whether one is spoken to, or about to begin.
     pub(super) fn speaks_to_session(&self) -> bool {
         self.working.chosen.is_some() || self.working.new.is_some()
     }

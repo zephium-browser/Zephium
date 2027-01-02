@@ -58,12 +58,15 @@ pub(crate) fn args(
     args.extend(["--mcp-config".into(), json!({"mcpServers":mcp}).to_string()]);
     match &spec.launch {
         Launch::New { .. } => args.extend(["--session-id".into(), native.0.clone()]),
-        Launch::Continue(id) | Launch::Fork(id) => {
-            args.extend(["--resume".into(), id.0.clone()]);
-            if matches!(spec.launch, Launch::Fork(_)) {
-                args.push("--fork-session".into())
-            }
-        }
+        Launch::Continue(id) => args.extend(["--resume".into(), id.0.clone()]),
+        Launch::Fork(id) => args.extend(["--resume".into(), id.0.clone(), "--fork-session".into()]),
+        Launch::ForkAt { native, point } => args.extend([
+            "--resume".into(),
+            native.0.clone(),
+            "--fork-session".into(),
+            "--resume-session-at".into(),
+            point.clone(),
+        ]),
     }
     for (flag, v) in [("--model", &spec.model), ("--effort", &spec.effort)] {
         if let Some(v) = v {
@@ -72,61 +75,95 @@ pub(crate) fn args(
     }
     Ok(args)
 }
-pub(crate) async fn control(link: &mut Link, request: V) -> Result<(), Failure> {
+pub(crate) async fn control(link: &mut Link, request: V) -> Result<String, Failure> {
     let id = format!("z{}", link.id());
     link.write(&json!({"type":"control_request","request_id":id,"request":request}))
-        .await
+        .await?;
+    Ok(id)
 }
-pub(crate) async fn start(d: &mut Driver, link: &mut Link) -> Result<(), Failure> {
-    control(link, json!({"subtype":"initialize"})).await?;
+/// What it calls the model it takes by itself.
+pub(crate) const OWN: &str = "default";
+
+/// Its first answer, which says what it can do. What else it says meanwhile
+/// goes into the backlog.
+pub(crate) async fn initialize(link: &mut Link, backlog: &mut Vec<V>) -> Result<V, Failure> {
+    let id = control(link, json!({"subtype":"initialize"})).await?;
     loop {
         let v = link.next().await?.ok_or(Failure::Protocol)?;
-        if v["type"] == "control_response" && v["response"]["request_id"] == "z1" {
-            if v["response"]["subtype"] != "success" {
-                return Err(Failure::Protocol);
-            }
-            if let Some(id) = v["session_id"].as_str() {
-                d.native = NativeId(ident(&json!(id))?)
-            }
-            let r = &v["response"]["response"];
-            d.caps = Capabilities {
-                fork: true,
-                images: true,
-                plan_mode: true,
-                resume_after_restart: true,
-                modes: vec![
-                    mode("ask", "Ask"),
-                    mode("edits", "Edits"),
-                    mode("plan", "Plan"),
-                    mode("auto", "Auto"),
-                    mode("full_access", "Full access"),
-                ],
-                models: arr(&r["models"])
-                    .take(100)
-                    .map(|m| ModelChoice {
-                        id: field(&m["value"], 512),
-                        label: field(&m["displayName"], 512),
-                    })
-                    .collect(),
-                efforts: ["low", "medium", "high", "xhigh", "max"]
-                    .into_iter()
-                    .map(String::from)
-                    .collect(),
-                ..Default::default()
+        if v["type"] == "control_response" && v["response"]["request_id"] == id {
+            return match v["response"]["subtype"] == "success" {
+                true => Ok(v),
+                false => Err(Failure::Protocol),
             };
-            if d.caps.models.is_empty() {
-                d.caps.models.push(ModelChoice {
-                    id: "default".into(),
-                    label: "Default".into(),
-                })
-            }
-            return Ok(());
         }
-        if d.backlog.len() >= 64 || v.to_string().len() > TEXT {
+        if backlog.len() >= 64 || v.to_string().len() > TEXT {
             return Err(Failure::Overloaded);
         }
-        d.backlog.push(v)
+        backlog.push(v)
     }
+}
+
+/// What it can do, by that answer.
+pub(crate) fn can(r: &V) -> Capabilities {
+    let models = arr(&r["models"]).take(100).map(|m| ModelChoice {
+        id: field(&m["value"], 512),
+        label: field(&m["displayName"], 512),
+        about: field(&m["description"], 512),
+        efforts: vec![],
+    });
+    let mut models: Vec<_> = models.collect();
+    if models.is_empty() {
+        models.push(ModelChoice {
+            id: OWN.into(),
+            label: "Default".into(),
+            about: String::new(),
+            efforts: vec![],
+        })
+    }
+    Capabilities {
+        fork: true,
+        images: true,
+        plan_mode: true,
+        resume_after_restart: true,
+        compact: true,
+        rewind: true,
+        modes: vec![
+            mode("ask", "Ask"),
+            mode("edits", "Edits"),
+            mode("plan", "Plan"),
+            mode("auto", "Auto"),
+            mode("full_access", "Full access"),
+        ],
+        models,
+        efforts: ["low", "medium", "high", "xhigh", "max"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        ..Default::default()
+    }
+}
+
+pub(crate) async fn start(d: &mut Driver, link: &mut Link) -> Result<(), Failure> {
+    let v = initialize(link, &mut d.backlog).await?;
+    if let Some(id) = v["session_id"].as_str() {
+        d.native = NativeId(ident(&json!(id))?)
+    }
+    let r = &v["response"]["response"];
+    d.caps = can(r);
+    let offered: Vec<_> = arr(&r["commands"])
+        .filter(|c| !s(c, "name").is_empty())
+        .take(OFFERS)
+        .map(|c| Offer {
+            name: cap(s(c, "name").trim_start_matches('/'), 128),
+            about: cap(s(c, "description"), 240),
+            skill: false,
+        })
+        .collect();
+    if !offered.is_empty() {
+        d.offered = true;
+        d.facts.push(Known::Offered(offered));
+    }
+    Ok(())
 }
 fn tool(name: &str, input: &V, parent: Option<ItemId>) -> ItemBody {
     match name {
@@ -212,6 +249,7 @@ pub(crate) fn assistant_items(turn: &TurnId, v: &V) -> Result<Vec<Item>, Failure
             rev: 0,
             body,
             status,
+            parent: parent.clone().map(Box::new),
         })
     }
     Ok(events)
@@ -233,6 +271,23 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                     "bypassPermissions" => "full_access".into(),
                     other => cap(other, 64),
                 });
+            }
+            let skills: std::collections::HashSet<_> =
+                arr(&v["skills"]).filter_map(V::as_str).collect();
+            // Names alone, where the handshake told nothing more.
+            if !std::mem::replace(&mut d.offered, true) {
+                let named: Vec<_> = arr(&v["slash_commands"])
+                    .filter_map(V::as_str)
+                    .take(OFFERS)
+                    .map(|name| Offer {
+                        name: cap(name, 128),
+                        about: String::new(),
+                        skill: skills.contains(name),
+                    })
+                    .collect();
+                if !named.is_empty() {
+                    d.facts.push(Known::Offered(named));
+                }
             }
             let mut events = vec![d.started()];
             if arr(&v["mcp_servers"]).any(|m| m["name"] == "zephium" && m["status"] == "failed") {
@@ -278,14 +333,18 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                         },
                         _ => return Ok(vec![]),
                     };
-                    d.item(
+                    let mut item = d.item(
                         ItemId(format!(
                             "{}/{n}",
                             d.messages.get(parent).ok_or(Failure::Protocol)?
                         )),
                         body,
                         ItemStatus::Running,
-                    )
+                    );
+                    if let SessionEvent::Item(item) = &mut item {
+                        item.parent = under(parent);
+                    }
+                    item
                 }
                 "content_block_delta" => {
                     let delta = &e["delta"];
@@ -307,6 +366,9 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
         }
         "assistant" => {
             if v["parent_tool_use_id"].is_null() {
+                if let Some(point) = v["uuid"].as_str().filter(|p| p.len() <= 128) {
+                    d.point = Some(point.to_owned());
+                }
                 let u = &v["message"]["usage"];
                 if let Some(input) = u["input_tokens"].as_u64() {
                     d.context_used = Some(
@@ -330,8 +392,10 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                 .take(256)
             {
                 let failed = b["is_error"] == true;
-                out.push(d.item(
-                    ItemId(ident(&b["tool_use_id"])?),
+                let id = ident(&b["tool_use_id"])?;
+                d.facts.extend(crate::pictures::found(&id, &b["content"]));
+                let mut item = d.item(
+                    ItemId(id),
                     ItemBody::Tool {
                         server: None,
                         name: String::new(),
@@ -344,12 +408,31 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                     } else {
                         ItemStatus::Done
                     },
-                ))
+                );
+                if let SessionEvent::Item(item) = &mut item {
+                    item.parent = under(s(v, "parent_tool_use_id"));
+                }
+                out.push(item)
             }
             return Ok(out);
         }
         "result" => {
             let u = &v["usage"];
+            let count = |key| u[key].as_u64().unwrap_or(0);
+            if u["input_tokens"].is_u64() {
+                d.facts.push(Known::Spent {
+                    input: count("input_tokens")
+                        .saturating_add(count("cache_creation_input_tokens"))
+                        .saturating_add(count("cache_read_input_tokens")),
+                    cached: count("cache_read_input_tokens"),
+                    output: count("output_tokens"),
+                    reasoning: 0,
+                    duration_ms: v["duration_ms"].as_u64(),
+                });
+            }
+            if let Some((turn, point)) = d.turn.clone().zip(d.point.clone()) {
+                d.facts.push(Known::Point { turn, point });
+            }
             let mut out = vec![usage(
                 u["input_tokens"].as_u64().unwrap_or(0),
                 u["output_tokens"].as_u64().unwrap_or(0),
@@ -406,12 +489,28 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
             }
             return Ok(out);
         }
-        "rate_limit_event" if v["rate_limit_info"]["status"] == "rejected" => {
+        "system" if v["subtype"] == "compact_boundary" => {
+            d.facts.push(Known::Compacted);
+            d.item(
+                ItemId(ulid::Ulid::new().to_string()),
+                ItemBody::Notice {
+                    level: Level::Info,
+                    text: crate::codex::SUMMED_UP.into(),
+                },
+                ItemStatus::Done,
+            )
+        }
+        "rate_limit_event" if v["rate_limit_info"]["status"] != "rejected" => {
+            limit(d, &v["rate_limit_info"]);
+            return Ok(vec![]);
+        }
+        "rate_limit_event" => {
+            limit(d, &v["rate_limit_info"]);
             return Ok(d.end(TurnOutcome::Failed(Failure::UsageLimit {
                 resets_at: v["rate_limit_info"]["resetsAt"]
                     .as_i64()
                     .map(|n| n.to_string()),
-            })))
+            })));
         }
         "system" if v["subtype"] == "api_retry" => d.item(
             ItemId(ulid::Ulid::new().to_string()),
@@ -424,7 +523,12 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
         "control_request" => {
             let p = &v["request"];
             if p["subtype"] != "can_use_tool" {
-                return Err(Failure::Protocol);
+                // Told that it can't be done here, it goes on.
+                d.unknown += 1;
+                if let Ok(id) = ident(&v["request_id"]) {
+                    d.replies.push(json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Zephium does not answer this request"}}));
+                }
+                return Ok(vec![]);
             }
             let input = &p["input"];
             let name = s(p, "tool_name");
@@ -487,13 +591,50 @@ pub(crate) fn receive(d: &mut Driver, v: &V) -> Result<Vec<SessionEvent>, Failur
                 outcome: RequestOutcome::Cancelled,
             }
         }
-        "control_response" if v["response"]["subtype"] == "error" => return Err(Failure::Protocol),
+        "control_response" if v["response"]["subtype"] == "error" => {
+            if d.strict.contains(s(&v["response"], "request_id")) {
+                return Err(Failure::Protocol);
+            }
+            d.item(
+                ItemId(ulid::Ulid::new().to_string()),
+                ItemBody::Notice {
+                    level: Level::Warning,
+                    text: "Claude did not take that change.".into(),
+                },
+                ItemStatus::Done,
+            )
+        }
         _ => {
             d.unknown += 1;
             return Ok(vec![]);
         }
     };
     Ok(vec![event])
+}
+fn under(parent: &str) -> Option<Box<ItemId>> {
+    (!parent.is_empty()).then(|| Box::new(ItemId(cap(parent, 512))))
+}
+/// Only what it says itself: the window it names, and how full where it says.
+fn limit(d: &mut Driver, info: &V) {
+    let name = s(info, "rateLimitType");
+    if name.is_empty() {
+        return;
+    }
+    let name = cap(name, 64);
+    let limit = Limit {
+        used_percent: info["utilization"]
+            .as_f64()
+            .filter(|u| u.is_finite() && *u >= 0.)
+            .map(|u| (u * 100.).min(100.) as u8),
+        resets_at: info["resetsAt"].as_i64(),
+        window_minutes: None,
+        name,
+    };
+    d.limits.retain(|l| l.name != limit.name);
+    if d.limits.len() < 8 {
+        d.limits.push(limit);
+        d.facts.push(Known::Limits(d.limits.clone()));
+    }
 }
 fn session_suggestions(params: &V) -> Option<&Vec<V>> {
     let rules = params["permission_suggestions"].as_array()?;

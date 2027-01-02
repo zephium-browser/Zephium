@@ -14,10 +14,12 @@ use zephium_ui::tokens::{line, motion, radius, size, space, ActiveLook as _};
 
 use crate::model::{CardId, CardKind};
 use crate::shell::board::FirstLaid;
-use crate::shell::{head, Place, Shell};
+use crate::shell::{canvas_id, head, Place, Shell};
 
 /// How far one press of an arrow moves the divider.
 const STEP: f32 = 0.05;
+/// So many pages are offered to stand beside another.
+const NEAR: usize = 8;
 
 #[derive(Clone, Debug)]
 pub(in crate::shell) struct Beside {
@@ -433,6 +435,43 @@ impl Shell {
         }
         cx.notify();
         true
+    }
+
+    /// The pages of the canvas this one can stand beside, what lies nearest
+    /// to it first.
+    pub(in crate::shell) fn beside_menu(&self, card: CardId, cx: &Context<Self>) -> Option<Menu> {
+        let things = &self.rows.laid.things;
+        let here = *things.get(&canvas_id(card))?;
+        let own = self.row_with(canvas_id(card));
+        let pages = self.cards().iter().filter_map(|other| {
+            let is_page = matches!(other.kind, CardKind::Page(_)) && other.id != card;
+            let at = things.get(&canvas_id(other.id)).filter(|_| is_page)?;
+            let far = at.center() - here.center();
+            let far = far.x.hypot(far.y);
+            Some((self.row_with(canvas_id(other.id)) != own, far, other))
+        });
+        let mut pages: Vec<_> = pages.collect();
+        pages.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let board = self.board.borrow();
+        let rows = pages.into_iter().take(NEAR).map(|(_, _, other)| {
+            let id = other.id;
+            let site = self.store.address(id).and_then(crate::media::site);
+            let row = self.card_row(other);
+            let key = gpui::SharedString::from(format!("beside-{id}"));
+            self.item(key, row.name, cx, move |this, window, cx| {
+                this.open_both(card, id, window, cx)
+            })
+            .picture(site.and_then(|site| board.site_icon(&site)))
+        });
+        let menu = Menu::new("beside-menu", size::peek());
+        let rows: Vec<_> = rows.collect();
+        Some(match rows.is_empty() {
+            true => menu.says(
+                &["Open a second page here, then put them side by side."],
+                cx,
+            ),
+            false => menu.titled("Side by side with", rows),
+        })
     }
 
     /// The line of the page's menu for it.

@@ -9,6 +9,8 @@ use url::Url;
 /// Bytes of text one page keeps.
 pub const MAX_PAGE_TEXT: usize = 96 * 1024;
 const MAX_BLOCKS: usize = 3000;
+/// As many pictures of a page are told of.
+const MAX_SHOWN: usize = 24;
 const MAX_DEPTH: usize = 160;
 const PAGE_BYTES: usize = 3 * 1024 * 1024;
 
@@ -20,6 +22,16 @@ pub struct PageBlock {
     pub text: String,
 }
 
+/// A picture as it stands on a page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageShown {
+    /// The heading it stands under.
+    pub under: String,
+    /// What it says it shows, and the words of its file.
+    pub says: String,
+    pub url: Url,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PageWords {
     pub title: String,
@@ -27,6 +39,8 @@ pub struct PageWords {
     pub dated: Option<String>,
     /// The picture the page names for itself.
     pub picture: Option<Url>,
+    /// Those that stand in what it says, in its order.
+    pub shown: Vec<PageShown>,
     pub blocks: Vec<PageBlock>,
     /// The page's own structured records, as written.
     pub records: Vec<String>,
@@ -288,6 +302,7 @@ pub fn from_html(base: &Url, html: &str) -> PageWords {
         picture: meta(&["og:image", "og:image:url", "twitter:image"])
             .and_then(|src| base.join(&src).ok())
             .filter(|u| u.scheme() == "https"),
+        shown: Vec::new(),
         blocks: Vec::new(),
         records: doc
             .select("script[type='application/ld+json']")
@@ -309,10 +324,13 @@ pub fn from_html(base: &Url, html: &str) -> PageWords {
         .filter(|(len, _)| *len >= 600 || body.as_ref().is_some_and(|(all, _)| len * 2 > *all))
         .or(body)
         .map_or_else(|| doc.root(), |(_, n)| n);
-    let mut walk = Walk::default();
+    let mut walk = Walk {
+        base: Some(base.clone()),
+        ..Walk::default()
+    };
     walk.node(&root, 0);
     walk.flush(false);
-    page.blocks = walk.blocks;
+    (page.blocks, page.shown) = (walk.blocks, walk.shown);
     page
 }
 
@@ -432,6 +450,40 @@ struct Walk {
     /// Characters of `buf` inside links.
     linked: usize,
     in_link: bool,
+    /// Where its pictures are, if they are wanted.
+    base: Option<Url>,
+    shown: Vec<PageShown>,
+    under: String,
+}
+
+/// The largest of the files an image names.
+fn file_of(node: &NodeRef) -> Option<String> {
+    let mut set = ["srcset", "data-srcset"].into_iter();
+    let set = set.find_map(|name| node.attr(name));
+    let largest = set.as_deref().and_then(|set| {
+        let files = set.split(", ").filter_map(|one| {
+            let mut words = one.split_whitespace();
+            let file = words.next()?.to_owned();
+            let size = words.next().unwrap_or("1x");
+            let size: f32 = size.trim_end_matches(['w', 'x']).parse().ok()?;
+            Some((file, size))
+        });
+        files
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(file, _)| file)
+    });
+    let named = ["data-src", "data-original", "src"].into_iter();
+    let mut named = named.filter_map(|name| node.attr(name).map(|file| file.to_string()));
+    largest.or_else(|| named.find(|file| !file.starts_with("data:")))
+}
+
+/// Whether a file is a mark, a face or an advert, and shows no thing.
+pub fn is_mark(words: &str) -> bool {
+    let words = words.to_ascii_lowercase();
+    let marks = "icon logo avatar author badge sprite placeholder banner advert award rating flag \
+        emoji pixel.gif spacer";
+    marks.split_whitespace().any(|mark| words.contains(mark))
+        || [".svg", ".gif"].iter().any(|end| words.ends_with(end))
 }
 
 impl Walk {
@@ -473,6 +525,32 @@ impl Walk {
         }
     }
 
+    fn picture(&mut self, node: &NodeRef) {
+        const SMALL: u32 = 120;
+        let Some(base) = self.base.as_ref().filter(|_| self.shown.len() < MAX_SHOWN) else {
+            return;
+        };
+        let url = file_of(node).and_then(|file| base.join(&file).ok());
+        let Some(url) = url.filter(|url| url.scheme() == "https" && url.as_str().len() < 2048)
+        else {
+            return;
+        };
+        let side = |name: &str| node.attr(name)?.parse::<u32>().ok();
+        let is_small = [side("width"), side("height")];
+        let is_small = is_small.iter().flatten().any(|side| *side < SMALL);
+        let alt = line(&node.attr("alt").unwrap_or_default());
+        let file = url.path().rsplit('/').next().unwrap_or_default();
+        if is_small || is_mark(url.path()) || is_mark(&alt) {
+            return;
+        }
+        let says: String = format!("{alt} {}", file.replace(['-', '_', '+'], " "));
+        let says = says.trim().chars().take(200).collect();
+        if !self.shown.iter().any(|shown| shown.url == url) {
+            let under = self.under.clone();
+            self.shown.push(PageShown { under, says, url });
+        }
+    }
+
     fn node(&mut self, node: &NodeRef, depth: usize) {
         if self.full() || depth > MAX_DEPTH {
             return;
@@ -501,7 +579,10 @@ impl Walk {
                 self.flush(false);
                 let text = node.text();
                 self.push(&text, true);
+                self.under = line(&text).chars().take(160).collect();
+                self.children_shown(node);
             }
+            "img" => self.picture(node),
             "table" => {
                 self.flush(false);
                 self.table(node, depth);
@@ -535,6 +616,12 @@ impl Walk {
                 self.children(node, depth);
             }
             _ => self.children(node, depth),
+        }
+    }
+
+    fn children_shown(&mut self, node: &NodeRef) {
+        for child in node.find(&["img"]) {
+            self.picture(&child);
         }
     }
 
@@ -741,7 +828,10 @@ mod tests {
             <tr><td>Quiet One</td><td>$349.99</td><td>30 hours</td></tr></table>
             <table><tr><td>Weight</td><td>250 g</td></tr></table>
             <script>track()</script><p hidden>secret</p>
-            <p>The Quiet One costs $349.99. It is light.</p></main>
+            <p>The Quiet One costs $349.99. It is light.</p>
+            <h2>Quiet One</h2><img src="/a/author-jo.jpg" alt="Jo"><img width=40 src="/c.jpg">
+            <picture><img alt="On a table" srcset="/s/quiet-one.jpg 320w, /b/quiet-one.jpg 1280w">
+            </picture><img src="http://shop.example.com/plain.jpg"></main>
             <footer>All rights reserved</footer></body></html>"#;
         let page = from_html(&base, html);
         assert_eq!(page.title, "Best headphones");
@@ -751,6 +841,12 @@ mod tests {
             Some("https://shop.example.com/lead.jpg")
         );
         assert_eq!(page.records.len(), 1);
+        let shown = page.shown.iter();
+        let shown: Vec<_> = shown
+            .map(|s| (s.under.as_str(), s.says.as_str(), s.url.path()))
+            .collect();
+        let want = ("Quiet One", "On a table quiet one.jpg", "/b/quiet-one.jpg");
+        assert_eq!(shown, [want]);
         let lines: Vec<_> = page
             .blocks
             .iter()
@@ -764,6 +860,7 @@ mod tests {
                 (true, "Model | Price | Battery"),
                 (false, "Quiet One | $349.99 | 30 hours"),
                 (false, "Weight: 250 g"),
+                (true, "Quiet One"),
             ]
         );
     }

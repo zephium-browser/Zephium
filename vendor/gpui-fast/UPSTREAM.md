@@ -21,6 +21,12 @@ paint order decides what covers a page on both platforms.
 
 ## Patch
 
+- On Windows, `windows_underlay` reserves the lower composition target.
+  The window reports when the renderer has replaced the upper one.
+  Keep the pending underlay on the root scene through rounded clip
+  compilation and retained draws until the swap succeeds or a newer
+  change or target replaces it.
+
 `gpui-fast`:
 
 - Use the SVG renderer’s existing Skrifa version for character coverage, fixed
@@ -53,6 +59,8 @@ paint order decides what covers a page on both platforms.
   without one when it closed.
 - With `profiler`, `Window::atlas_texture_bytes` reports the distinct backend
   texture bytes referenced by resident images and cached glyphs for memory checks.
+- On Windows, the day check reads shared cache sizes even in the tray.
+  With a window it also counts scene vectors, line layouts and renderer storage.
 - `Window::paint_composition_cutout(surface, hitbox)` (`src/fast/composition.rs`)
   inserts the existing `PaintNativeView` primitive for a composition surface
   placed below the base surface, and registers `hitbox` as its input anchor.
@@ -60,6 +68,9 @@ paint order decides what covers a page on both platforms.
   surface where its anchor is the topmost blocking hitbox, as over a
   `NativeView`. Anchors are carried through retained-view replay like hitbox
   owners. Windows without anchors route exactly as before.
+- `NativeView::leave_ground` places a view without erasing its rectangle. The
+  material over a live page is no rectangle, so it is seen where the canvas was
+  opened in its outline, and what stands beside that stays.
 - `NativeViewId::for_cutout` names a cutout apart from `NativeView` ids.
 - `Window::paint_opening` (`src/fast/rounded_clip.rs`) inserts the same
   primitive without a view, inside a rounded clip of its own, so the window's

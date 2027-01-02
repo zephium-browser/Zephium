@@ -23,6 +23,15 @@ fn room() -> Pixels {
     size::agent() + size::rim()
 }
 
+fn face_before(end: Pixels) -> Bounds<Pixels> {
+    let side = size::control_m();
+    let left = end - space::s8() - side;
+    Bounds::new(
+        point(left, size::rim() + (size::field_bar() - side) / 2.),
+        gpui::size(side, side),
+    )
+}
+
 impl Shell {
     /// The agent's card is out, or on its way.
     pub(super) fn aside_out(&self) -> bool {
@@ -116,15 +125,10 @@ impl Shell {
 
     /// The face, always in the same place.
     fn face_at(&self, width: Pixels) -> Bounds<Pixels> {
-        let side = size::control_m();
-        let right = match self.chrome {
-            Chrome::Mac => width - size::rim() - space::s8(),
-            Chrome::Windows => self.captions_at(width) - space::s8(),
-        };
-        Bounds::new(
-            point(right - side, size::rim() + (size::field_bar() - side) / 2.),
-            gpui::size(side, side),
-        )
+        face_before(match self.chrome {
+            Chrome::Mac => width - size::rim(),
+            Chrome::Windows => self.captions_at(width),
+        })
     }
 
     /// The room the face takes from the bar over a page that ends at `right`.
@@ -133,6 +137,19 @@ impl Shell {
             return px(0.);
         }
         (right - self.face_at(width).left()).max(px(0.))
+    }
+
+    /// Keep the face and the media controls clear of the field.
+    pub(super) fn field_control(&self) -> Option<Pixels> {
+        if self.chrome != Chrome::Windows {
+            return None;
+        }
+        let media = self.media_count();
+        if media > 0 {
+            let end = self.well().right() - self.window_buttons().1;
+            return Some(end - space::s8() - size::control_m() * media as f32);
+        }
+        (!self.store.link.private).then(|| self.face_at(px(self.size.0)).left())
     }
 
     pub(super) fn render_face(&self, width: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
@@ -192,13 +209,14 @@ impl Shell {
     pub(super) fn render_aside(
         &mut self,
         whole: gpui::Size<Pixels>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.tools.aside.part() <= 0. {
             return None;
         }
         let card = self.aside_at(whole);
-        let content = self.speaking_place(card.size, cx);
+        let content = self.speaking_place(card.size, window, cx);
         #[cfg(test)]
         let content = super::pictures::form::side(cx).unwrap_or(content);
         let el = div().absolute().inset_0().child(
@@ -217,5 +235,48 @@ impl Shell {
                 .children(passes(&self.tools.aside).then(untouched)),
         );
         Some(pointer_when(self.aside_out(), el))
+    }
+}
+
+#[test]
+fn open_field_clears_the_face_before_the_windows_buttons() {
+    use zephium_ui::parts::{field::Hang, ground::Layout};
+
+    for width in [900., 1602. / 1.25, 1920.].map(px) {
+        let captions = width - size::caption_button() * 3.;
+        let face = face_before(captions);
+        for (kept, out) in [(0., 0.), (0., 1.), (1., 1.)] {
+            let layout = Layout {
+                window: gpui::size(width, width),
+                kept,
+                out,
+                ..Layout::default()
+            };
+            let whole = layout.well();
+            let well = layout.seen();
+            let beside = whole.right() - face.left() + size::control_m() * 2. + space::s24();
+            let right = whole.size.width - beside;
+            let half = whole.size.width / 2.;
+            for over in [None, Some((beside, half)), Some((half, right))] {
+                let hang = Hang {
+                    whole,
+                    well,
+                    beside,
+                    over,
+                    open: 1.,
+                    piece: Some(size::field_piece().0),
+                    tab: None,
+                    grown: px(0.),
+                    corners: (None, Some(captions)),
+                    right_control: Some(face.left()),
+                    ends: None,
+                };
+                let field = hang.bounds();
+                assert!(field.left() >= well.left());
+                assert!(field.right() + space::s24() <= face.left());
+                assert!(field.size.width >= size::field_narrow() / 2.);
+                assert_eq!(hang.shape().right, Some(captions));
+            }
+        }
     }
 }

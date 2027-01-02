@@ -27,7 +27,11 @@ pub(crate) mod browsing_data;
 #[allow(dead_code)]
 mod cdp;
 mod certificates;
+mod composition_queue;
+pub use composition_queue::CompositionQueue;
 mod content_filter;
+#[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+mod day_trace;
 mod escape;
 pub(crate) mod sign_in;
 pub(crate) use escape::script as escape_script;
@@ -88,7 +92,10 @@ pub(crate) mod person;
 pub(crate) use apps::{external_app_name, open_external_app};
 mod page_memory;
 mod paint;
+pub(crate) mod preview;
 mod refused_frames;
+#[cfg(all(debug_assertions, feature = "measure"))]
+pub(crate) use page_memory::sample_renderer_data;
 pub(crate) use page_memory::{main_frame_id, sample_renderers};
 #[cfg(feature = "agentic-browser")]
 #[allow(dead_code)]
@@ -161,7 +168,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment, ICoreWebView2Environment10, ICoreWebView2Environment5,
     ICoreWebView2Environment7, ICoreWebView2Environment8, ICoreWebView2Profile2,
     ICoreWebView2Settings4, ICoreWebView2Settings7, ICoreWebView2_10, ICoreWebView2_13,
-    ICoreWebView2_14, ICoreWebView2_18, ICoreWebView2_5,
+    ICoreWebView2_14, ICoreWebView2_18, ICoreWebView2_3, ICoreWebView2_5,
     COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED, COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP,
@@ -897,6 +904,13 @@ fn install_process_failure_handler(
     on_responsive: Option<Rc<dyn Fn(bool)>>,
 ) -> windows_core::Result<CrashObserver> {
     let core = webview.webview();
+    let preview = preview::find(&webview.controller()).map(|view| Rc::downgrade(&view));
+    let on_failure = move |failure| {
+        if let Some(view) = preview.as_ref().and_then(std::rc::Weak::upgrade) {
+            view.close();
+        }
+        on_failure(failure);
+    };
     let probing = Rc::new(Cell::new(false));
     let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
@@ -1103,9 +1117,8 @@ fn current_url_core(core: &ICoreWebView2) -> Option<String> {
 }
 
 pub fn enforce_navigation_pending(view: &wry::WebView) -> bool {
-    // Wry's ContentLoading guard has already hidden both the child HWND and
-    // controller. Re-drive the operation here so COM failure becomes an
-    // exact host lifecycle failure rather than best-effort presentation.
+    // The commit guard already concealed the page. Repeat the hide so a
+    // native refusal reaches the host. A picture keeps its original deadline.
     view.set_visible(false).is_ok()
 }
 
@@ -2464,10 +2477,23 @@ pub(crate) fn wait_for_browser_process_shutdown(
     obligations: Vec<BrowserProcessShutdownObligation>,
     timeout: std::time::Duration,
     controllers_closed: bool,
-    waiting_for_handles: impl FnOnce(),
+    waiting: impl Fn(crate::ShutdownMilestone),
 ) -> (bool, bool) {
     let start = std::time::Instant::now();
     let deadline = start + timeout;
+    #[cfg(feature = "check-app")]
+    let mut report = {
+        let mut last = None;
+        let waiting = &waiting;
+        move |step: &'static str, left: usize| {
+            if last != Some((step, left)) {
+                waiting(crate::ShutdownMilestone::Waiting { step, left });
+                last = Some((step, left));
+            }
+        }
+    };
+    #[cfg(feature = "check-app")]
+    report("initial child listing", obligations.len());
     let mut watches = leftover_processes::watch_children(&obligations);
     let mut priority = leftover_processes::DrainPriority::new(start, deadline, None);
     if !controllers_closed {
@@ -2475,8 +2501,35 @@ pub(crate) fn wait_for_browser_process_shutdown(
     }
     for (index, obligation) in obligations.iter().enumerate() {
         let proven = obligation.wait_for_group(deadline, || {
+            #[cfg(feature = "check-app")]
+            if priority.next_look() < deadline && std::time::Instant::now() >= priority.next_look()
+            {
+                report("priority scan", obligations.len() - index);
+            }
             priority.refresh(&obligations, &watches);
-            obligation.poll_group(Some(&mut watches[index]))
+            #[cfg(feature = "check-app")]
+            if watches[index].needs_listing() && obligation.process.has_exited() {
+                report("final child listing", 1);
+            }
+            let result = obligation.poll_group(Some(&mut watches[index]));
+            #[cfg(feature = "check-app")]
+            match result {
+                None if !obligation.process.has_exited() => {
+                    let left = obligations[index..]
+                        .iter()
+                        .filter(|o| !o.process.has_exited())
+                        .count();
+                    report("browser process exit", left);
+                }
+                None => match watches[index].remaining() {
+                    None => report("final child listing", 1),
+                    Some(0) => report("browser exit code", 1),
+                    Some(left) => report("child process exit", left),
+                },
+                Some(false) => report("invalid exit event", 1),
+                Some(true) => {}
+            }
+            result
         });
         #[cfg(feature = "native-agentic-work-lifetime-diagnostic")]
         cookie_storage_diagnostic::shutdown_wait(
@@ -2489,7 +2542,7 @@ pub(crate) fn wait_for_browser_process_shutdown(
             return (false, false);
         }
     }
-    waiting_for_handles();
+    waiting(crate::ShutdownMilestone::Handles);
     if !priority.wait(&obligations, &watches) {
         return (false, false);
     }
@@ -2749,57 +2802,121 @@ pub fn install_zoom_listener(
     Ok(ZoomRegistration { controller, token })
 }
 
-// Edge's sleeping-tabs primitive: a suspended view frees most of its
-// renderer working set and wakes on SetIsVisible(true).
-pub fn try_suspend(view: &wry::WebView, done: impl FnOnce(bool) + 'static) -> bool {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
-    use webview2_com::TrySuspendCompletedHandler;
+pub(crate) fn controller_visible(controller: &ICoreWebView2Controller) -> Option<bool> {
+    let mut visible = windows_core::BOOL::default();
+    unsafe { controller.IsVisible(&mut visible) }.ok()?;
+    Some(visible.as_bool())
+}
+
+// Each native call can run a newer layout. Return what we found before repair.
+fn confirm_hidden(
+    wanted_hidden: impl Fn() -> bool,
+    visible: impl Fn() -> Option<bool>,
+    hide: impl FnOnce() -> bool,
+) -> Option<bool> {
+    let shown = visible()?;
+    if shown && (!wanted_hidden() || !hide() || visible()?) {
+        return None;
+    }
+    wanted_hidden().then_some(shown)
+}
+
+#[cfg(test)]
+mod suspension_tests {
+    use super::{confirm_hidden, Cell};
+
+    #[test]
+    fn a_show_during_either_native_call_stops_suspension() {
+        let wanted = Cell::new(true);
+        assert_eq!(
+            confirm_hidden(
+                || wanted.get(),
+                || {
+                    wanted.set(false);
+                    Some(true)
+                },
+                || panic!("the page was selected"),
+            ),
+            None
+        );
+        wanted.set(true);
+        let visible = Cell::new(true);
+        assert_eq!(
+            confirm_hidden(
+                || wanted.get(),
+                || Some(visible.get()),
+                || {
+                    visible.set(false);
+                    wanted.set(false);
+                    true
+                },
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn suspension_needs_a_confirmed_hide_and_never_toggles_a_hidden_page() {
+        let visible = Cell::new(Some(true));
+        let read = || visible.get();
+        assert_eq!(confirm_hidden(|| true, read, || false), None);
+        assert_eq!(confirm_hidden(|| true, read, || true), None);
+        assert_eq!(
+            confirm_hidden(
+                || true,
+                read,
+                || {
+                    visible.set(Some(false));
+                    true
+                }
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            confirm_hidden(|| true, read, || panic!("already hidden")),
+            Some(false)
+        );
+        visible.set(None);
+        assert_eq!(confirm_hidden(|| true, read, || panic!("unknown")), None);
+    }
+}
+
+pub(crate) fn prepare_suspend(
+    view: &wry::WebView,
+    wanted_hidden: impl Fn() -> bool,
+) -> Option<(ICoreWebView2_3, bool)> {
     use windows_core::Interface;
     let controller = view.controller();
-    let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
-        return false;
-    };
-    let Ok(v3) = core.cast::<ICoreWebView2_3>() else {
-        return false;
-    };
+    let core = unsafe { controller.CoreWebView2() }.ok()?.cast().ok()?;
+    let shown = confirm_hidden(
+        wanted_hidden,
+        || controller_visible(&controller),
+        || !preview::defer_hide(&controller) && unsafe { controller.SetIsVisible(false) }.is_ok(),
+    )?;
+    Some((core, shown))
+}
+
+pub(crate) fn try_suspend(
+    core: ICoreWebView2_3,
+    done: impl FnOnce(Option<bool>) + 'static,
+) -> bool {
+    use webview2_com::TrySuspendCompletedHandler;
     let handler = TrySuspendCompletedHandler::create(Box::new(move |result, suspended| {
-        done(result.is_ok() && suspended);
+        done(result.is_ok().then_some(suspended));
         Ok(())
     }));
-    if let Err(e) = unsafe { v3.TrySuspend(&handler) } {
+    if let Err(e) = unsafe { core.TrySuspend(&handler) } {
         eprintln!("engine: suspend failed: {e}");
         return false;
     }
     true
 }
 
-/// Wakes a suspended view. One that stays off screen is shown and hidden:
-/// `Resume` alone leaves its page believing it is visible, so it runs at full
-/// speed and every later suspension is refused. The shell holds the view's
-/// place on screen, so nothing appears.
-pub fn resume(view: &wry::WebView) {
-    if !suspended(view) {
-        return;
-    }
-    let controller = view.controller();
-    let mut visible = windows_core::BOOL::default();
-    // SAFETY: the view keeps its controller alive, and this is its apartment.
-    unsafe {
-        if controller.IsVisible(&mut visible).is_ok()
-            && !visible.as_bool()
-            && controller.SetIsVisible(true).is_ok()
-        {
-            let _ = controller.SetIsVisible(false);
-        }
-    }
-}
-
 /// Whether WebView2 still has the view suspended.
 pub fn suspended(view: &wry::WebView) -> bool {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use windows_core::Interface;
     let mut suspended = windows_core::BOOL::default();
-    // SAFETY: as above.
+    // SAFETY: the live view owns this controller on the calling thread.
     unsafe { view.controller().CoreWebView2() }
         .and_then(|core| core.cast::<ICoreWebView2_3>())
         .and_then(|core| unsafe { core.IsSuspended(&mut suspended) })
@@ -3060,7 +3177,7 @@ mod process_exit_tests {
                 vec![obligation],
                 std::time::Duration::ZERO,
                 true,
-                || {}
+                |_| {}
             ),
             (false, false)
         );
@@ -3101,7 +3218,7 @@ mod process_exit_tests {
                 vec![shutdown],
                 std::time::Duration::ZERO,
                 true,
-                || {}
+                |_| {}
             ),
             (false, false)
         );

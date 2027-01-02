@@ -145,6 +145,7 @@ impl Run {
                 site: media::site_name(&p.url).unwrap_or_default().into(),
                 icon: self.icon(&p.url),
                 picture: None,
+                at_line: false,
                 fate: Fate::Read,
             })
             .collect();
@@ -160,6 +161,7 @@ impl Run {
                 site: media::site_name(url).unwrap_or_default().into(),
                 icon: None,
                 picture: None,
+                at_line: false,
                 fate: Fate::Failed,
             }));
         }
@@ -276,6 +278,7 @@ impl Run {
         AnswerView {
             said: None,
             stands: None,
+            made: None,
             road: None,
             card: 2.into(),
             asked: self.asked.clone().into(),

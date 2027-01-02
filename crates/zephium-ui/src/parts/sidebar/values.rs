@@ -2,20 +2,30 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    point, px, AnyElement, App, ElementId, KeyDownEvent, Pixels, Point, ScrollHandle, SharedString,
-    Window,
+    point, px, AnyElement, App, ElementId, KeyDownEvent, Pixels, Point, RenderImage, ScrollHandle,
+    SharedString, Window,
 };
 
-use crate::parts::{AppIcon, Changed, Handler, Lead, RunState};
+use crate::parts::{AppIcon, Changed, Cover, Handler, Lead, RunState};
 use crate::tokens::size;
 
-/// Which row: a workspace, or something in the open workspace.
+/// Which row: a workspace, a day before today, something in the one that is
+/// open, or what orders the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowKey {
     Workspace(u128),
+    /// A day before today, by the workspace it is kept as.
+    Day(u128),
     Item(OutlineKey),
+    /// What several things of a workspace came from.
+    Subject(u128),
+    /// The days of a month: the year times a hundred, and the month.
+    Month(u32),
+    /// Over a part of the list. Nobody stands on it.
+    Head(u8),
 }
 
 /// Fixed rows and records never share a key.
@@ -46,7 +56,11 @@ impl RowKey {
     pub(super) fn element(self, role: &[u8; 4]) -> ElementId {
         match self {
             Self::Workspace(id) => (crate::element_id(b"work", id), tag(role)).into(),
+            Self::Day(id) => (crate::element_id(b"pday", id), tag(role)).into(),
             Self::Item(key) => (key.element(b"item"), tag(role)).into(),
+            Self::Subject(id) => (crate::element_id(b"subj", id), tag(role)).into(),
+            Self::Month(n) => (ElementId::from(("month", n)), tag(role)).into(),
+            Self::Head(n) => (ElementId::from(("head", u32::from(n))), tag(role)).into(),
         }
     }
     /// What tells its row from every other for the slip under the list.
@@ -55,6 +69,9 @@ impl RowKey {
             Self::Workspace(id) => id,
             Self::Item(OutlineKey::Record(id)) => !id,
             Self::Item(OutlineKey::Slot(slot)) => slot.into(),
+            Self::Day(id) | Self::Subject(id) => id.rotate_left(1),
+            Self::Month(n) => u128::from(n) << 8,
+            Self::Head(n) => u128::from(n) << 64,
         }
     }
 }
@@ -78,6 +95,15 @@ pub struct SidebarApp {
     pub news: bool,
 }
 
+/// What came in a place somebody comes back to, in its own words.
+#[derive(Clone)]
+pub struct Told {
+    pub app: usize,
+    pub lead: Lead,
+    pub words: SharedString,
+    pub when: Option<SharedString>,
+}
+
 /// A workspace, or a group or a card in one.
 #[derive(Clone)]
 pub struct SidebarRow {
@@ -90,11 +116,20 @@ pub struct SidebarRow {
     /// The address of the page it is, to tell apart two of one name and kind.
     pub address: SharedString,
     pub lead: Lead,
+    /// Its picture. With one it is a taller row, and `about` stands under the
+    /// name.
+    pub cover: Option<Cover>,
     pub indicators: crate::parts::Indicators,
+    /// A few quiet words after the name, as many as there is room for.
+    pub about: Option<SharedString>,
+    /// The marks of what is folded away in it.
+    pub marks: Vec<Lead>,
     /// A day, a count or a time.
     pub end: Option<SharedString>,
     /// An agent that works in it, or is it.
     pub run: Option<RunState>,
+    /// Who asks there, seen instead of a mark.
+    pub asks: Option<Arc<RenderImage>>,
     /// What is open in this window.
     pub chosen: bool,
     /// Part of the canvas selection, independently of navigation.
@@ -119,9 +154,13 @@ impl SidebarRow {
             kind: "",
             address: SharedString::default(),
             lead,
+            cover: None,
             indicators: Default::default(),
+            about: None,
+            marks: Vec::new(),
             end: None,
             run: None,
+            asks: None,
             chosen: false,
             selected: false,
             strong: false,
@@ -136,8 +175,8 @@ impl SidebarRow {
     /// group while its arrow says so.
     pub(super) fn is_open(&self, current: Option<u128>) -> bool {
         match self.key {
-            RowKey::Workspace(id) => self.arrow.unwrap_or(current == Some(id)),
-            RowKey::Item(_) => self.arrow.unwrap_or(true),
+            RowKey::Workspace(id) | RowKey::Day(id) => self.arrow.unwrap_or(current == Some(id)),
+            _ => self.arrow.unwrap_or(true),
         }
     }
 
@@ -155,11 +194,19 @@ impl SidebarRow {
         }
     }
 
-    /// How many rows it takes with everything in it that shows.
-    pub(super) fn count(&self, current: Option<u128>) -> usize {
-        let mut count = 0;
-        self.walk(current, &mut |_| count += 1);
-        count
+    /// How high it is, in plain rows.
+    pub(super) fn high(&self) -> f32 {
+        match self.cover {
+            Some(_) => crate::parts::row::TALL,
+            None => 1.,
+        }
+    }
+
+    /// The same with everything in it that shows.
+    pub(super) fn whole(&self, current: Option<u128>) -> f32 {
+        let mut high = 0.;
+        self.walk(current, &mut |row| high += row.high());
+        high
     }
 }
 
@@ -169,6 +216,10 @@ pub struct SidebarModel {
     /// How wide it is, where that is not as usual.
     pub width: Option<Pixels>,
     pub apps: Vec<SidebarApp>,
+    /// They stand under the list, not over it.
+    pub apps_last: bool,
+    /// What the places they keep have to tell, under them.
+    pub told: Vec<Told>,
     pub space: SharedString,
     /// The window keeps nothing, and its sidebar says so.
     pub private: bool,
@@ -194,7 +245,11 @@ impl SidebarModel {
     /// Every row that shows, in reading order.
     pub fn keys(&self) -> Vec<RowKey> {
         let mut keys = Vec::new();
-        self.walk(&mut |row| keys.push(row.key));
+        self.walk(&mut |row| {
+            if !matches!(row.key, RowKey::Head(_)) {
+                keys.push(row.key);
+            }
+        });
         keys
     }
 
@@ -202,6 +257,17 @@ impl SidebarModel {
         fn find(rows: &[SidebarRow], key: RowKey) -> Option<&SidebarRow> {
             rows.iter()
                 .find_map(|row| (row.key == key).then_some(row).or(find(&row.inside, key)))
+        }
+        find(&self.rows, key)
+    }
+
+    /// The row that `key` lies in.
+    pub fn holder(&self, key: RowKey) -> Option<RowKey> {
+        fn find(rows: &[SidebarRow], key: RowKey) -> Option<RowKey> {
+            rows.iter().find_map(|row| {
+                let mine = row.inside.iter().any(|inside| inside.key == key);
+                mine.then_some(row.key).or_else(|| find(&row.inside, key))
+            })
         }
         find(&self.rows, key)
     }
@@ -220,18 +286,22 @@ impl SidebarModel {
     /// Scrolls `list` until the row of `key` is in sight, away from the edge
     /// rows fade at.
     pub fn reveal(&self, key: RowKey, list: &ScrollHandle) {
-        let keys = self.keys();
-        let Some(at) = keys.iter().position(|k| *k == key) else {
-            return;
-        };
+        let (mut found, mut at) = (None, 0.);
+        self.walk(&mut |row| {
+            if row.key == key {
+                found = Some((at, row.high()));
+            }
+            at += row.high();
+        });
+        let Some((at, tall)) = found else { return };
         let (row, high) = (size::row(), list.bounds().size.height);
-        let top = row * at as f32;
+        let top = row * at;
         let margin = if high >= row * 4. { row } else { px(0.) };
         let offset = -list.offset().y;
         let to = if top - margin < offset {
             top - margin
-        } else if top + row + margin > offset + high {
-            top + row + margin - high
+        } else if top + row * tall + margin > offset + high {
+            top + row * tall + margin - high
         } else {
             return;
         };
@@ -244,7 +314,12 @@ pub enum Carry {
     Task(u128),
     App(u128),
     Workspace(u128),
-    Row { id: u128, page: bool },
+    /// Everything that belongs to one subject.
+    Subject(u128),
+    Row {
+        id: u128,
+        page: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,6 +328,8 @@ pub enum Target {
     Apps,
     Workspace(u128, usize),
     After(u128),
+    /// Behind everything of a subject.
+    Behind(u128),
     Space(u128),
 }
 
@@ -262,8 +339,11 @@ impl Target {
             (Carry::Task(_), Self::Workspace(..))
             | (Carry::Row { page: true, .. }, Self::Tile(_) | Self::Apps)
             | (Carry::App(_), Self::Tile(_) | Self::Workspace(..))
-            | (Carry::Row { .. }, Self::Workspace(..) | Self::Space(_)) => true,
+            | (Carry::Row { .. } | Carry::Subject(_), Self::Workspace(..) | Self::Space(_))
+            | (Carry::Row { .. }, Self::Behind(_))
+            | (Carry::Subject(_), Self::After(_)) => true,
             (Carry::Workspace(id), Self::Workspace(other, _))
+            | (Carry::Subject(id), Self::Behind(other))
             | (Carry::Row { id, .. }, Self::After(other)) => id != other,
             _ => false,
         }
@@ -297,6 +377,10 @@ pub struct SidebarActions {
     /// A quick look at another workspace, shown while the pointer rests on it.
     pub peek: Option<PeekView>,
     pub page_peek: Option<PeekView>,
+    /// The same of a subject.
+    pub subject_peek: Option<PeekView>,
+    /// The pointer came to a pinned place, or left it.
+    pub on_app_hover: Option<Changed<(u128, bool)>>,
     pub warm: bool,
     pub preview_change: Option<Changed<(u128, bool)>>,
 }

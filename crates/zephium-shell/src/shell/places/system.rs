@@ -206,6 +206,7 @@ impl Shell {
                             .py_0()
                             .h(text::reading().line)
                             .text_size(text::reading().size)
+                            .line_height(text::reading().line)
                             .aria_label("What it knows"),
                     );
                 }

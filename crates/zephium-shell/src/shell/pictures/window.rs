@@ -35,8 +35,11 @@ pub(super) fn works(workspace: Option<(WorkspaceId, gpui::SharedString)>) -> Tas
             TaskRow {
                 fresh: true,
                 outcome: Some(Outcome {
+                    came: None,
+                    pictured: false,
                     line: "Three flats fit, two with a balcony".into(),
                     picture: None,
+                    ended_ms: None,
                     when: Some("09:12".into()),
                 }),
                 ..run(3, "Flats near Alfama", TaskState::Done, "")
@@ -148,7 +151,8 @@ pub(super) fn tell(
     shots.bench.update(|s, w, cx| {
         step(s, w, cx);
         // What the store holds has come in between.
-        if s.workspace_names().count() > 1 {
+        let life = std::env::var("ZEPHIUM_LIFE").is_ok_and(|size| !size.is_empty());
+        if !life && s.workspace_names().count() > 1 {
             let here = s.workspace().map(|w| (w, "Headphones".into()));
             s.set_tasks(works(here), cx);
         }
@@ -242,4 +246,72 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
         s.store.link.private = true;
     })?;
     shots.take("25-private")
+}
+
+/// All that has to share a small window: the agent at the right, the open
+/// field, a page that waits for an answer, and something that comes in. In
+/// both kinds of window.
+pub(super) fn narrow(shots: &mut Shots) -> anyhow::Result<()> {
+    fill(shots)?;
+    let coming = |at: u64| Downloading {
+        at: 0,
+        id: "b".into(),
+        name: "Floor plan of the whole house.pdf".into(),
+        site: "example.com".into(),
+        received: at,
+        total: Some(48_000_000),
+        got: Got::Coming,
+        insecure: false,
+    };
+    let page = shots.bench.read(|s| {
+        let page = |c: &&std::sync::Arc<crate::model::Card>| matches!(c.kind, CardKind::Page(_));
+        s.cards().iter().find(page).map(|c| c.id)
+    });
+    let page = page.ok_or_else(|| anyhow::anyhow!("no page"))?;
+    for (word, chrome) in [("mac", Chrome::Mac), ("windows", Chrome::Windows)] {
+        tell(shots, |s, _, cx| {
+            s.chrome = chrome;
+            s.keep_card(false, cx);
+            s.set_downloads(vec![coming(12_000_000)], cx);
+        })?;
+        shots.take(&format!("{word}-1-canvas"))?;
+        tell(shots, |s, w, cx| s.toggle_talk(w, cx))?;
+        shots.take(&format!("{word}-2-agent"))?;
+        tell(shots, |s, w, cx| s.open_card(page, w, cx))?;
+        let it_is_there = |s: &mut Shell, _: &mut Window, cx: &mut Context<Shell>| {
+            let state = zephium_host::contract::PageState {
+                url: "https://en.wikipedia.org/wiki/Whiplash_(2014_film)".into(),
+                ..Default::default()
+            };
+            let frame = std::sync::Arc::make_mut(&mut s.store.state);
+            let pages = std::sync::Arc::make_mut(&mut frame.pages);
+            pages.cards.insert(page, state.into());
+            cx.notify();
+        };
+        tell(shots, it_is_there)?;
+        shots.take(&format!("{word}-3-page"))?;
+        tell(shots, |s, w, cx| {
+            it_is_there(s, w, cx);
+            s.wait_on(page, w, cx)
+        })?;
+        shots.take(&format!("{word}-4-waits"))?;
+        tell(shots, |s, w, cx| {
+            s.go_back(w, cx);
+            s.new_field(w, cx);
+        })?;
+        shots.take(&format!("{word}-5-field"))?;
+        tell(shots, |s, _, cx| {
+            s.field.agent = Some(true);
+            s.suggest(cx);
+        })?;
+        shots.take(&format!("{word}-6-field-agent"))?;
+        tell(shots, |s, w, cx| {
+            s.field.agent = None;
+            s.field.close(w, cx);
+            s.toggle_talk(w, cx);
+            s.keep_card(true, cx);
+        })?;
+        shots.take(&format!("{word}-7-sidebar"))?;
+    }
+    Ok(())
 }

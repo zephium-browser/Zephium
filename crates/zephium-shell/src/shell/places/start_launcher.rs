@@ -782,7 +782,7 @@ impl Shell {
                 let about = if matches!(there.stage, Stage::Reads) {
                     "Reading the file…"
                 } else {
-                    "Bringing your things…"
+                    "Importing…"
                 };
                 let works = crate::shell::creature::at_work(RunState::Working(Turning::Going));
                 (about.to_owned(), vec![works])
@@ -814,7 +814,7 @@ impl Shell {
                 } else {
                     (
                         "This comes over. What you set up here stays as it is.".to_owned(),
-                        vec![Button::new("take-exported", "Bring")
+                        vec![Button::new("take-exported", "Import")
                             .kind(ButtonKind::Main)
                             .on_press(act(cx, |this, _, cx| this.take_exported(cx)))
                             .into_any_element()],

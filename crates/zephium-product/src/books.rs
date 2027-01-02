@@ -128,11 +128,13 @@ impl State {
         scope: Scope,
         base: Revision,
         edit: CanvasEdit,
+        by: Author,
     ) -> Result<Operation, Error> {
         let now = self.now;
         let new = matches!(
             edit,
             CanvasEdit::Note { note: None, .. }
+                | CanvasEdit::Paper(_)
                 | CanvasEdit::DropText(..)
                 | CanvasEdit::KeepNote(..)
         );
@@ -167,18 +169,15 @@ impl State {
                 let title = text
                     .lines()
                     .find(|line| !line.trim().is_empty())
-                    .unwrap_or("Note")
-                    .trim_start_matches('#')
-                    .trim()
-                    .chars()
-                    .take(100)
-                    .collect();
+                    .unwrap_or("Note");
+                let title = zephium_core::notes::name(title).chars().take(100).collect();
                 CanvasEdit::FileNote(*id, title, false)
             } else {
                 edit
             };
             let mut lib = self.library.take().ok_or(Error::Unavailable)?;
             let result = self.transact(true, |w| {
+                w.store.set_by(by);
                 let op = w.submit(scope, base, edit)?;
                 match lib.call(call, now).0 {
                     NoteResponse::Applied { .. } => Ok(op),
@@ -189,7 +188,10 @@ impl State {
             self.library = Some(lib);
             return result;
         }
-        let op = self.transact(true, |w| w.submit(scope, base, edit))?;
+        let op = self.transact(true, |w| {
+            w.store.set_by(by);
+            w.submit(scope, base, edit)
+        })?;
         if new && self.root.is_some() {
             for c in &op.changes {
                 if let Change::Resource(id) = c
@@ -286,6 +288,7 @@ impl State {
                             | NoteCall::Trash { .. }
                             | NoteCall::Restore { .. }
                             | NoteCall::Backlinks { .. }
+                            | NoteCall::OfTask { .. }
                             | NoteCall::Get { .. }
                             | NoteCall::Write { .. }
                     )

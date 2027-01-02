@@ -29,6 +29,7 @@ pub use taken::taken;
 pub use waits::{Passed, Wait};
 pub use written::{plainly, spoken, Bar, Item, Named, Row, Section, Span, Style, Words};
 
+use super::blocks::{Board, Got, Made, Planned, Want, What};
 use super::*;
 
 use std::collections::{BTreeMap, HashSet};
@@ -516,6 +517,20 @@ pub struct Answer {
     /// What the person changed by hand.
     #[serde(default, skip_serializing_if = "Hands::is_empty")]
     hands: Hands,
+    /// What it is made of on the canvas, and what was found out for that.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    made: Vec<Made>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    got: Vec<(Want, Got)>,
+    /// Parts that were announced and are not there yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    planned: Vec<Planned>,
+    /// All that was announced, in that order, after what stood there before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<Planned>,
+    /// What nobody found of the way that stands there as theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) open: Option<ways::StillOpen>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -589,6 +604,293 @@ impl Answer {
     }
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
+    }
+
+    /// The parts it is made of on the canvas.
+    pub fn made(&self) -> &[Made] {
+        &self.made
+    }
+
+    /// The first comparison in it, as much of it as a list of results shows.
+    pub(super) fn came(
+        &self,
+        outputs: Option<&BTreeMap<u16, Output>>,
+    ) -> Option<zephium_core::product::Came> {
+        use zephium_core::product::Came;
+        let text = |value: &blocks::Value| match value {
+            blocks::Value::Said { text, .. } => text.clone(),
+            blocks::Value::Sum { .. } => String::new(),
+        };
+        // What stands under each of them, without the ones nobody filled in.
+        let things = |items: &[blocks::Item], by: Vec<String>| {
+            let of = |item: &blocks::Item, name: &str| match name {
+                "Price" => text(&item.price),
+                name => {
+                    let mut facts = item.facts.iter();
+                    facts
+                        .find(|(fact, _)| fact == name)
+                        .map(|(_, value)| text(value))
+                        .unwrap_or_default()
+                }
+            };
+            let mut by = by;
+            by.retain(|name| items.iter().any(|item| !of(item, name).is_empty()));
+            let row = |item: &blocks::Item| {
+                let cells = by.iter().map(|name| of(item, name));
+                std::iter::once(item.name.clone()).chain(cells).collect()
+            };
+            let rows = items.iter().map(row).collect();
+            Came::table(
+                std::iter::once(String::new()).chain(by.clone()).collect(),
+                rows,
+            )
+        };
+        let price_first = |items: &[blocks::Item]| {
+            let facts = items.iter().flat_map(|item| &item.facts);
+            let mut by = vec!["Price".to_owned()];
+            for (name, _) in facts {
+                if !by.contains(name) {
+                    by.push(name.clone());
+                }
+            }
+            by
+        };
+        let made = self.made.iter().find_map(|made| match &made.what {
+            What::Compare(all) => {
+                let by = all.by.iter().map(|by| by.name.clone());
+                things(&all.items, by.collect())
+            }
+            What::Choose(all) => things(&all.items, price_first(&all.items)),
+            What::Set(all) | What::Costs(all) => things(&all.items, price_first(&all.items)),
+            _ => None,
+        });
+        made.or_else(|| {
+            self.blocks.iter().find_map(|block| match &block.part {
+                Part::Table { columns, .. } => match outputs?.get(&block.id)? {
+                    Output::Table(rows, _) => Came::table(columns.clone(), rows.clone()),
+                    _ => None,
+                },
+                Part::Written {
+                    section: Section::Grid { columns, rows, .. },
+                } => {
+                    let row = |row: &written::Row| row.cells.iter().map(|c| spoken(c)).collect();
+                    Came::table(columns.clone(), rows.iter().map(row).collect())
+                }
+                _ => None,
+            })
+        })
+    }
+
+    /// What the app found out for them.
+    pub fn got(&self) -> &[(Want, Got)] {
+        &self.got
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty() && self.made.is_empty()
+    }
+
+    /// Whether there is anything of it to see: what was announced stands
+    /// there by its name before any of it has come.
+    pub fn is_seen(&self) -> bool {
+        !self.is_empty() || !self.planned.is_empty()
+    }
+
+    /// Whether something stands there that is more than a control.
+    pub(super) fn shows(&self) -> bool {
+        let shown = |b: &Block| !matches!(b.part, Part::Control { .. });
+        let made = |m: &Made| !matches!(m.what, What::Control(_));
+        self.blocks.iter().any(shown) || self.made.iter().any(made)
+    }
+
+    /// Puts a part up, in the place of the one of that name.
+    pub(super) fn put_up(&mut self, made: Made) -> Result<()> {
+        const MOST: usize = 16;
+        if let Some(old) = self.made.iter_mut().find(|m| m.id == made.id) {
+            *old = made;
+            return Ok(());
+        }
+        require(self.made.len() < MOST)?;
+        // It may stand there under another name than it was announced.
+        let block = made.what.name();
+        let same = |p: &Planned| p.id == made.id;
+        let at = self.planned.iter().position(same);
+        let at = at.or_else(|| self.planned.iter().position(|p| p.block == block));
+        if let Some(was) = at.map(|at| self.planned.remove(at))
+            && let Some(one) = self.order.iter_mut().find(|p| p.id == was.id)
+        {
+            one.id.clone_from(&made.id);
+        }
+        // What they came for stands first, however late it is there.
+        let rank = |id: &str| self.order.iter().position(|p| p.id == id);
+        let after = |m: &Made| rank(&made.id).is_some_and(|own| rank(&m.id) > Some(own));
+        let at = self.made.iter().position(after);
+        self.made.insert(at.unwrap_or(self.made.len()), made);
+        Ok(())
+    }
+
+    /// Takes a part away. What said more of it stands by itself from then on.
+    pub(super) fn take_down(&mut self, id: &str) -> bool {
+        let many = self.made.len();
+        self.made.retain(|m| m.id != id);
+        for made in &mut self.made {
+            if made.of.split('.').next() == Some(id) {
+                made.of.clear();
+            }
+        }
+        self.made.len() < many
+    }
+
+    pub(super) fn plan(&mut self, planned: Vec<Planned>) {
+        let there = |p: &Planned| self.made.iter().any(|m| m.id == p.id);
+        self.planned = planned.into_iter().filter(|p| !there(p)).collect();
+        let stands = self.made.iter().map(|made| {
+            let was = self.order.iter().find(|p| p.id == made.id);
+            was.cloned().unwrap_or_else(|| Planned {
+                id: made.id.clone(),
+                ..Planned::default()
+            })
+        });
+        self.order = stands.chain(self.planned.iter().cloned()).collect();
+    }
+
+    /// In which order all of it stands.
+    pub fn order(&self) -> &[Planned] {
+        &self.order
+    }
+
+    /// What is still open of it, as the app says it under the words.
+    pub fn still_open(&self) -> Option<String> {
+        self.open.as_ref().map(ways::StillOpen::line)
+    }
+
+    /// What was announced as `id` stands in `other`.
+    pub(super) fn expect_no(&mut self, id: &str, other: &str) {
+        self.planned
+            .retain(|p| p.id == other || p.id != blocks::key(id) && p.block != "weather");
+    }
+
+    /// What was announced and is still to come.
+    pub fn planned(&self) -> &[Planned] {
+        &self.planned
+    }
+
+    /// Takes out what can be moved and moves nothing.
+    pub(super) fn drop_loose_controls(&mut self) {
+        let loose = |m: &Made| {
+            matches!(m.what, blocks::What::Control(_))
+                && !self.made.iter().any(|other| other.hangs_on(&m.id))
+        };
+        let loose: Vec<_> = self.made.iter().filter(|m| loose(m)).collect();
+        let loose: Vec<_> = loose.into_iter().map(|m| m.id.clone()).collect();
+        if loose.len() < self.made.len() {
+            self.made.retain(|m| !loose.contains(&m.id));
+        }
+    }
+
+    /// Settles on another of those there are to choose from.
+    pub(super) fn take(&mut self, id: &str, at: usize) {
+        if let Some(made) = self.made.iter_mut().find(|made| made.id == id) {
+            made.turn(&blocks::Turn::Take(at));
+        }
+    }
+
+    /// The parts as they stood at some time before.
+    pub(super) fn put_back(&mut self, made: Vec<Made>) {
+        self.made = made;
+    }
+
+    /// What stood there before it was put up once more, and is not said now, is
+    /// still so: what was told of each, and whoever could be taken with a price.
+    pub(super) fn add_from(&mut self, had: &[Made], sources: &[Source]) {
+        const ROWS: usize = 5;
+        const ITEMS: usize = 4;
+        let is_named = |name: &str| sources.iter().any(|source| source.says_name(name));
+        for made in &mut self.made {
+            let Some(had) = had.iter().find(|had| had.id == made.id) else {
+                continue;
+            };
+            let calls = blocks::Calls::of(made.items(), had.items());
+            for had in had.items() {
+                let facts = had.facts.iter().map(|(fact, said)| (calls.now(fact), said));
+                let facts: Vec<_> = facts.map(|(fact, said)| (fact, said.clone())).collect();
+                let mut items = made.items_mut().iter_mut();
+                if let Some(item) = items.find(|item| item.name == had.name) {
+                    for (fact, said) in facts {
+                        let is_it = |(had, _): &(String, _)| blocks::key(had) == blocks::key(&fact);
+                        if !item.facts.iter().any(is_it) {
+                            item.facts.push((fact, said));
+                        }
+                    }
+                    continue;
+                }
+                let items = match &mut made.what {
+                    What::Compare(compare) => &mut compare.items,
+                    What::Choose(choose) => &mut choose.items,
+                    _ => continue,
+                };
+                if items.len() < ITEMS && !had.price.is_empty() && is_named(&had.name) {
+                    let facts = facts.into_iter().collect();
+                    items.push(blocks::Item {
+                        facts,
+                        ..had.clone()
+                    });
+                }
+            }
+            if let (What::Compare(now), What::Compare(had)) = (&mut made.what, &had.what) {
+                for measure in &had.by {
+                    let key = blocks::key(&calls.now(&measure.name));
+                    let is_there = now.by.iter().any(|by| blocks::key(&by.name) == key);
+                    if !is_there && now.by.len() < ROWS {
+                        now.by.push(measure.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes a line away that tells nothing of this one: "Harbour Hotel: Quiet".
+    pub(super) fn drop_line(&mut self, line: &str) {
+        let Some((name, called)) = line.rsplit_once(": ") else {
+            return;
+        };
+        let items = self.made.iter_mut().flat_map(|made| made.items_mut());
+        for item in items.filter(|item| item.name == name.trim()) {
+            let is_it = |fact: &str| blocks::key(fact) == blocks::key(called);
+            item.facts.retain(|(fact, _)| !is_it(fact));
+        }
+    }
+
+    /// A reason that does not hold is none.
+    pub(super) fn unsay(&mut self, block: &str, name: &str) {
+        let made = self.made.iter_mut().filter(|made| made.id == block);
+        for item in made.flat_map(Made::items_mut) {
+            item.all_mut(&mut |item| {
+                if item.name == name {
+                    item.why.clear();
+                }
+            });
+        }
+    }
+
+    pub(super) fn take_in(&mut self, want: Want, got: Got) {
+        const MOST: usize = 96;
+        let has_room = self.got.len() < MOST;
+        match self.got.iter_mut().find(|(had, _)| *had == want) {
+            // Somebody else may know it after all.
+            Some((_, had @ Got::Nothing)) => *had = got,
+            None if has_room => self.got.push((want, got)),
+            _ => {}
+        }
+    }
+
+    pub(super) fn board(&self, works: bool) -> Board<'_> {
+        Board {
+            made: &self.made,
+            got: &self.got,
+            language: self.language(),
+            works,
+        }
     }
 
     /// What the lead wrote, in its order, after the parts it worked out.

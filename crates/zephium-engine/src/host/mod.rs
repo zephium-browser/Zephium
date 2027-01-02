@@ -269,6 +269,12 @@ struct ObservedView {
     suspend_deadline: Option<crate::platform::imp::ContentPolicyTimeout>,
     #[cfg(target_os = "windows")]
     suspend_attempt: Option<Arc<discard::SuspendAttempt>>,
+    #[cfg(windows)]
+    preview: Rc<crate::platform::imp::preview::Preview>,
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    last_show: Rc<Cell<Option<&'static str>>>,
+    #[cfg(all(windows, debug_assertions, feature = "measure"))]
+    last_suspend: Cell<Option<(bool, bool)>>,
     #[cfg(target_os = "windows")]
     results_capture: Option<Rc<crate::platform::imp::tab_preview::ResultsCapture>>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -444,6 +450,8 @@ impl Drop for ObservedView {
                 &crate::platform::imp::native_webview(&self.view),
             );
         }
+        #[cfg(windows)]
+        self.preview.close();
         self.event_permit.revoke();
         self.navigation.revoke();
         #[cfg(windows)]
@@ -491,6 +499,7 @@ impl ObservedView {
     #[cfg(target_os = "windows")]
     fn close_explicit(mut self) -> (Option<OwnedWindowsCleanupDebt>, bool) {
         use wry::WebViewExtWindows;
+        self.preview.close();
         self.event_permit.revoke();
         self.navigation.revoke();
         self.tracks.pending.clear();
@@ -815,7 +824,7 @@ pub(crate) struct EngineHost {
     suspending: std::collections::HashSet<ItemId>,
     #[cfg(target_os = "windows")]
     suspend_failed: std::collections::HashSet<ItemId>,
-    // A refused view's one retry.
+    // At most one retry timer per hidden view.
     #[cfg(target_os = "windows")]
     suspend_retries: HashMap<ItemId, discard::SuspendRetry>,
     #[cfg(target_os = "windows")]

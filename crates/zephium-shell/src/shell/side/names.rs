@@ -155,8 +155,8 @@ impl Shell {
         if w.day.is_some() && self.store.link.private {
             return self.tr("Private").into();
         }
-        if self.is_day(w.day.is_some()) {
-            return self.tr("Today").into();
+        if let Some(day) = w.day {
+            return self.day_called(day);
         }
         if !w.name.is_empty() {
             return w.name.clone().into();
@@ -204,6 +204,7 @@ impl Shell {
                         .py_0()
                         .h(text::body().line)
                         .text_size(text::body().size)
+                        .line_height(text::body().line)
                         .aria_label(match what {
                             Renaming::Item(_) => "Card name",
                             Renaming::Workspace(_) => "Workspace name",

@@ -19,6 +19,7 @@ license = "MPL-2.0"
 [workspace.dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.24" }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24" }
+zephium-atlas = { path = "crates/zephium-atlas", version = "=0.1.0" }
 zephium-canvas-model = { path = "crates/zephium-canvas-model", version = "=0.1.0" }
 zephium-search = { path = "crates/zephium-search", version = "=0.1.0" }
 zephium-workflows = { path = "crates/zephium-workflows", version = "=0.1.0" }
@@ -39,6 +40,7 @@ zephium-account = { path = "crates/zephium-account", version = "=0.1.0" }
 zephium-core = { path = "crates/zephium-core", version = "=0.1.0" }
 zephium-credentials = { path = "crates/zephium-credentials", version = "=0.1.0" }
 zephium-host = { path = "crates/zephium-host", version = "=0.1.0" }
+zephium-known = { path = "crates/zephium-known", version = "=0.1.0" }
 zephium-updater = { path = "crates/zephium-updater", version = "=0.1.0" }
 zephium-engine = { path = "crates/zephium-engine", version = "=0.1.0" }
 zephium-find = { path = "crates/zephium-find", version = "=0.1.0" }

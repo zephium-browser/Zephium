@@ -131,6 +131,11 @@ pub(crate) async fn start(
             params["threadId"] = json!(id);
             "thread/fork"
         }
+        Launch::ForkAt { native, point } => {
+            params["threadId"] = json!(native);
+            params["lastTurnId"] = json!(point);
+            "thread/fork"
+        }
     };
     if !matches!(spec.launch, Launch::New { .. }) {
         params["excludeTurns"] = json!(true);
@@ -154,17 +159,34 @@ pub(crate) async fn start(
         .as_str()
         .map(|s| cap(s, 512))
         .or_else(|| spec.model.clone());
+    d.caps = able(&list, d.model.as_deref()).can;
+    d.optional(link, "account/rateLimits/read", json!({}), Optional::Limits)
+        .await?;
+    let folders = json!({"cwds":[spec.folder]});
+    d.optional(link, "skills/list", folders, Optional::Skills)
+        .await
+}
+
+fn efforts(model: &V) -> Vec<String> {
+    let each = arr(&model["supportedReasoningEfforts"]).take(16);
+    each.filter_map(|e| e["reasoningEffort"].as_str().map(|s| cap(s, 64)))
+        .collect()
+}
+
+/// What it can do, by its list of models and the one that is to be used.
+pub(crate) fn able(list: &V, model: Option<&str>) -> Able {
     let models: Vec<_> = arr(&list["data"]).take(100).collect();
-    let selected = models
-        .iter()
-        .find(|m| m["model"].as_str() == d.model.as_deref())
-        .or_else(|| models.iter().find(|m| m["isDefault"] == true));
-    d.caps = Capabilities {
+    let named = models.iter().find(|m| m["model"].as_str() == model);
+    let own = || models.iter().find(|m| m["isDefault"] == true);
+    let selected = named.or_else(own);
+    let can = Capabilities {
         steer: true,
         plan_mode: true,
         fork: true,
         images: selected.is_none_or(|m| arr(&m["inputModalities"]).any(|v| v == "image")),
         resume_after_restart: true,
+        compact: true,
+        rewind: true,
         modes: vec![
             mode("ask", "Ask"),
             mode("edits", "Edits"),
@@ -172,21 +194,21 @@ pub(crate) async fn start(
             mode("read_only", "Read only"),
             mode("full_access", "Full access"),
         ],
-        efforts: selected
-            .into_iter()
-            .flat_map(|m| arr(&m["supportedReasoningEfforts"]))
-            .take(16)
-            .filter_map(|e| e["reasoningEffort"].as_str().map(|s| cap(s, 64)))
-            .collect(),
+        efforts: selected.map(|m| efforts(m)).unwrap_or_default(),
         models: models
-            .into_iter()
+            .iter()
             .map(|m| ModelChoice {
                 id: cap(s(m, "model"), 512),
                 label: cap(s(m, "displayName"), 512),
+                about: cap(s(m, "description"), 512),
+                efforts: efforts(m),
             })
             .collect(),
     };
-    Ok(())
+    Able {
+        can,
+        model: selected.map(|m| cap(s(m, "model"), 512)),
+    }
 }
 pub(crate) async fn history(
     link: &mut Link,
@@ -222,6 +244,7 @@ pub(crate) async fn history(
                 _ => ItemStatus::Done,
             },
             body: body(value),
+            parent: None,
         };
         bytes += serde_json::to_vec(&item)
             .map_err(|_| Failure::Protocol)?
@@ -315,6 +338,17 @@ pub(crate) fn body(v: &V) -> ItemBody {
         "webSearch" => ItemBody::Search {
             query: field(&v["query"], TOOL_INPUT),
         },
+        "contextCompaction" => ItemBody::Notice {
+            level: Level::Info,
+            text: SUMMED_UP.into(),
+        },
+        "imageView" | "imageGeneration" => ItemBody::Tool {
+            server: None,
+            name: field(&v["type"], 256),
+            input: field(v.get("path").unwrap_or(&v["revisedPrompt"]), TOOL_INPUT),
+            result: String::new(),
+            error: !v["failure"].is_null(),
+        },
         "plan" => ItemBody::Plan {
             entries: vec![PlanEntry {
                 text: field(&v["text"], TEXT),
@@ -338,8 +372,13 @@ pub(crate) async fn receive(
 ) -> Result<Vec<SessionEvent>, Failure> {
     let method = s(v, "method");
     let p = &v["params"];
+    let mut under = None;
     if p.get("threadId").is_some() && p["threadId"] != d.native.0 {
-        return Ok(vec![]);
+        under = d.children.get(s(p, "threadId")).cloned();
+        // Of a sub-agent: what it does, and what it asks the person.
+        if under.is_none() || !(method.starts_with("item/") || method == "serverRequest/resolved") {
+            return Ok(vec![]);
+        }
     }
     if v.get("id").is_some() && !method.is_empty() {
         return request(d, link, v, method, p).await;
@@ -358,6 +397,10 @@ pub(crate) async fn receive(
                 return Ok(vec![]);
             }
 
+            if let Some(turn) = d.turn.clone() {
+                let point = turn.0.clone();
+                d.facts.push(Known::Point { turn, point });
+            }
             return Ok(d.end(match s(&p["turn"], "status") {
                 "completed" => TurnOutcome::Completed,
                 "interrupted" => TurnOutcome::Interrupted,
@@ -393,7 +436,29 @@ pub(crate) async fn receive(
                     d.user_inputs.remove(s(i, "clientId"));
                 }
             }
-            let item = d.item(id.clone(), normalized, status);
+            // What a sub-agent was told is not something the person said.
+            if under.is_some() && i["type"] == "userMessage" {
+                return Ok(vec![]);
+            }
+            children(d, i, &id);
+            let done = method == "item/completed";
+            let mut item = d.item(id.clone(), normalized, status);
+            if let SessionEvent::Item(item) = &mut item {
+                item.parent = under.clone().map(Box::new);
+            }
+            if done {
+                let blocks = i["result"].get("content").unwrap_or(&i["contentItems"]);
+                d.facts.extend(crate::pictures::found(&id.0, blocks));
+                let path = i["path"].as_str().or(i["savedPath"].as_str());
+                if matches!(s(i, "type"), "imageView" | "imageGeneration") {
+                    let folder = d.folder.clone();
+                    d.facts
+                        .extend(path.and_then(|p| crate::pictures::file(&id.0, p, &folder)));
+                }
+                if i["type"] == "contextCompaction" {
+                    d.facts.push(Known::Compacted);
+                }
+            }
             if method == "item/completed"
                 && d.turn.as_ref().is_some_and(|t| p["turnId"] == t.0)
                 && !d.requests.contains_key(&RequestId(format!("s:{}", id.0)))
@@ -427,6 +492,19 @@ pub(crate) async fn receive(
                 field(&p["delta"], TEXT)
             },
         },
+        "item/reasoning/summaryPartAdded" => {
+            if p["summaryIndex"].as_u64().unwrap_or(0) == 0 {
+                return Ok(vec![]);
+            }
+            SessionEvent::Delta {
+                item: ItemId(ident(&p["itemId"])?),
+                append: "\n\n".into(),
+            }
+        }
+        "account/rateLimits/updated" => {
+            merge_limits(d, &p["rateLimits"]);
+            return Ok(vec![]);
+        }
         "turn/plan/updated" => d.item(
             ItemId(format!("plan-{}", ident(&p["turnId"])?)),
             plan(&p["plan"], "step"),
@@ -438,6 +516,17 @@ pub(crate) async fn receive(
         },
         "thread/tokenUsage/updated" => {
             let u = &p["tokenUsage"];
+            let last = &u["last"];
+            let count = |key| last[key].as_u64().unwrap_or(0);
+            if last["inputTokens"].is_u64() {
+                d.facts.push(Known::Spent {
+                    input: count("inputTokens"),
+                    cached: count("cachedInputTokens"),
+                    output: count("outputTokens"),
+                    reasoning: count("reasoningOutputTokens"),
+                    duration_ms: None,
+                });
+            }
             usage(
                 u["total"]["inputTokens"].as_u64().unwrap_or(0),
                 u["total"]["outputTokens"].as_u64().unwrap_or(0),
@@ -483,6 +572,78 @@ pub(crate) async fn receive(
         }
     };
     Ok(vec![event])
+}
+pub(crate) const SUMMED_UP: &str = "The earlier talk was summed up to make room.";
+/// Remembers which threads a sub-agent item speaks of.
+fn children(d: &mut Driver, item: &V, id: &ItemId) {
+    let threads = arr(&item["receiverThreadIds"]).chain([&item["agentThreadId"]]);
+    for thread in threads.filter_map(|t| ident(t).ok()) {
+        if d.children.len() < 64 && thread != d.native.0 {
+            d.children.entry(thread).or_insert_with(|| id.clone());
+        }
+    }
+}
+fn merge_limits(d: &mut Driver, told: &V) {
+    let mut changed = false;
+    for name in ["primary", "secondary"] {
+        let window = &told[name];
+        let Some(used) = window["usedPercent"].as_u64() else {
+            continue;
+        };
+        let limit = Limit {
+            name: name.into(),
+            used_percent: Some(used.min(100) as u8),
+            resets_at: window["resetsAt"].as_i64(),
+            window_minutes: window["windowDurationMins"].as_u64(),
+        };
+        d.limits.retain(|l| l.name != name);
+        d.limits.push(limit);
+        changed = true;
+    }
+    if changed {
+        d.facts.push(Known::Limits(d.limits.clone()));
+    }
+}
+/// The reply to something that was asked for and can be done without.
+pub(crate) fn optional(d: &mut Driver, what: Optional, v: &V) -> Vec<SessionEvent> {
+    let result = v.get("result").filter(|_| v.get("error").is_none());
+    let mut events = vec![];
+    match (what, result) {
+        (Optional::Limits, Some(result)) => merge_limits(d, &result["rateLimits"]),
+        (Optional::Skills, Some(result)) => {
+            let skills = arr(&result["data"])
+                .flat_map(|e| arr(&e["skills"]))
+                .filter(|k| k["enabled"] != false && !s(k, "name").is_empty())
+                .take(OFFERS)
+                .map(|k| Offer {
+                    name: cap(s(k, "name"), 128),
+                    about: cap(
+                        k["shortDescription"]
+                            .as_str()
+                            .unwrap_or(s(k, "description")),
+                        240,
+                    ),
+                    skill: true,
+                })
+                .collect();
+            d.facts.push(Known::Offered(skills));
+        }
+        (Optional::Compact, None) => {
+            d.caps.compact = false;
+            events.push(d.started());
+            events.push(d.item(
+                ItemId(ulid::Ulid::new().to_string()),
+                ItemBody::Notice {
+                    level: Level::Info,
+                    text: "This version can't sum up the talk when asked.".into(),
+                },
+                ItemStatus::Done,
+            ));
+        }
+        _ => {}
+    }
+    events.extend(d.facts.drain(..).map(SessionEvent::Known));
+    events
 }
 /// A question it asks with its words and goes on, waiting or not. Nothing on
 /// the wire is open for it: the answer is said into the turn.

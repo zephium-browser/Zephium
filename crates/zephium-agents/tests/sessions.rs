@@ -1818,3 +1818,241 @@ async fn killing_the_owner_also_closes_a_live_descendant_listener() {
     .await
     .unwrap();
 }
+
+/// Plays one turn and gives back all that was told until it ended.
+async fn told(f: &mut Fixture) -> Vec<SessionEvent> {
+    let mut all = vec![];
+    loop {
+        let event = f.next().await;
+        if let SessionEvent::State(State::Failed(reason)) = &event {
+            panic!("failed: {reason:?}")
+        }
+        let ended = matches!(event, SessionEvent::TurnEnded { .. });
+        all.push(event);
+        if ended {
+            // What is said of a turn comes right after it.
+            while let Ok(Some(HostEvent::Session { event, .. })) =
+                tokio::time::timeout(Duration::from_millis(300), f.events.recv()).await
+            {
+                all.push(event);
+            }
+            return all;
+        }
+    }
+}
+fn known(all: &[SessionEvent]) -> Vec<&Known> {
+    all.iter()
+        .filter_map(|e| match e {
+            SessionEvent::Known(k) => Some(k),
+            _ => None,
+        })
+        .collect()
+}
+#[tokio::test]
+async fn claude_goes_on_past_what_it_cannot_be_answered_and_tells_of_itself() {
+    let start = CLAUDE
+        .split_once("{\"emit\":{\"type\":\"system\"")
+        .unwrap()
+        .0;
+    let start = start.replace(
+        r#""models":[]"#,
+        r#""models":[],"commands":[{"name":"review","description":"Look over changes"},{"name":""},7]"#,
+    );
+    let rest = [
+        r#"{"emit":{"type":"control_request","request_id":"new","request":{"subtype":"something_new"}}}"#,
+        r#"{"read":{"/type":"control_response","/response/subtype":"error","/response/request_id":"new"}}"#,
+        r#"{"emit":{"type":"control_request","request":{}}}"#,
+        r#"{"emit":{"type":"control_response","response":{"subtype":"error","request_id":"other"}}}"#,
+        r#"{"emit":{"type":"something_new"}}"#,
+        r#"{"emit":{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.5,"resetsAt":1800000000}}}"#,
+        r#"{"emit":{"type":"system","subtype":"compact_boundary"}}"#,
+        r#"{"emit":{"type":"assistant","uuid":"u1","message":{"id":"m","content":[{"type":"tool_use","id":"task","name":"Task","input":{"description":"look"}}]}}}"#,
+        r#"{"emit":{"type":"assistant","parent_tool_use_id":"task","message":{"id":"s","content":[{"type":"tool_use","id":"inner","name":"Bash","input":{"command":"ls"}}]}}}"#,
+        r#"{"emit":{"type":"user","parent_tool_use_id":"task","message":{"content":[{"type":"tool_result","tool_use_id":"inner","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"image","source":{"type":"base64","media_type":"text/html","data":"AAAA"}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"not base64"}}]}]}}}"#,
+        r#"{"emit":{"type":"result","subtype":"success","usage":{"input_tokens":3,"output_tokens":4},"duration_ms":9}}"#,
+    ];
+    let script = format!("{start}{}\n", rest.join("\n"));
+    let mut f = Fixture::new(Provider::Claude, &script);
+    f.start().await;
+    f.host.focus(Some(&f.id));
+    f.send();
+    let all = told(&mut f).await;
+    let facts = known(&all);
+    assert!(facts.contains(&&Known::Compacted));
+    assert!(facts
+        .iter()
+        .any(|k| matches!(k, Known::Point { point, .. } if point == "u1")));
+    assert!(facts
+        .iter()
+        .any(|k| matches!(k, Known::Limits(l) if l[0].used_percent == Some(50))));
+    // Of the three pictures one is a picture.
+    assert!(facts
+        .iter()
+        .any(|k| matches!(k, Known::Pictures { pictures, .. } if pictures.len() == 1)));
+    let inner = f.host.items(&f.id, None, 32);
+    let inner = inner.iter().find(|i| i.id.0 == "inner").unwrap();
+    assert_eq!(inner.parent.as_deref(), Some(&ItemId("task".into())));
+    f.host.stop(&f.id).await;
+}
+#[tokio::test]
+async fn codex_takes_a_refusal_of_what_is_not_needed_as_cannot() {
+    let start = CODEX
+        .split_once("{\"read\":{\"/method\":\"turn/start\"")
+        .unwrap()
+        .0;
+    let rest = [
+        r#"{"read":{"/method":"account/rateLimits/read"},"error":{"code":-32601,"message":"unknown method"}}"#,
+        r#"{"read":{"/method":"skills/list"},"reply":{"data":[{"skills":[{"name":"notes","description":"Keep notes"},{"name":"off","enabled":false},{"description":"nameless"}]}]}}"#,
+        r#"{"read":{"/method":"thread/compact/start"},"error":{"code":-32601,"message":"unknown method"}}"#,
+        r#"{"read":{"/method":"turn/start"},"reply":{"turn":{"id":"turn"}}}"#,
+        r#"{"emit":{"method":"turn/started","params":{"threadId":"native","turn":{"id":"turn"}}}}"#,
+        r#"{"emit":{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":400,"windowDurationMins":300},"secondary":{}}}}}"#,
+        r#"{"emit":{"method":"something/new","params":{"threadId":"native"}}}"#,
+        r#"{"emit":{"method":"item/completed","params":{"threadId":"native","turnId":"turn","item":{"id":"sub","type":"collabAgentToolCall","tool":"spawnAgent","receiverThreadIds":["child"]}}}}"#,
+        r#"{"emit":{"method":"item/completed","params":{"threadId":"stranger","item":{"id":"x","type":"agentMessage","text":"not ours"}}}}"#,
+        r#"{"emit":{"method":"item/completed","params":{"threadId":"child","turnId":"c","item":{"id":"inner","type":"agentMessage","text":"found it"}}}}"#,
+        r#"{"emit":{"method":"turn/completed","params":{"threadId":"native","turn":{"id":"turn","status":"completed"}}}}"#,
+    ];
+    let script = format!("{start}{}\n", rest.join("\n"));
+    let mut f = Fixture::new(Provider::Codex, &script);
+    f.start().await;
+    f.host.focus(Some(&f.id));
+    assert_eq!(f.host.compact(&f.id), Ok(None));
+    // It says that it can't, and goes on.
+    loop {
+        match f.next().await {
+            SessionEvent::Started { capabilities, .. } if !capabilities.compact => break,
+            SessionEvent::State(State::Failed(reason)) => panic!("failed: {reason:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(f.host.compact(&f.id), Err(SessionRefusal::Invalid));
+    f.send();
+    let all = told(&mut f).await;
+    assert!(known(&all)
+        .iter()
+        .any(|k| matches!(k, Known::Limits(l) if l.len() == 1 && l[0].used_percent == Some(100))));
+    let items = f.host.items(&f.id, None, 32);
+    assert!(items.iter().all(|i| i.id.0 != "x"));
+    let inner = items.iter().find(|i| i.id.0 == "inner").unwrap();
+    assert_eq!(inner.parent.as_deref(), Some(&ItemId("sub".into())));
+    f.host.stop(&f.id).await;
+}
+
+#[tokio::test]
+async fn a_program_says_its_models_before_anything_is_said_to_it() {
+    let asked = async |provider: Provider, script: &str| {
+        let f = Fixture::new(provider.clone(), script);
+        let config = NativeConfig {
+            codex: Some(f.program.clone()),
+            claude: Some(f.program.clone()),
+            ..Default::default()
+        };
+        able(&config, &provider).await.unwrap()
+    };
+    let named = |able: &Able| {
+        let each = able.can.models.iter();
+        let each = each.map(|m| (m.id.clone(), m.label.clone(), m.about.clone()));
+        each.collect::<Vec<_>>()
+    };
+    let is = |id: &str, label: &str, about: &str| (id.into(), label.into(), about.into());
+    // The scripts hold nothing beyond this: a talk that began would fail.
+    let codex = r#"{"read":{"/method":"initialize"},"reply":{"userAgent":"fixture"}}
+{"read":{"/method":"initialized"}}
+{"read":{"/method":"model/list"},"reply":{"data":[{"model":"one","displayName":"One","description":"Quick","supportedReasoningEfforts":[{"reasoningEffort":"low"}]},{"model":"two","displayName":"Two","isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}]}}
+{"read":{"/method":"config/read"},"reply":{"config":{"model":null}}}"#;
+    let told = asked(Provider::Codex, codex).await;
+    assert_eq!(
+        named(&told),
+        [is("one", "One", "Quick"), is("two", "Two", "")]
+    );
+    assert_eq!(told.model.as_deref(), Some("two"));
+    assert_eq!(told.can.efforts, ["low", "high"]);
+    assert_eq!(told.can.models[0].efforts, ["low"]);
+    let claude = r#"{"read":{"/request/subtype":"initialize"},"emit":{"type":"control_response","response":{"subtype":"success","request_id":"z1","response":{"models":[{"value":"default","displayName":"Default","description":"Two · For most work"},{"value":"one","displayName":"One","description":"Quick"}]}}}}"#;
+    let told = asked(Provider::Claude, claude).await;
+    let all = [
+        is("default", "Default", "Two · For most work"),
+        is("one", "One", "Quick"),
+    ];
+    assert_eq!(named(&told), all);
+    assert_eq!(told.model.as_deref(), Some("default"));
+}
+
+#[tokio::test]
+async fn one_that_nobody_is_signed_in_to_is_not_asked() {
+    for provider in [Provider::Codex, Provider::Claude] {
+        // It has no script, so it could not even begin.
+        let f = Fixture::new(provider.clone(), "");
+        fs::remove_file(f.program.with_extension("jsonl")).unwrap();
+        fs::write(f.program.with_extension("out"), "").unwrap();
+        let config = NativeConfig {
+            codex: Some(f.program.clone()),
+            claude: Some(f.program.clone()),
+            ..Default::default()
+        };
+        assert_eq!(able(&config, &provider).await, Err(Failure::SignedOut));
+    }
+}
+
+#[tokio::test]
+async fn a_person_signs_in_with_the_program_itself() {
+    let signed = |f: &Fixture| f.program.with_extension("signed").exists();
+    // Nobody is signed in, and one that ran out while it still says so.
+    for out in [true, false] {
+        let f = Fixture::new(Provider::Claude, "");
+        if out {
+            fs::write(f.program.with_extension("out"), "").unwrap();
+        }
+        let (page, named) = tokio::sync::oneshot::channel();
+        let done = f.host.sign_in(Provider::Claude, page).await;
+        assert_eq!((done, signed(&f)), (Ok(()), true));
+        // It opens the page itself.
+        assert!(named.await.is_err());
+        let status = f.host.provider_status(&Provider::Claude).await.unwrap();
+        assert!(matches!(status.signed_in, SignedIn::Yes(_)));
+    }
+    let f = Fixture::new(Provider::Claude, "");
+    fs::write(f.program.with_extension("refuses"), "").unwrap();
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let done = f.host.sign_in(Provider::Claude, page).await;
+    assert_eq!((done, signed(&f)), (Err(Failure::SignedOut), false));
+
+    // One that only works in a terminal says so, ends well and did nothing.
+    let f = Fixture::new(Provider::Claude, "");
+    for mark in ["out", "asks"] {
+        fs::write(f.program.with_extension(mark), "").unwrap();
+    }
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let began = std::time::Instant::now();
+    let done = f.host.sign_in(Provider::Claude, page).await;
+    assert_eq!((done, signed(&f)), (Err(Failure::SignedOut), false));
+    assert!(began.elapsed() < Duration::from_secs(15));
+
+    // One whose page nobody ends is waited for, until the person lets go.
+    let f = Fixture::new(Provider::Claude, "");
+    for mark in ["out", "stays"] {
+        fs::write(f.program.with_extension(mark), "").unwrap();
+    }
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let waits = f.host.sign_in(Provider::Claude, page);
+    let waits = tokio::time::timeout(Duration::from_secs(3), waits).await;
+    assert!(waits.is_err());
+    // It can be begun again at once.
+    fs::remove_file(f.program.with_extension("stays")).unwrap();
+    let (page, _named) = tokio::sync::oneshot::channel();
+    let done = f.host.sign_in(Provider::Claude, page).await;
+    assert_eq!((done, signed(&f)), (Ok(()), true));
+
+    let script = r#"{"read":{"/method":"initialize"},"reply":{"userAgent":"fixture"}}
+{"read":{"/method":"initialized"}}
+{"read":{"/method":"account/login/start"},"reply":{"loginId":"one","authUrl":"https://sign-in.example/start"}}
+{"emit":{"method":"account/login/completed","params":{"loginId":"other","success":false}}}
+{"emit":{"method":"account/login/completed","params":{"loginId":"one","success":true}}}
+{"expect_eof":true}"#;
+    let f = Fixture::new(Provider::Codex, script);
+    let (page, named) = tokio::sync::oneshot::channel();
+    let done = f.host.sign_in(Provider::Codex, page).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(named.await.as_deref(), Ok("https://sign-in.example/start"));
+}

@@ -9,6 +9,9 @@ use tokio::{
 };
 use zephium_core::work::model::*;
 
+#[cfg(all(windows, feature = "pages-check"))]
+pub mod hidden;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Replay {
     Complete,
@@ -22,7 +25,8 @@ enum Replay {
 /// Where the paused run uses the second page.
 const USE_SECOND: usize = 9;
 const RESOLUTION: &str = "The body has a resolution of 33 MP [1].";
-const PAGE: &str = "# Take the A7C II\n\nIts 33 MP leave more to crop than the 24 MP of the A7 III [1][2]. It costs 2199 USD, the other 1499 USD.\n\n| Body | Price | Resolution |\n|---|---|---|\n| **A7C II** [1] | 2199 USD | 33 MP |\n| A7 III [2] | 1499 USD | 24 MP |\n";
+const PAGE: &str =
+    "# Take the A7C II\n\nIts 33 MP leave more to crop than the 24 MP of the A7 III.";
 
 pub const ENDLESS: &str = "And with rain?";
 const LUMPS: &str = "# Take Park Güell first\n\nIt lies in the open and the children can run between the terraces, while the two houses are seen in a queue and on stairs [1]. A morning is enough for it.\n\nGo to the Sagrada Família afterwards only if they are not tired yet: from outside it costs nothing and takes a quarter of an hour [3].\n";
@@ -48,8 +52,11 @@ impl WorkModelClient for Script {
         events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
     ) -> WorkModelFuture<'a> {
         Box::pin(async move {
-            // The first look at what was found is beside the conversation.
-            let looks = request.tools.is_empty() && request.max_output_tokens <= 640;
+            // The first look at what was found is beside the conversation, and
+            // so is the one who reads it before them.
+            let rules = request.system.first().map_or("", |block| &block.text);
+            let reads = rules.starts_with("You are the person who asked");
+            let looks = request.tools.is_empty() && (reads || request.max_output_tokens <= 640);
             let i = match looks {
                 true => 0,
                 false => self.0.fetch_add(1, Ordering::SeqCst),
@@ -137,22 +144,23 @@ impl WorkModelClient for Script {
                 ),
                 (_, 1) => ("use", json!({"source":1,"index":0})),
                 (_, 2) => (
-                    "show_control",
-                    json!({"id":2,"label":"Body budget (USD)","input":{"range":{"min":1000,"max":3000,"step":100}},"value":2400}),
+                    "control",
+                    json!({"id":"budget","title":"Body budget","says":"Body budget","unit":"USD",
+                        "min":1000,"max":3000,"step":100,"value":2400}),
                 ),
                 (_, 3) => (
                     "web_fetch",
                     json!({"url":"https://cameras.example.org/a7-iii"}),
                 ),
-                (_, 4) => {
-                    let left = |n: u16, price: &str| json!({"calculated":format!("c2 - s{n}('{price}')"),"unit":"USD"});
-                    (
-                        "show_table",
-                        json!({"id":3,"title":"Left of the budget","columns":["","A7C II","A7 III"],
-                            "rows":[[{"label":"For a lens"},left(1,"2199 USD"),left(2,"1499 USD")]],
-                            "pick":"most"}),
-                    )
-                }
+                (_, 4) => (
+                    "compare",
+                    json!({"id":"bodies","title":"What the budget leaves",
+                        "items":[
+                            {"name":"A7C II","price":"2199 USD","page":1,"facts":{"Resolution":"33 MP"}},
+                            {"name":"A7 III","price":"1499 USD","page":2,"facts":{"Resolution":"24 MP"}}],
+                        "by":[{"name":"For a lens","value":"= budget - item.price","better":"more"},
+                            {"name":"Resolution","better":"more"}]}),
+                ),
                 (_, 5) => return say(PAGE),
                 (_, 6) => {
                     // Asked anew, with the budget it is set to and the first
@@ -224,9 +232,106 @@ impl WorkModelClient for Script {
     }
 }
 
-fn model(client: Arc<Script>) -> LeadModel {
+/// What was said in an earlier run, said again turn by turn. Searches, pages
+/// and pictures are real, and no model is asked. `ZEPHIUM_CHECK_SAID` names a
+/// file with the turns: words, or the calls of one as `[name, arguments]`. A
+/// page is named there by words that stand on it.
+struct Said(AtomicUsize, Vec<serde_json::Value>);
+
+impl WorkModelClient for Said {
+    fn call<'a>(
+        &'a self,
+        request: WorkModelRequest,
+        events: &'a (dyn Fn(WorkModelEvent) + Send + Sync),
+    ) -> WorkModelFuture<'a> {
+        Box::pin(async move {
+            let (mut stop, mut assistant) = (WorkModelStop::EndTurn, vec![]);
+            let turn = match request.tools.is_empty() {
+                true => json!("{}"),
+                false => {
+                    let n = self.0.fetch_add(1, Ordering::SeqCst);
+                    let turn = self.1.get(n).or(self.1.last());
+                    turn.cloned().ok_or(WorkModelError::Protocol)?
+                }
+            };
+            if let Some(words) = turn.as_str() {
+                events(WorkModelEvent::Text(words.into()));
+                assistant.push(WorkModelPart::Text(words.into()));
+            }
+            let pages = pages_told(&request);
+            for (n, call) in turn.as_array().into_iter().flatten().enumerate() {
+                let mut arguments = call[1].clone();
+                number_pages(&mut arguments, &pages);
+                let call = WorkModelToolCall {
+                    id: format!("said{}_{n}", self.0.load(Ordering::SeqCst)),
+                    name: call[0].as_str().unwrap_or_default().into(),
+                    arguments,
+                };
+                events(WorkModelEvent::ToolCall(call.clone()));
+                assistant.push(WorkModelPart::ToolCall(call));
+                stop = WorkModelStop::ToolUse;
+            }
+            Ok(WorkModelOutcome {
+                stop,
+                usage: WorkModelUsage::default(),
+                assistant,
+            })
+        })
+    }
+}
+
+/// Every page this request tells of, with its number.
+fn pages_told(request: &WorkModelRequest) -> Vec<(u64, String)> {
+    let mut out = vec![];
+    for message in &request.messages {
+        let WorkModelMessage::ToolResults(results) = message else {
+            continue;
+        };
+        for line in results.iter().flat_map(|result| result.content.lines()) {
+            let told: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
+            let pages = told["pages"].as_array().into_iter().flatten();
+            out.extend(pages.filter_map(|page| Some((page["source"].as_u64()?, page.to_string()))));
+        }
+    }
+    out
+}
+
+fn number_pages(value: &mut serde_json::Value, pages: &[(u64, String)]) {
+    use serde_json::Value;
+    match value {
+        Value::Object(all) => {
+            let says = all.get("page").and_then(Value::as_str);
+            let at = says.map(|says| pages.iter().find(|(_, page)| page.contains(says)));
+            match at {
+                Some(Some((n, _))) => drop(all.insert("page".into(), json!(n))),
+                Some(None) => drop(all.remove("page")),
+                None => {}
+            }
+            all.values_mut()
+                .for_each(|value| number_pages(value, pages));
+        }
+        Value::Array(all) => all.iter_mut().for_each(|value| number_pages(value, pages)),
+        _ => {}
+    }
+}
+
+/// The model of a check that plays what was said before.
+pub(super) fn said() -> Option<LeadModel> {
+    let file = std::env::var_os("ZEPHIUM_CHECK_SAID")?;
+    let turns = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    Some(model(Arc::new(Said(AtomicUsize::new(0), turns))))
+}
+
+/// A model for tests in which none is asked.
+#[cfg(test)]
+pub(super) fn any() -> LeadModel {
+    model(Arc::new(Script(AtomicUsize::new(0), Replay::Complete)))
+}
+
+fn model(client: Arc<dyn WorkModelClient>) -> LeadModel {
     LeadModel {
         page: None,
+        same_house: false,
         client,
         entry: WorkModelEntry {
             id: "replay".into(),
@@ -305,21 +410,38 @@ pub async fn run(runs: Runs) -> Result<()> {
     }
 }
 
-/// What the budget leaves for a lens, with the first body and the second. The
-/// head takes the one that leaves less, so the table marks neither.
-pub fn left(outputs: &std::collections::BTreeMap<u16, w::Output>) -> Option<[&str; 2]> {
-    match outputs.get(&3)? {
-        w::Output::Table(rows, None) => match rows.first()?.as_slice() {
-            [_, first, second] => Some([first, second]),
-            _ => None,
-        },
-        _ => None,
+/// What the budget leaves for a lens, with the first body and the second.
+pub fn left(answer: &w::Answer) -> Option<[String; 2]> {
+    let board = blocks::Board {
+        made: answer.made(),
+        got: answer.got(),
+        language: "en",
+        works: false,
+    };
+    let rows = board.rows(board.block("bodies")?);
+    let mut cells = rows.first()?.cells.iter();
+    let mut next = || Some(cells.next()?.value.text()?.to_owned());
+    Some([next()?, next()?])
+}
+
+pub fn is(doc: &Document, left: [&str; 2]) -> bool {
+    self::left(&doc.answer).is_some_and(|is| is == left)
+}
+
+/// The budget, set by hand.
+pub fn budget(to: i64) -> w::Hand {
+    w::Hand::Turn {
+        block: "budget".into(),
+        turn: blocks::Turn::Set(to * 1_000_000),
     }
 }
 
 async fn compare(runs: Runs) -> Result<()> {
     let script = Arc::new(Script(AtomicUsize::new(0), Replay::Complete));
     let request = Request {
+        spoken: false,
+        does: false,
+        picked: None,
         words: "Compare the A7C II and A7 III for cropping at a body budget of 2400 USD.".into(),
         typed: false,
         selected: vec![],
@@ -359,12 +481,12 @@ async fn compare(runs: Runs) -> Result<()> {
     }
     let id = answer.ok_or(Error::Missing)?;
     let before = runs.document(id).await?;
-    if !allowed || !used || left(&before.outputs) != Some(LEFT) {
+    if !allowed || !used || !is(&before, LEFT) {
         return Err(Error::Invalid);
     }
-    runs.adjust(session.key, 2, 1600).await?;
+    runs.by_hand(session.key, &budget(1600)).await?;
     let after = runs.document(id).await?;
-    if left(&after.outputs) != Some(LEFT_LESS) || script.0.load(Ordering::SeqCst) != 7 {
+    if !is(&after, LEFT_LESS) || script.0.load(Ordering::SeqCst) != 7 {
         return Err(Error::Invalid);
     }
     Ok(())

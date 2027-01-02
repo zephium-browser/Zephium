@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::HashSet;
-use zephium_core::{spaces::MAX_PROFILE_SPACES, work::environment::valid_work_coordinates};
+use zephium_core::spaces::MAX_PROFILE_SPACES;
 
 #[cfg(target_os = "macos")]
 fn search_day(ms: i64) -> Option<String> {
@@ -74,22 +74,26 @@ fn workspace_row(r: &Row<'_>) -> Result<Workspace> {
                     |day| format!("Searches, {day}").into(),
                 ));
             }
+            let title = named(&kind, title);
             Ok(home::hint(kind, home::own_title(&title, url.as_deref())).into())
         })
         .transpose()?;
-    let site = r
-        .get::<_, Option<String>>(9)?
-        .and_then(|v| url::Url::parse(&v).ok())
+    let page = r.get::<_, Option<String>>(9)?;
+    let site = page
+        .as_deref()
+        .and_then(|v| url::Url::parse(v).ok())
         .and_then(|url| {
             url.host_str()
                 .map(|name| name.strip_prefix("www.").unwrap_or(name).to_owned())
         });
     Ok(Workspace {
         site,
+        page,
         pages: decode::<Vec<String>>(r.get_ref(10)?.as_str()?)?
             .into_iter()
             .map(Into::into)
             .collect(),
+        found: r.get::<_, Option<String>>(11)?.map(parse).transpose()?,
         hint,
         id: parse(r.get(0)?)?,
         space: parse(r.get(1)?)?,
@@ -128,7 +132,13 @@ fn workspaces() -> String {
            JOIN pages u ON u.id=c.kind ->> '$.Page'
            WHERE p.workspace=w.id AND p.removed=0 AND p.kept=1 AND u.anonymous=0
              AND trim(c.title)<>''
-           ORDER BY p.ordinal,c.id LIMIT 4)) FROM live_workspaces w",
+           ORDER BY p.ordinal,c.id LIMIT 4)),
+        (SELECT f.card FROM placements p JOIN found_pictures f ON f.card=p.card AND f.nth=0
+           JOIN cards c ON c.id=p.card
+           WHERE p.workspace=w.id AND p.removed=0
+           ORDER BY trim(c.title)<>'' AND instr(lower(w.name),lower(trim(c.title)))>0 DESC,
+             p.ordinal,f.card LIMIT 1)
+        FROM live_workspaces w",
         home::KEPT,
         home::BEGAN,
         home::TALKED
@@ -227,15 +237,24 @@ pub(super) fn snapshot(db: &Connection, scope: Scope, today: Date) -> Result<Sna
     })
 }
 
+/// Names of notes were once kept with the signs of their first line.
+pub(super) fn named(kind: &CardKind, title: String) -> String {
+    match kind {
+        CardKind::Note(_) => zephium_core::notes::name(&title),
+        _ => title,
+    }
+}
+
 const CARDS: &str =
     "SELECT c.id,c.kind,c.title,c.origin,p.grouping,p.bounds,p.personal,p.opened,p.changed
     FROM placements p JOIN cards c ON c.id=p.card WHERE p.workspace=?1 AND p.removed=0";
 
 fn card_row(r: &Row<'_>) -> Result<Card> {
+    let kind = decode(r.get_ref(1)?.as_str()?)?;
     Ok(Card {
         id: parse(r.get(0)?)?,
-        kind: decode(r.get_ref(1)?.as_str()?)?,
-        title: r.get(2)?,
+        title: named(&kind, r.get(2)?),
+        kind,
         origin: decode(r.get_ref(3)?.as_str()?)?,
         group: parse(r.get(4)?)?,
         bounds: decode(r.get_ref(5)?.as_str()?)?,
@@ -255,7 +274,7 @@ pub(super) fn card(db: &Connection, w: WorkspaceId, id: CardId) -> Result<Option
         .optional()
 }
 
-fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
+pub(super) fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let workspace = workspace(db, id, None)?;
     let key = id.to_string();
     let mut pages = std::collections::BTreeMap::new();
@@ -285,6 +304,10 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
     let groups=db.prepare_cached("SELECT id,name FROM card_groups g WHERE workspace=?1 AND EXISTS
         (SELECT 1 FROM placements WHERE workspace=g.workspace AND grouping=g.id AND removed=0) ORDER BY id")?
         .query_map([&key],|r|Ok(Group{id:parse(r.get(0)?)?,name:r.get(1)?}))?.collect::<Result<_>>()?;
+    let used = db
+        .prepare_cached("SELECT row,at FROM rows_used WHERE workspace=?1")?
+        .query_map([&key], |r| Ok((parse(r.get(0)?)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
     let connections=db.prepare_cached("SELECT source,target FROM placements a CROSS JOIN connections ON a.card=source
         CROSS JOIN placements b ON b.card=target WHERE a.workspace=?1 AND b.workspace=?1 AND a.removed=0 AND b.removed=0")?
         .query_map([&key],|r|Ok((parse(r.get(0)?)?,parse(r.get(1)?)?)))?.collect::<Result<_>>()?;
@@ -306,6 +329,7 @@ fn load_canvas(db: &Connection, id: WorkspaceId) -> Result<Canvas> {
         workspace,
         cards,
         groups,
+        used,
         connections,
         removed_since_open,
     })
@@ -331,7 +355,7 @@ pub(super) fn insert(db: &Connection, w: WorkspaceId, c: &Card) -> Result<()> {
 }
 
 /// How large a page lies on a canvas until somebody changes it.
-pub(super) const PAGE: (u16, u16) = (480, 394);
+pub(super) const PAGE: (u16, u16) = (1040, 760);
 /// Between the cards of one group.
 const BESIDE: i32 = 32;
 
@@ -345,6 +369,69 @@ pub(super) fn corner(db: &Connection, w: WorkspaceId, group: GroupId) -> Result<
         params![w.to_string(), group.to_string(), BESIDE],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
+}
+
+/// A pause as long as this ends what somebody does in one go.
+const GO: i64 = 30 * 60 * 1000;
+
+/// The subject that pages opened by their address go into. What is opened in
+/// one go is one subject: page after page, with no search, question or long
+/// pause between them. A subject that began with one of those is only gone on
+/// with by another page of a site it has already.
+fn goes_on(db: &Connection, w: WorkspaceId, now: i64, content: &Open) -> Result<Option<GroupId>> {
+    fn sites(content: &Open) -> Option<Vec<String>> {
+        match content {
+            Open::Page { url, .. } => Some(vec![site(url)?]),
+            Open::Batch(all) => {
+                let sites = all.iter().map(|(one, at)| match at {
+                    None => sites(one),
+                    Some(_) => None,
+                });
+                Some(sites.collect::<Option<Vec<_>>>()?.concat())
+            }
+            _ => None,
+        }
+    }
+    fn site(url: &str) -> Option<String> {
+        let url = url::Url::parse(url).ok()?;
+        let host = url.host_str()?;
+        Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+    }
+    let Some(sites) = sites(content) else {
+        return Ok(None);
+    };
+    let last: Option<(CardId, GroupId)> = db
+        .prepare_cached(
+            "SELECT card,grouping FROM placements WHERE workspace=?1 AND removed=0
+             ORDER BY card DESC LIMIT 1",
+        )?
+        .query_row([w.to_string()], |r| {
+            Ok((parse(r.get(0)?)?, parse(r.get(1)?)?))
+        })
+        .optional()?;
+    let made = |card: CardId| {
+        let bytes = card.bytes();
+        bytes[..6].iter().fold(0, |ms, b| ms << 8 | i64::from(*b))
+    };
+    let last = last.filter(|(card, _)| (0..=GO).contains(&(now - made(*card))));
+    let Some((_, group)) = last else {
+        return Ok(None);
+    };
+    let mut read = db.prepare_cached(
+        "SELECT u.url,c.origin='\"Field\"',p.kept FROM placements p JOIN cards c ON c.id=p.card
+         LEFT JOIN pages u ON u.id=json_extract(c.kind,'$.Page')
+         WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0 ORDER BY p.card",
+    )?;
+    let of = read
+        .query_map([w.to_string(), group.to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<Vec<(Option<String>, bool, bool)>>>()?;
+    let by_address = matches!(of.first(), Some((Some(_), true, _)));
+    let own = of.iter().filter(|(.., kept)| *kept);
+    let own: Vec<_> = own.filter_map(|(url, ..)| site(url.as_deref()?)).collect();
+    let known = |site: &String| own.contains(site);
+    Ok((by_address || sites.iter().any(known)).then_some(group))
 }
 
 /// Cards that come together lie beside each other, and more than four in rows
@@ -447,7 +534,8 @@ pub(super) fn create(
         ],
     )?;
     if day.is_none() {
-        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(max(sort_order),0)+1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
+        // What was begun last stands first, until the person puts it elsewhere.
+        db.execute("UPDATE workspaces SET sort_order=(SELECT coalesce(min(sort_order),0)-1 FROM workspaces WHERE space_id=?2) WHERE id=?1",params![id.to_string(),space.to_string()])?;
     }
     Ok(id)
 }
@@ -515,14 +603,14 @@ impl Edit<'_> {
     }
 
     pub(super) fn open(&mut self, content: Open, origin: Origin) -> Result<()> {
-        self.open_sized(content, origin, 220)
+        self.open_sized(content, origin, (NOTE_WIDE, 220))
     }
 
     pub(super) fn open_sized(
         &mut self,
         content: Open,
         origin: Origin,
-        note_height: u16,
+        note: (u16, u16),
     ) -> Result<()> {
         let db = self.db;
         let w = self.current()?;
@@ -534,7 +622,11 @@ impl Edit<'_> {
             g
         } else {
             require(!matches!(origin, Origin::App(_)))?;
-            GroupId::generate()
+            let goes_on = match origin {
+                Origin::Field => goes_on(db, w, self.now, &content)?,
+                _ => None,
+            };
+            goes_on.unwrap_or_else(GroupId::generate)
         };
         let batch = match content {
             Open::Batch(batch) => batch,
@@ -543,8 +635,9 @@ impl Edit<'_> {
         require(!batch.is_empty())?;
         limit(batch.len() <= MAX_SELECTION)?;
         let mut rows = Rows::new(corner(db, w, group_id)?, batch.len());
-        let first = home::reserve(db, w, origin.parent(), batch.len())?;
-        for (ordinal, (content, position)) in (first..).zip(batch) {
+        let (first, between) = home::reserve(db, w, origin.parent(), batch.len())?;
+        for (at, (content, position)) in batch.into_iter().enumerate() {
+            let ordinal = first + between * at as i64;
             let (kind, title) = match content {
                 Open::Batch(_) => return Err(DbError::InvalidQuery),
                 Open::Page { .. } | Open::Extension { .. } => {
@@ -633,7 +726,7 @@ impl Edit<'_> {
             let size = match &kind {
                 CardKind::Page(_) => PAGE,
                 CardKind::Search(_) => (376, 216),
-                CardKind::Note(_) => (280, note_height),
+                CardKind::Note(_) => note,
                 CardKind::File(_) => (260, 76),
                 CardKind::Image(_) => (320, 240),
                 _ => (360, 240),
@@ -674,16 +767,16 @@ impl Edit<'_> {
                 params![self.next, key, id.to_string()],
             )?;
         }
+        // Only what is still being looked for asks when its card was opened.
+        db.execute(
+            "DELETE FROM opened_cards WHERE revision<?1-4096",
+            [self.next],
+        )?;
         home::name(db, w)?;
         self.touch(w)
     }
 
-    pub(super) fn move_cards(
-        &mut self,
-        ids: Vec<CardId>,
-        to: Destination,
-        undo: Option<Revision>,
-    ) -> Result<()> {
+    pub(super) fn move_cards(&mut self, ids: Vec<CardId>, to: Destination) -> Result<()> {
         let db = self.db;
         let src = self.current()?;
         require(!ids.is_empty())?;
@@ -715,30 +808,73 @@ impl Edit<'_> {
             let args = params![src.to_string(), dst.to_string(), id.to_string()];
             db.execute("INSERT OR IGNORE INTO card_groups SELECT ?2,id,name FROM card_groups WHERE workspace=?1 AND id=
                 (SELECT grouping FROM placements WHERE workspace=?1 AND card=?3)",args)?;
-            if let Some(revision) = undo {
-                // Restore the original placement while it still remembers this
-                // very move. A page may have gone on here meanwhile.
-                found(db.execute("UPDATE placements SET removed=0,changed=?4 WHERE workspace=?2 AND card=?3 AND removed=2 AND changed=?5
-                    AND EXISTS(SELECT 1 FROM placements WHERE workspace=?1 AND card=?3 AND removed=0)",
-                    params![src.to_string(),dst.to_string(),id.to_string(),self.next,revision])?==1)?;
-            } else {
-                db.execute(
-                    "DELETE FROM placements WHERE workspace=?2 AND card=?3 AND removed=2 AND ?1<>?2",
-                    args,
-                )?;
-            }
+            // Where it was before, it keeps what it had there until now.
+            db.execute(
+                "INSERT INTO placements
+                 SELECT ?2,card,grouping,bounds,personal,0,0,?4,(SELECT coalesce(max(ordinal),0)+?5
+                    FROM placements WHERE workspace=?2),kept
+                 FROM placements WHERE workspace=?1 AND card=?3
+                 ON CONFLICT(workspace,card) DO UPDATE SET grouping=excluded.grouping,
+                    bounds=excluded.bounds,personal=excluded.personal,opened=0,removed=0,
+                    changed=excluded.changed,ordinal=excluded.ordinal,kept=excluded.kept
+                 WHERE placements.removed<>0",
+                params![
+                    src.to_string(),
+                    dst.to_string(),
+                    id.to_string(),
+                    self.next,
+                    home::APART
+                ],
+            )?;
             db.execute(
                 "UPDATE placements SET removed=2,changed=?3 WHERE workspace=?1 AND card=?2",
                 params![src.to_string(), id.to_string(), self.next],
             )?;
-            if undo.is_none() {
-                db.execute("INSERT INTO placements SELECT ?2,card,grouping,bounds,personal,0,0,changed,(SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?2 AND removed=0),kept FROM placements WHERE workspace=?1 AND card=?3",args)?;
-            }
             self.changes.push(Change::Card(src, id));
             self.changes.push(Change::Card(dst, id));
         }
-        // A task follows a selection when all the cards it carries moved together.
-        let mut attached=db.prepare_cached("SELECT id FROM task_index t
+        self.bring_tasks(src, dst)?;
+        home::name(db, dst)?;
+        self.touch(src)?;
+        self.touch(dst)
+    }
+
+    fn gather(&mut self, rows: Vec<(WorkspaceId, GroupId)>, name: String) -> Result<()> {
+        require(!rows.is_empty() && rows.len() <= 400 && !name.is_empty())?;
+        let here = self.scope;
+        for (day, _) in &rows {
+            found(workspace(self.db, *day, None)?.space == here.space)?;
+        }
+        let into = create(self.db, here.space, &name, None, self.now)?;
+        let mut took = false;
+        for (day, row) in rows {
+            let cards = self
+                .db
+                .prepare_cached(
+                    "SELECT card FROM placements WHERE workspace=?1 AND grouping=?2 AND removed=0
+                     ORDER BY ordinal,card",
+                )?
+                .query_map(params![day.to_string(), row.to_string()], |r| {
+                    parse(r.get(0)?)
+                })?
+                .collect::<Result<Vec<_>>>()?;
+            // One that was closed since is no reason to leave the others.
+            if cards.is_empty() {
+                continue;
+            }
+            self.scope.workspace = Some(day);
+            self.move_cards(cards, Destination::Existing(into))?;
+            self.remember(day, Some(&steps::Also::Gathered(into)))?;
+            took = true;
+        }
+        self.scope = here;
+        found(took)?;
+        self.remember(into, Some(&steps::Also::Gathered(into)))
+    }
+
+    /// A task follows a selection when all the cards it carries moved together.
+    pub(super) fn bring_tasks(&mut self, src: WorkspaceId, dst: WorkspaceId) -> Result<()> {
+        let mut attached=self.db.prepare_cached("SELECT id FROM task_index t
             WHERE json_extract(context,'$.workspace')=?1 AND json_array_length(context,'$.cards')>0
             AND NOT EXISTS(SELECT 1 FROM json_each(t.context,'$.cards') j WHERE NOT EXISTS(
                 SELECT 1 FROM placements p WHERE p.workspace=?2 AND p.card=j.value AND p.changed=?3 AND removed=0))")?;
@@ -750,9 +886,7 @@ impl Edit<'_> {
         {
             self.rehome(task, dst)?;
         }
-        home::name(db, dst)?;
-        self.touch(src)?;
-        self.touch(dst)
+        Ok(())
     }
 
     pub(super) fn canvas(&mut self, intent: Intent) -> Result<()> {
@@ -804,7 +938,8 @@ impl Edit<'_> {
                 self.touch(id)?;
             }
             Intent::Open { content, origin } => return self.open(content, origin),
-            Intent::Move { cards, to } => return self.move_cards(cards, to, None),
+            Intent::Move { cards, to } => return self.move_cards(cards, to),
+            Intent::Gather { rows, name } => return self.gather(rows, name),
             other => return self.edit_canvas(other),
         }
         Ok(())
@@ -856,11 +991,14 @@ impl Edit<'_> {
                 )?;
             }
             Intent::Camera(camera) => {
-                require(valid_work_coordinates(camera.x, camera.y) && camera.zoom_milli > 0)?;
+                require(camera.is_valid())?;
                 db.execute(
                     "UPDATE workspaces SET camera=?2 WHERE id=?1",
                     params![key, json(&camera)?],
                 )?;
+                if let Some(at) = camera.at {
+                    self.looks_at(w, at.card)?;
+                }
                 self.changes.push(Change::Workspace(w));
                 return Ok(());
             }
@@ -946,20 +1084,6 @@ impl Edit<'_> {
                 found(db.execute("UPDATE placements SET opened=?3,changed=?4 WHERE workspace=?1 AND card=?2 AND removed=0",params![key,id.to_string(),open,self.next])?==1)?;
                 self.changes.push(Change::Card(w, id));
             }
-            Intent::UndoOpen(revision) => {
-                let ids = db
-                    .prepare_cached(
-                        "SELECT card FROM opened_cards WHERE revision=?1 AND workspace=?2",
-                    )?
-                    .query_map(params![revision, key], |r| parse(r.get(0)?))?
-                    .collect::<Result<Vec<CardId>>>()?;
-                found(!ids.is_empty())?;
-                check_cards(db, w, &ids)?;
-                db.execute("UPDATE placements SET removed=1,changed=?3 WHERE workspace=?1 AND card IN (SELECT card FROM opened_cards WHERE revision=?2)",params![key,revision,self.next])?;
-                db.execute("DELETE FROM opened_cards WHERE revision=?1", [revision])?;
-                self.changes
-                    .extend(ids.into_iter().map(|id| Change::Card(w, id)));
-            }
             Intent::Remove(id) | Intent::UndoRemove(id) => {
                 let remove = matches!(intent, Intent::Remove(_));
                 if !remove {
@@ -1008,6 +1132,10 @@ impl Edit<'_> {
             }
             Intent::Merge { from, into } => {
                 require(from != into)?;
+                // Both are rows of this workspace, whoever asks.
+                let there = "SELECT 1 FROM card_groups WHERE workspace=?1 AND id=?2";
+                let mut there = db.prepare_cached(there)?;
+                found(there.exists(params![key, into.to_string()])?)?;
                 found(db.execute("UPDATE placements SET grouping=?3,changed=?4 WHERE workspace=?1 AND grouping=?2",params![key,from.to_string(),into.to_string(),self.next])?>0)?;
                 self.changes.push(Change::Groups(w));
             }
@@ -1069,14 +1197,15 @@ pub(super) fn field(db: &Connection) -> Result<Vec<FieldEntry>> {
     }))? {entries.push(row?);}
     for row in db
         .prepare_cached(
-            "SELECT substr(c.title,1,512),CASE WHEN length(CAST(u.url AS BLOB))<=8192 THEN u.url ELSE '' END,w.space_id,w.id,c.id
+            "SELECT substr(c.title,1,512),CASE WHEN length(CAST(u.url AS BLOB))<=8192 THEN u.url ELSE '' END,w.space_id,w.id,c.id,c.kind
         FROM live_workspaces w JOIN placements p ON p.workspace=w.id JOIN cards c ON p.card=c.id
         LEFT JOIN pages u ON u.id=json_extract(c.kind,'$.Page')
         WHERE p.removed=0 ORDER BY p.opened DESC,w.opened_ms DESC,p.changed DESC,c.id LIMIT 4096",
         )?
         .query_map([], |r| {
+            let kind = decode(r.get_ref(5)?.as_str()?)?;
             Ok(FieldEntry {
-                title: r.get(0)?,
+                title: named(&kind, r.get(0)?),
                 address: r.get(1)?,
                 target: FieldTarget::Card(parse(r.get(2)?)?, parse(r.get(3)?)?, parse(r.get(4)?)?),
             })

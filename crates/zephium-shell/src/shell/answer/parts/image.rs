@@ -39,12 +39,36 @@ pub(in crate::shell::answer) fn still(picture: Arc<RenderImage>) -> Still {
 
 /// Whether a picture was taken and not made: a photograph has a great many
 /// tones, and no few of them fill it. A title card, a logo or a screen of an
-/// app shows nothing of a thing beside its name. What it gives is the same for
-/// the same photograph, wherever that was found.
+/// app shows nothing of a thing beside its name. A shop shows its things alone
+/// on white, which is as good. What it gives is the same for the same
+/// photograph, wherever that was found.
 pub(in crate::shell) fn photograph(image: &RenderImage) -> Option<u64> {
     /// Bits of what a tone says, where the pixels are spread over tones.
     const TONES: f32 = 5.;
     const MOST: f32 = 0.3;
+    /// The same of a thing alone on plain white, and how much of it there is.
+    const THING: f32 = 3.;
+    const LEAST: f32 = 0.06;
+    let (tones, all) = tones(image)?;
+    let most = tones.iter().copied().max().unwrap_or(0);
+    let spread = |of: f32, without: u32| {
+        let parts = tones.iter().filter(|n| **n > 0 && **n != without);
+        let parts = parts.map(|n| *n as f32 / of.max(1.));
+        parts.fold(0., |said, part| said - part * part.log2())
+    };
+    let (part, rest) = (most as f32 / all, all - most as f32);
+    let scene = part <= MOST && spread(all, 0) >= TONES;
+    let white = || ground(image).is_some_and(|tone| tone.l > 0.96);
+    let thing = || rest / all >= LEAST && spread(rest, most) >= THING && white();
+    (scene || thing()).then(|| {
+        let mut hash = DefaultHasher::new();
+        tones.hash(&mut hash);
+        hash.finish()
+    })
+}
+
+/// How many of its pixels are of each tone, and how many were looked at.
+fn tones(image: &RenderImage) -> Option<(Vec<u32>, f32)> {
     const LOOKS: usize = 24_000;
     let pixels = image.as_bytes(0)?.as_chunks::<4>().0;
     let mut tones = vec![0u32; 1 << 12];
@@ -57,15 +81,7 @@ pub(in crate::shell) fn photograph(image: &RenderImage) -> Option<u64> {
         tones[tone] += 1;
     }
     let all = tones.iter().sum::<u32>().max(1) as f32;
-    let parts = tones.iter().filter(|n| **n > 0).map(|n| *n as f32 / all);
-    let (said, most) = parts.fold((0., 0f32), |(said, most), part| {
-        (said - part * part.log2(), most.max(part))
-    });
-    (said >= TONES && most <= MOST).then(|| {
-        let mut hash = DefaultHasher::new();
-        tones.hash(&mut hash);
-        hash.finish()
-    })
+    Some((tones, all))
 }
 
 /// The tone a thing was photographed on, also where the picture ends so close

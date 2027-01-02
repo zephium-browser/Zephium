@@ -1,18 +1,29 @@
 use std::time::{SystemTime, UNIX_EPOCH};
-use zephium_core::{runtime_security::RuntimeSecurityAdvisories, webview2};
+use zephium_core::{behind::Behind, runtime_security::RuntimeSecurityAdvisories, webview2};
 
-pub fn enforce_runtime_security_floor() -> Result<RuntimeSecurityAdvisories, String> {
-    if webview2::first_present_environment_override(|key| std::env::var_os(key).is_some()).is_some()
+/// Whether Zephium runs on this system, and what the system lacks. Where it
+/// doesn't, the words are for the person.
+pub fn enforce_runtime_security_floor(
+) -> Result<(RuntimeSecurityAdvisories, Option<Behind>), String> {
+    if let Some(name) =
+        webview2::first_present_environment_override(|key| std::env::var_os(key).is_some())
     {
-        return Err("WebView2 runtime override refused".into());
+        return Err(format!(
+            "Something on this PC gives Zephium another WebView2 than the one of Windows.\n\nRemove the environment variable {name}, then open Zephium again."
+        ));
     }
-    let version = wry::webview_version().map_err(|_| "WebView2 unavailable")?;
+    let version = wry::webview_version().map_err(|_| {
+        "It shows pages with Microsoft’s WebView2 Runtime, and couldn’t find it on this PC.\n\nInstall it from developer.microsoft.com/microsoft-edge/webview2/consumer, then open Zephium again."
+    })?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |t| t.as_secs());
     webview2::assess_runtime(&version, now)
-        .map(|(_, status)| status)
-        .map_err(|_| "WebView2 runtime not supported".into())
+        .map(|(version, status)| (status, webview2::behind(version, status)))
+        .map_err(|error| {
+            eprintln!("This system was refused: {error}");
+            "It can’t use the WebView2 of this PC.\n\nInstall the WebView2 Runtime from developer.microsoft.com/microsoft-edge/webview2/consumer, then open Zephium again.".into()
+        })
 }
 
 pub fn hwnd(window: &gpui::Window) -> anyhow::Result<isize> {
@@ -68,17 +79,14 @@ pub fn stop_after_private_timeout() -> ! {
     std::process::abort()
 }
 
-pub fn runtime_required() {
-    startup_error("Install or update the WebView2 Runtime, then open Zephium again.");
-}
-
-pub fn startup_error(message: &str) {
+/// Says why nothing opens, before or without a window of ours.
+pub fn startup_error(message: &str, _updates: bool) {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn MessageBoxW(hwnd: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
     }
     let text: Vec<_> = message.encode_utf16().chain([0]).collect();
-    let title: Vec<_> = "Zephium\0".encode_utf16().collect();
+    let title: Vec<_> = "Zephium can’t open\0".encode_utf16().collect();
     // SAFETY: the two NUL-terminated strings stay live for the modal call.
     unsafe {
         MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x10);

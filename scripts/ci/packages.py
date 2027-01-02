@@ -36,7 +36,9 @@ def main():
             subprocess.run(["cargo", "clippy", "--locked", "--no-deps", *lint,
                             target, "--", "-D", "warnings"], check=True)
     elif sys.argv[1:] == ["test"]:
+        # What one sees after some use is made up, and never in an ordinary build.
         subprocess.run(["cargo", "nextest", "run", "--locked", *tests,
+                        "--features=zephium-shell/life-check",
                         "--profile", "ci", "--retries", "2", "--no-fail-fast"], check=True)
     else:
         sys.exit("usage: packages.py clippy|test")

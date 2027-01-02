@@ -5,7 +5,7 @@ use gpui::{
 };
 use zephium_ui::{
     parts::{place, Typed as _},
-    tokens::{space, text, ActiveLook as _},
+    tokens::{size, space, text, ActiveLook as _},
 };
 
 impl Shell {
@@ -35,18 +35,14 @@ impl Shell {
             self.list_notes(false, w, cx);
         }
         if self.places.books.folder.is_none() {
-            let query = self.line(
-                At::Notes,
-                "Find a note, or start one",
-                Self::note_enter,
-                w,
-                cx,
-            );
+            let query = self.line(At::Notes, super::blank::ASKS, Self::note_enter, w, cx);
             if self.places.books.search != query.read(cx).value().as_ref() {
                 self.places.books.search = query.read(cx).value().to_string();
                 self.list_notes(false, w, cx);
             }
         }
+        self.look_around(cx);
+        self.read_faces(cx);
         // Whole, the note is in the middle, and the card can hold the list.
         let whole = self.places.open == Some(Panel::Notes);
         let apart = self.lists_in_card(Panel::Notes);
@@ -79,6 +75,24 @@ impl Shell {
         let over = folder.take_if(|_| list.is_none());
         let note = (!only_list && (!folded || list.is_none())).then(|| {
             let away = if side { space::s8() } else { space::s16() };
+            // Beside the words where there is room beside them.
+            // The list has its part of it already.
+            let listed = match lists {
+                true => self.tools.width() + space::s32(),
+                false => Pixels::ZERO,
+            };
+            let beside = (room - listed - super::note_width()) / 2. - space::s32();
+            let roomy = !folded && beside >= size::menu_wide() * 0.75;
+            let contents = roomy.then(|| self.note_contents(cx)).flatten();
+            let contents = contents.map(|el| {
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(space::s16())
+                    .bottom(space::s16())
+                    .w(beside.min(size::menu_wide()))
+                    .child(el)
+            });
             let body = match self.note_lines(away, cx) {
                 Some(lines) => div().flex_1().min_h_0().child(lines).into_any_element(),
                 None if self.has_no_notes() => self.blank_page(away, cx),
@@ -95,7 +109,16 @@ impl Shell {
                 .children(over)
                 .children(self.note_trouble(cx))
                 .when(side, |el| el.gap(space::s12()))
-                .child(body)
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(body)
+                        .children(contents),
+                )
         });
         // Trouble with the list itself has no note to stand over.
         let trouble = note.is_none().then(|| self.note_trouble(cx)).flatten();
@@ -156,13 +179,7 @@ impl Shell {
                         let b = &mut s.places.books;
                         b.menu = true;
                         b.end_folder(&mut s.places.hands.notes.line);
-                        s.line(
-                            At::Notes,
-                            "Find a note, or start one",
-                            Self::note_enter,
-                            w,
-                            cx,
-                        );
+                        s.line(At::Notes, super::blank::ASKS, Self::note_enter, w, cx);
                         s.focus_line(At::Notes, w, cx)
                     }
                     "f10" if k.modifiers.shift => {

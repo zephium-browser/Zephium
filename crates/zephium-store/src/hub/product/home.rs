@@ -1,3 +1,4 @@
+use super::steps::Also;
 use super::*;
 
 pub(super) fn page(row: &Row<'_>, i: usize) -> Result<PageMetadata> {
@@ -157,6 +158,139 @@ pub(super) fn talks(db: &Connection, w: WorkspaceId) -> Result<Vec<ResourceId>> 
     .collect()
 }
 
+/// The days before today that hold something. More than a year of them is
+/// found by looking for it.
+pub(super) fn days(db: &Connection, space: SpaceId, today: Date) -> Result<Vec<PastDay>> {
+    const MOST: usize = 4;
+    let mut days = db
+        .prepare_cached(
+            "SELECT w.id,w.day FROM live_workspaces w
+            WHERE w.space_id=?1 AND w.day<?2 AND w.archived=0 AND EXISTS(
+                SELECT 1 FROM placements p WHERE p.workspace=w.id AND p.removed=0)
+            ORDER BY w.day DESC LIMIT 400",
+        )?
+        .query_map([space.to_string(), today.to_string()], |r| {
+            Ok(PastDay {
+                workspace: parse(r.get(0)?)?,
+                day: parse(r.get(1)?)?,
+                about: Vec::new(),
+                done: Vec::new(),
+            })
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let Some(first) = days.last().map(|day| day.day.to_string()) else {
+        return Ok(days);
+    };
+    let at: std::collections::HashMap<_, _> = days
+        .iter()
+        .enumerate()
+        .map(|(i, day)| (day.day.to_string(), i))
+        .collect();
+    // Longer than a look: five minutes.
+    let mut been = db.prepare_cached(
+        "SELECT date(h.hour*3600,'unixepoch','localtime') d,w.name,w.id FROM workspace_hours h
+        JOIN live_workspaces w ON w.id=h.workspace
+        WHERE w.space_id=?1 AND w.day IS NULL AND w.name<>''
+          AND h.hour>=unixepoch(?2,'utc')/3600
+        GROUP BY d,w.id HAVING sum(h.spent)>=300000 ORDER BY d,sum(h.spent) DESC",
+    )?;
+    let mut been = been.query([space.to_string(), first.clone()])?;
+    while let Some(row) = been.next()? {
+        if let Some(i) = at.get(&row.get::<_, String>(0)?)
+            && days[*i].about.len() < MOST - 1
+        {
+            days[*i].about.push(Took {
+                name: row.get(1)?,
+                of: TookPlace::Workspace(parse(row.get(2)?)?),
+                page: None,
+                said: None,
+                began: None,
+                things: 0,
+            });
+        }
+    }
+    // A subject goes by its name, or else by its first search or page.
+    let mut most = db.prepare_cached(&format!(
+        "SELECT coalesce(nullif(trim(max(g.name)),''),(
+                SELECT trim(f.title) FROM placements q JOIN cards f ON f.id=q.card
+                WHERE q.workspace=p.workspace AND q.grouping=p.grouping AND q.removed=0
+                  AND trim(f.title)<>''
+                ORDER BY f.kind ->> '$.Search' IS NULL,q.ordinal,f.id LIMIT 1)),
+            p.grouping,count(*)
+        FROM placements p JOIN cards c ON c.id=p.card
+        JOIN card_groups g ON g.workspace=p.workspace AND g.id=p.grouping
+        WHERE p.workspace=?1 AND p.removed=0
+          AND (c.kind ->> '$.Search' IS NOT NULL OR {KEPT}
+            OR c.kind ->> '$.AgentSession' IS NOT NULL AND NOT {TALKED})
+        GROUP BY p.grouping ORDER BY count(*) DESC,min(p.ordinal) LIMIT {MOST}"
+    ))?;
+    let mut page = db.prepare_cached(
+        "SELECT u.url,nullif(trim(c.title),'') FROM placements p JOIN cards c ON c.id=p.card
+        JOIN pages u ON u.id=c.kind ->> '$.Page'
+        WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0 AND u.anonymous=0
+        ORDER BY c.id DESC LIMIT 1",
+    )?;
+    let mut came = db.prepare_cached(
+        "SELECT substr(r.result ->> '$.summary',1,240) FROM placements p JOIN cards c ON c.id=p.card
+        JOIN runs r ON r.id=c.kind ->> '$.AgentSession'
+        WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0
+          AND r.result ->> '$.summary'<>''
+        ORDER BY c.id DESC LIMIT 1",
+    )?;
+    let mut began = db.prepare_cached(
+        "SELECT c.id FROM placements p JOIN cards c ON c.id=p.card
+        WHERE p.workspace=?1 AND p.grouping=?2 AND p.removed=0
+          AND (c.kind ->> '$.Search' IS NOT NULL OR c.kind ->> '$.AgentSession' IS NOT NULL)
+        ORDER BY c.id LIMIT 1",
+    )?;
+    for day in &mut days {
+        let here = day.workspace.to_string();
+        let rows = most
+            .query_map([&here], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<(_, String, _)>>>()?;
+        for (name, row, things) in rows {
+            let Some(name) = name else { continue };
+            let known = |own: &Took| own.name.to_lowercase() == name.to_lowercase();
+            if day.about.len() == MOST || day.about.iter().any(known) {
+                continue;
+            }
+            let page: Option<(String, Option<String>)> = page
+                .query_row([&here, &row], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let came: Option<String> = came.query_row([&here, &row], |r| r.get(0)).optional()?;
+            let (page, title) = page.map_or((None, None), |(url, title)| (Some(url), title));
+            day.about.push(Took {
+                said: came.or(title).filter(|said| *said != name),
+                name,
+                page,
+                began: began
+                    .query_row([&here, &row], |r| parse(r.get(0)?))
+                    .optional()?,
+                of: TookPlace::Row(parse(row)?),
+                things,
+            });
+        }
+    }
+    let mut done = db.prepare_cached(
+        "SELECT date(CAST(task_completed_at AS INTEGER)/1000,'unixepoch','localtime'),title
+        FROM user_resources
+        WHERE kind='task' AND task_unreadable=0 AND trashed=0 AND completed=1
+          AND CAST(task_completed_at AS INTEGER)>=unixepoch(?1,'utc')*1000
+        ORDER BY priority_rank,CAST(task_completed_at AS INTEGER)",
+    )?;
+    let mut done = done.query([first])?;
+    while let Some(row) = done.next()? {
+        if let Some(i) = at.get(&row.get::<_, String>(0)?)
+            && days[*i].done.len() < MOST
+        {
+            days[*i].done.push(row.get(1)?);
+        }
+    }
+    Ok(days)
+}
+
 /// A name from what was asked or kept, once there are two things to keep.
 pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
     if !unnamed(db, w)? {
@@ -164,12 +298,15 @@ pub(super) fn name(db: &Connection, w: WorkspaceId) -> Result<()> {
     }
     let kept = db
         .prepare_cached(&format!(
-            "SELECT c.title,u.url,{BEGAN} FROM placements p JOIN cards c ON c.id=p.card
+            "SELECT c.title,u.url,{BEGAN},c.kind FROM placements p JOIN cards c ON c.id=p.card
         LEFT JOIN pages u ON u.id=c.kind ->> '$.Page'
         WHERE p.workspace=?1 AND p.removed=0 AND ({KEPT} OR {BEGAN})
         ORDER BY {BEGAN} DESC,p.ordinal,c.id"
         ))?
-        .query_map([w.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([w.to_string()], |r| {
+            let kind = decode(r.get_ref(3)?.as_str()?)?;
+            Ok((canvas::named(&kind, r.get(0)?), r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<Vec<(String, Option<String>, bool)>>>()?;
     let mut titles = kept.iter().map(|(t, url, _)| own_title(t, url.as_deref()));
     if kept.iter().filter(|(.., began)| !began).count() > 1
@@ -241,31 +378,54 @@ fn take(db: &Connection, w: WorkspaceId, label: &str) -> Result<()> {
     Ok(())
 }
 
+/// Between two cards in the order of a workspace lies room for many more, so
+/// that one put there moves no other.
+pub(super) const APART: i64 = 1 << 32;
+
+/// The first place for `count` cards after `parent`, or at the end, and how
+/// far apart they come to be.
 pub(super) fn reserve(
     db: &Connection,
     w: WorkspaceId,
     parent: Option<CardId>,
     count: usize,
-) -> Result<i64> {
+) -> Result<(i64, i64)> {
     let key = w.to_string();
-    if let Some(parent) = parent {
-        let after: i64 = db.query_row(
-            "SELECT ordinal FROM placements WHERE workspace=?1 AND card=?2 AND removed=0",
-            params![key, parent.to_string()],
-            |r| r.get(0),
-        )?;
-        db.execute(
-            "UPDATE placements SET ordinal=ordinal+?3 WHERE workspace=?1 AND ordinal>?2",
-            params![key, after, count],
-        )?;
-        Ok(after + 1)
-    } else {
-        db.query_row(
-            "SELECT coalesce(max(ordinal),0)+1 FROM placements WHERE workspace=?1 AND removed=0",
-            [key],
-            |r| r.get(0),
-        )
+    let Some(parent) = parent else {
+        let last: i64 = db
+            .prepare_cached("SELECT coalesce(max(ordinal),0) FROM placements WHERE workspace=?1")?
+            .query_row([&key], |r| r.get(0))?;
+        return Ok((last + APART, APART));
+    };
+    let parent = parent.to_string();
+    let count = i64::try_from(count).unwrap_or(i64::MAX - 1) + 1;
+    let between = || -> Result<(i64, i64)> {
+        let after: i64 = db
+            .prepare_cached(
+                "SELECT ordinal FROM placements WHERE workspace=?1 AND card=?2 AND removed=0",
+            )?
+            .query_row([&key, &parent], |r| r.get(0))?;
+        let next: Option<i64> = db
+            .prepare_cached(
+                "SELECT min(ordinal) FROM placements WHERE workspace=?1 AND ordinal>?2",
+            )?
+            .query_row(params![key, after], |r| r.get(0))?;
+        let room = next.map_or(APART, |next| (next - after) / count);
+        Ok((after + room, room))
+    };
+    let free = between()?;
+    if free.1 > 0 {
+        return Ok(free);
     }
+    // So many came between these two that all of them are set apart anew.
+    db.execute(
+        "UPDATE placements SET ordinal=n*?2 FROM (
+            SELECT card c,row_number() OVER(ORDER BY ordinal,card) n FROM placements
+            WHERE workspace=?1)
+         WHERE workspace=?1 AND card=c",
+        params![key, APART],
+    )?;
+    between()
 }
 
 impl Edit<'_> {
@@ -327,7 +487,7 @@ impl Edit<'_> {
                 self.changes.push(Change::Card(w, card));
                 self.changes.push(Change::Groups(w));
                 self.touch(w)?;
-                self.remember(w, window::Step::MadeApp(app, card))?;
+                self.remember(w, Some(&Also::MadeApp(app, card)))?;
                 self.app(w, AppAction::Show(app))?;
             }
             AppAction::Keep(app, destination, bounds) => {
@@ -346,7 +506,8 @@ impl Edit<'_> {
                     FROM opened_cards o JOIN cards c ON c.id=o.card WHERE o.revision=?1)",
                     params![self.next, scroll, zoom],
                 )?;
-                self.remember(w, window::Step::KeptIn(ws.id))?;
+                // It is taken back where they were, too.
+                self.remember(w, None)?;
             }
             AppAction::Home(id) => {
                 found(db.execute("UPDATE pages SET url=(SELECT url FROM apps WHERE id=?1),title=(SELECT title FROM apps WHERE id=?1),scroll=0
@@ -416,7 +577,7 @@ impl Edit<'_> {
                      WHERE a.id=?1 AND p.anonymous=0",
                     [id.to_string()],
                     |r| {
-                        Ok(window::Step::RemovedApp {
+                        Ok(Also::RemovedApp {
                             app: App {
                                 id,
                                 title: r.get(0)?,
@@ -432,7 +593,7 @@ impl Edit<'_> {
                         })
                     },
                 )?;
-                self.remember(w, step)?;
+                self.remember(w, Some(&step))?;
                 self.apply(Intent::RemoveApp(id))?;
             }
         }
@@ -451,19 +612,10 @@ impl Edit<'_> {
         self.touch(w)
     }
 
-    pub(super) fn keep_answer(
-        &mut self,
-        w: WorkspaceId,
-        card: CardId,
-        kept: bool,
-        remember: bool,
-    ) -> Result<()> {
+    pub(super) fn keep_answer(&mut self, w: WorkspaceId, card: CardId, kept: bool) -> Result<()> {
         found(self.db.execute("UPDATE placements SET kept=?3 WHERE workspace=?1 AND card=?2 AND removed=0 AND kept<>?3
             AND EXISTS(SELECT 1 FROM cards WHERE id=?2 AND kind ->> '$.Answer' IS NOT NULL)",
             params![w.to_string(),card.to_string(),kept])?==1)?;
-        if remember {
-            self.remember(w, window::Step::KeptAnswer(card, !kept))?;
-        }
         name(self.db, w)?;
         self.changes.push(Change::Groups(w));
         self.touch(w)
@@ -474,7 +626,6 @@ impl Edit<'_> {
         w: WorkspaceId,
         ids: &[CardId],
         after: Option<CardId>,
-        remember: bool,
     ) -> Result<()> {
         let db = self.db;
         limit(ids.len() <= MAX_SELECTION)?;
@@ -482,35 +633,22 @@ impl Edit<'_> {
         require(!ids.is_empty() && selected.len() == ids.len())?;
         let rows = outline(db, w)?;
         require(after.is_none_or(|id| !selected.contains(&id) && rows.contains(&id)))?;
-        let old: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, id)| selected.contains(id))
-            .map(|(i, id)| (*id, i.checked_sub(1).map(|p| rows[p])))
-            .collect();
-        require(old.len() == ids.len())?;
-        if remember {
-            let step = match old.as_slice() {
-                [(id, prev)] => window::Step::Order(*id, *prev),
-                _ => window::Step::Orders(old),
-            };
-            self.remember(w, step)?;
-        }
-        let key = w.to_string();
-        let first = if after.is_some() {
-            reserve(db, w, after, ids.len())?
-        } else {
-            db.execute(
-                "UPDATE placements SET ordinal=ordinal+?2 WHERE workspace=?1",
-                params![key, ids.len()],
-            )?;
-            1
+        require(rows.iter().filter(|id| selected.contains(id)).count() == ids.len())?;
+        let (first, between) = match after {
+            Some(_) => reserve(db, w, after, ids.len())?,
+            None => {
+                let before: i64 = db
+                    .prepare_cached("SELECT min(ordinal) FROM placements WHERE workspace=?1")?
+                    .query_row([w.to_string()], |r| r.get(0))?;
+                (before - APART * ids.len() as i64, APART)
+            }
         };
         let mut place = db.prepare_cached(
             "UPDATE placements SET ordinal=?3 WHERE workspace=?1 AND card=?2 AND removed=0",
         )?;
-        for (ordinal, id) in (first..).zip(ids) {
-            place.execute(params![key, id.to_string(), ordinal])?;
+        for (n, id) in ids.iter().enumerate() {
+            let at = first + between * n as i64;
+            place.execute(params![w.to_string(), id.to_string(), at])?;
         }
         self.changes.push(Change::Groups(w));
         self.touch(w)

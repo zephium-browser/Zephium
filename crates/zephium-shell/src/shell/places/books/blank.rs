@@ -1,15 +1,25 @@
 //! Notes before there is one: a blank page to write on.
 
 use gpui::{
-    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement as _, Styled,
+    div, AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement as _, Styled, Window,
 };
+use gpui_component::input::InputState;
 use zephium_ui::{
-    parts::Typed as _,
-    tokens::{space, text, ActiveLook as _},
+    parts::{
+        adding::{Adding, Field},
+        inline, Button, ButtonKind, ButtonSize, Typed as _,
+    },
+    sign::Sign,
+    tokens::{size, space, text, ActiveLook as _},
 };
 
+use super::super::act;
+use super::note::command;
 use super::*;
+
+/// What the line over the list is for.
+pub(super) const ASKS: &str = "Find or start a note";
 
 impl Shell {
     /// Nothing is kept, and nothing is open to write in.
@@ -32,6 +42,7 @@ impl Shell {
     /// The page as it is before its first word. A press anywhere on it begins
     /// to write, and the words don't move for it.
     pub(super) fn blank_page(&self, away: Pixels, cx: &Context<Self>) -> AnyElement {
+        let look = cx.look();
         div()
             .id("blank-page")
             .role(gpui::Role::Button)
@@ -47,11 +58,86 @@ impl Shell {
                 div()
                     .w_full()
                     .max_w(row::note_width())
-                    .step(text::reading())
-                    .text_color(cx.look().ink.secondary)
-                    .child("Write a note"),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .step(text::reading())
+                            .text_color(look.ink.secondary)
+                            .child("Write a note"),
+                    ),
             )
             .on_click(cx.listener(|s, _, w, cx| s.start_note("", w, cx)))
+            .into_any_element()
+    }
+
+    /// The page in front, where a note can be about it.
+    fn page_noted(&self) -> Option<(p::CardId, String)> {
+        let card = self.front_page()?;
+        let url = self.card_url(card).filter(|url| p::valid_url(url))?;
+        let safe = !url.contains(['<', '>']) && !url.contains(char::is_whitespace);
+        safe.then_some((card, url))
+    }
+
+    fn begin_list(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.start_note("", w, cx);
+        self.set_block("- [ ] ", w, cx);
+    }
+
+    /// Where a note is looked for or begun, in the piece a task is added in.
+    pub(super) fn note_card(
+        &self,
+        line: &Entity<InputState>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let words = line.read(cx);
+        let writes = gpui::Focusable::focus_handle(words, cx).is_focused(window);
+        let empty = words.value().is_empty();
+        let hears = self.hears();
+        let into = line.clone();
+        let end = if hears || empty {
+            let name = if hears { "Stop dictating" } else { "Dictate" };
+            Button::icon("dictate-note", Sign::Speak, name)
+                .on(hears)
+                .on_press(act(cx, move |s, w, cx| {
+                    into.update(cx, |line, cx| line.focus(w, cx));
+                    s.toggle_voice(w, cx);
+                }))
+        } else {
+            Button::icon("clear-note", Sign::Close, "Clear").on_press(act(cx, |s, w, cx| {
+                s.clear_line(At::Notes, w, cx);
+                s.focus_line(At::Notes, w, cx);
+            }))
+        };
+        let mut fields = vec![
+            Field::new("note-blank", Sign::Note, "Start with a blank page", "Page")
+                .on_press(act(cx, |s, w, cx| s.start_note("", w, cx)))
+                .into_any_element(),
+            Field::new("note-list", Sign::Task, "Start with a list to tick", "List")
+                .on_press(act(cx, |s, w, cx| s.begin_list(w, cx)))
+                .into_any_element(),
+        ];
+        if let Some((card, url)) = self.page_noted() {
+            let (title, _, _) = self.page_words(card);
+            fields.push(
+                Field::new("note-page", Sign::Page, "Start about this page", title)
+                    .lead(Some(
+                        self.mark_of(card, size::icon_s(), cx).into_any_element(),
+                    ))
+                    .gives()
+                    .on_press(act(cx, move |s, w, cx| {
+                        s.read_note(command(format!("<{url}>\n")), w, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let words = inline::words(line, ASKS, text::about());
+        Adding::new("note-card", words)
+            .writes(writes)
+            .fields(fields)
+            .end(end.kind(ButtonKind::Bare).size(ButtonSize::Small))
+            .on_focus(act(cx, |s, w, cx| s.focus_line(At::Notes, w, cx)))
             .into_any_element()
     }
 }

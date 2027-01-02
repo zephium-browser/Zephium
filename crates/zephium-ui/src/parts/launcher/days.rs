@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::material::{focus_ring, Lit as _, Reach, Relief};
 use crate::parts::{Changed, Held, Touch, Typed};
-use crate::tokens::{radius, size, space, text, ActiveLook};
+use crate::tokens::{radius, size, space, text};
 
 #[derive(IntoElement)]
 pub struct Days {
@@ -24,7 +24,7 @@ pub struct Days {
 
 impl RenderOnce for Days {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         let (wide, high) = size::launcher_day();
         let (chosen, press) = (self.chosen, self.press);
         let days = self.days.into_iter().enumerate();

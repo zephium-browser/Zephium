@@ -3,11 +3,14 @@
 //! window's projection and drawn by `zephium_ui::parts::sidebar`.
 
 mod carry;
+mod days;
 mod drag;
 mod menus;
 mod names;
 mod outline;
 mod peek;
+mod spaces;
+mod subjects;
 mod swipe;
 use outline::Outline;
 use swipe::Swipe;
@@ -25,7 +28,7 @@ use gpui::{
 };
 use gpui_component::input::InputState;
 use zephium_ui::parts::sidebar::{
-    OutlineKey, RowKey, Sidebar, SidebarActions, SidebarApp, SidebarModel, SidebarRow,
+    OutlineKey, RowKey, Sidebar, SidebarActions, SidebarApp, SidebarModel, SidebarRow, Told,
 };
 use zephium_ui::parts::tools::DoingRow;
 use zephium_ui::parts::{AppIcon, Lead, RunState, Turning};
@@ -39,11 +42,10 @@ use super::places::{PlaceIntent, TaskRow, TaskState};
 use super::tools::SideLayer;
 use super::{creature, Chrome, Place, Shell};
 use crate::model::{self as m, CardId, CardKind, ResourceId, WorkspaceId};
-use zephium_host::contract::WorkspaceRow;
+use zephium_host::contract::{Content, WorkspaceRow};
 
 pub(super) use names::{chosen, NO_TITLE};
 use peek::quick_look;
-pub(super) use peek::Peek;
 pub(super) use zephium_ui::parts::sidebar::keys;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +59,10 @@ pub struct SideState {
     /// Apps by their place, and what a picture says of them.
     #[cfg(test)]
     pub(super) pretends: Vec<(usize, &'static str)>,
+    #[cfg(test)]
+    pub(super) top: bool,
+    #[cfg(test)]
+    pub(super) tells: Vec<(usize, &'static str, &'static str)>,
     pub renaming: Option<(Renaming, Entity<InputState>, gpui::Subscription)>,
     sound: Arc<std::collections::BTreeMap<ResourceId, bool>>,
     pub(super) layer: Entity<SideLayer>,
@@ -67,11 +73,21 @@ pub struct SideState {
     lifted: Option<AnyElement>,
     targets: zephium_ui::parts::sidebar::DropAreas,
     outline: Outline,
+    /// The months whose days show.
+    months: std::collections::HashSet<u32>,
+    /// The subjects the person was in. What was unfolded stays so.
+    been: RefCell<std::collections::HashSet<u128>>,
+    /// Which rows hold something, and whether it shows, as last drawn.
+    shown: RefCell<HashMap<RowKey, bool>>,
     swipe: Swipe,
     swipe_frame: bool,
 
     dropped: bool,
     pub pinned: Option<WorkspaceId>,
+    /// The pinned place that is looked into, and the wait before it.
+    glance: (Option<ResourceId>, Option<gpui::Task<()>>),
+    /// The pictures of the workspaces.
+    covers: HashMap<WorkspaceId, Arc<RenderImage>>,
     previewing: Option<u128>,
     warm: Option<std::time::Instant>,
     /// The keyboard's place while the sidebar has it.
@@ -82,11 +98,16 @@ pub struct SideState {
     pub(super) list: ScrollHandle,
     /// What was last scrolled into view, so the person can scroll away.
     revealed: Rc<std::cell::Cell<Option<RowKey>>>,
+    /// The note named like its workspace, as it was read, and what it says
+    /// first.
+    namesake: (Namesake, Option<gpui::Task<()>>),
     /// A workspace to rename once the window has moved into it.
     rename_on_arrival: Option<WorkspaceId>,
     /// The apps' icons, each made once from its picture.
     icons: RefCell<crate::media::Cache<ResourceId, (Arc<RenderImage>, AppIcon), { 1 << 20 }>>,
 }
+
+type Namesake = (Option<(CardId, i64)>, Option<SharedString>);
 
 impl SideState {
     /// Something from it is in the hand.
@@ -120,6 +141,10 @@ impl SideState {
         Self {
             #[cfg(test)]
             pretends: Vec::new(),
+            #[cfg(test)]
+            top: false,
+            #[cfg(test)]
+            tells: Vec::new(),
             renaming: None,
             sound: Default::default(),
             layer,
@@ -129,11 +154,16 @@ impl SideState {
             lifted: None,
             targets: Default::default(),
             outline: Outline::load(choices),
+            months: Default::default(),
+            been: Default::default(),
+            shown: Default::default(),
             swipe: Swipe::default(),
             swipe_frame: false,
 
             dropped: false,
             pinned: None,
+            glance: (None, None),
+            covers: HashMap::new(),
             warm: None,
             previewing: None,
             focus,
@@ -141,6 +171,7 @@ impl SideState {
             cursor: None,
             list: ScrollHandle::default(),
             revealed: Default::default(),
+            namesake: Default::default(),
             rename_on_arrival: None,
 
             icons: RefCell::default(),
@@ -273,6 +304,47 @@ impl Shell {
         apps.collect()
     }
 
+    /// The last things the pinned places told, the newest first.
+    fn pins_told(&self) -> Vec<Told> {
+        const MOST: usize = 2;
+        let apps = &self.store.state.places.apps;
+        let board = self.board.borrow();
+        let lead = |app: usize| {
+            let site = apps.get(app).and_then(|app| crate::media::site(&app.url));
+            let picture = site.and_then(|site| board.site_icon(&site));
+            picture.map_or(Lead::Sign(Sign::Bell), Lead::Picture)
+        };
+        #[cfg(test)]
+        if !self.side.tells.is_empty() {
+            let told = self.side.tells.iter().map(|(app, words, when)| Told {
+                app: *app,
+                lead: lead(*app),
+                words: (*words).into(),
+                when: Some((*when).into()),
+            });
+            return told.collect();
+        }
+        let rows = self.page_notices.iter().rev().filter_map(|row| {
+            let of = |app: &zephium_core::product::App| {
+                crate::media::site(&app.url).as_deref() == Some(row.site())
+            };
+            let app = apps.iter().position(of)?;
+            let (title, body) = (row.text.title.trim(), row.text.body.trim());
+            let words = match (title.is_empty(), body.is_empty()) {
+                (false, false) => format!("{title}: {body}"),
+                _ => format!("{title}{body}"),
+            };
+            let when = crate::pages::workflows::Clock::local_at(row.at);
+            Some(Told {
+                app,
+                lead: lead(app),
+                words: words.into(),
+                when: when.map(|(_, minute)| super::places::words::clock(minute).into()),
+            })
+        });
+        rows.take(MOST).collect()
+    }
+
     fn app_icon(&self, app: ResourceId, picture: Arc<RenderImage>) -> AppIcon {
         let mut icons = self.side.icons.borrow_mut();
         match icons.get(&app) {
@@ -301,11 +373,28 @@ impl Shell {
         } else {
             self.workspace_lead(workspace, &name)
         };
+        let cover = workspace
+            .day
+            .is_none()
+            .then(|| self.cover(workspace, &name));
         let mut row = SidebarRow::new(workspace_key(workspace.id), name, lead);
+        if cover.is_some() {
+            let going_on = self.going_on(workspace.id);
+            row.about = going_on.map(|(_, said)| said).or_else(|| {
+                let pages = workspace.pages.iter().take(3);
+                let pages: Vec<&str> = pages.map(|page| &**page).collect();
+                (!pages.is_empty()).then(|| pages.join(", ").into())
+            });
+            row.cover = cover;
+        }
         row.moves = workspace.day.is_none();
         row.described = workspace.day.is_none() && workspace.name.is_empty();
         row.strong = here;
         row.run = run;
+        row.asks = match run.map(creature::leads) {
+            Some(Lead::By(RunState::Waiting, who)) => Some(who),
+            _ => None,
+        };
         row.end = day.and_then(|day| short_day(&day.to_string()));
         row
     }
@@ -332,6 +421,12 @@ impl Shell {
                 }
                 let mut row = self.card_row(card);
                 row.moves = true;
+                // The workspace has its name already.
+                if row.name.trim() == canvas.workspace.name.trim()
+                    && let Some(says) = self.note_says(card)
+                {
+                    row.name = says;
+                }
                 if let Some(told) = self.working.rows.get(&id) {
                     row.kind = "coding agent";
                     row.name = told.name.clone();
@@ -352,6 +447,43 @@ impl Shell {
                 Some(row)
             })
             .collect()
+    }
+
+    /// What a note says after its name, where that is the name of the
+    /// workspace.
+    fn note_says(&self, card: &m::Card) -> Option<SharedString> {
+        let (of, says) = &self.side.namesake.0;
+        says.clone()
+            .filter(|_| *of == Some((card.id, card.changed)))
+    }
+
+    /// Reads that, once for as long as the note stays as it is.
+    pub(super) fn read_namesake(&mut self, cx: &mut Context<Self>) {
+        let name = self.store.state.canvas.workspace.name.trim();
+        let mut notes = self.cards().iter();
+        let note = notes.find(|card| {
+            matches!(card.kind, CardKind::Note(_)) && !name.is_empty() && card.title.trim() == name
+        });
+        let of = note.map(|card| (card.id, card.changed));
+        if self.side.namesake.0 .0 == of {
+            return;
+        }
+        let works = of.map(|(card, _)| {
+            let read = self.store.link.content(card);
+            cx.spawn(async move |this, cx| {
+                let Ok(Content::Note(text)) = read.await else {
+                    return;
+                };
+                let _ = this.update(cx, |this, cx| {
+                    let known = &mut this.side.namesake.0;
+                    if known.0 == of {
+                        known.1 = super::whole::first_line_of(&text);
+                        cx.notify();
+                    }
+                });
+            })
+        });
+        self.side.namesake = ((of, None), works);
     }
 
     pub(super) fn card_row(&self, card: &m::Card) -> SidebarRow {
@@ -436,38 +568,53 @@ impl Shell {
     pub(super) fn sidebar_model(&self, window: &Window, cx: &gpui::App) -> SidebarModel {
         let places = &self.store.state.places;
         let runs = self.workspace_runs();
-        let selection = &self.side.selection;
         let rows = self.workspace_names().map(|(workspace, name)| {
             let run = runs.get(&workspace.id).copied();
             let mut row = self.workspace_row(workspace, name, run);
             if Some(workspace.id) == self.workspace() {
-                self.fill_outline(&mut row, workspace.id);
-                for child in &mut row.inside {
-                    if let RowKey::Item(OutlineKey::Record(id)) = child.key {
-                        // Whoever is spoken to stands out, not what was
-                        // chosen for it to be given.
-                        let spoken = self.working.chosen;
-                        child.selected = self.place == Place::Canvas
-                            && spoken.is_none()
-                            && selection.ids.contains(&id);
-                        child.chosen =
-                            self.front_card() == Some(id.into()) || spoken == Some(id.into());
-                    }
-                }
-                // Whoever works here tells it with its own row.
-                if !row.inside.is_empty() {
-                    row.run = None;
-                }
-                self.join_rows(&mut row.inside);
+                self.fill_open(&mut row, workspace.id);
             }
             row
         });
         let mut rows: Vec<_> = rows.collect();
         outline::distinguish(&mut rows, &places.active);
+        self.rest_unused(&mut rows);
+        let named = rows.iter().position(|row| row.moves);
+        if let Some(at) = named {
+            let head = SidebarRow::new(
+                RowKey::Head(0),
+                self.tr("Workspaces"),
+                Lead::Sign(Sign::Canvas),
+            );
+            rows.insert(at, head);
+        }
+        let mut days = self.day_rows();
+        if let Some(here) = self.workspace().filter(|w| self.is_past(*w)) {
+            let key = days::day_key(here);
+            let months = days.iter_mut().flat_map(|row| match row.key {
+                RowKey::Month(_) => row.inside.iter_mut().collect(),
+                _ => vec![row],
+            });
+            if let Some(row) = months.into_iter().find(|row| row.key == key) {
+                row.strong = true;
+                self.fill_open(row, here);
+            }
+        }
+        rows.extend(days);
         // A private window begins with nothing, so it lists nothing.
-        if self.store.link.private && rows.len() == 1 && self.cards().is_empty() {
+        if self.store.link.private && self.cards().is_empty() {
             rows.clear();
         }
+        fn folds(rows: &[SidebarRow], shown: &mut HashMap<RowKey, bool>) {
+            for row in rows {
+                shown.extend(row.arrow.map(|open| (row.key, open)));
+                folds(&row.inside, shown);
+            }
+        }
+        let mut shown = self.side.shown.borrow_mut();
+        shown.clear();
+        folds(&rows, &mut shown);
+        drop(shown);
         let space = places
             .spaces
             .iter()
@@ -482,6 +629,11 @@ impl Shell {
             } else {
                 self.side_apps()
             },
+            #[cfg(test)]
+            apps_last: !self.side.top,
+            #[cfg(not(test))]
+            apps_last: true,
+            told: self.pins_told(),
             space: match space {
                 _ if self.store.link.private => "Private".into(),
                 Some(space) => space.name.clone().into(),
@@ -510,12 +662,36 @@ impl Shell {
         if self.places.open.is_some() || model.apps.iter().any(|app| app.selected) {
             model.rows.iter_mut().for_each(unchoose);
         } else if model.chosen().is_none()
-            && let Some(key) = current.map(workspace_key)
-            && let Some(row) = model.rows.iter_mut().find(|row| row.key == key)
+            && let Some(here) = current
+            && let Some(row) = find_mut(&mut model.rows, &|key| {
+                key == workspace_key(here) || key == days::day_key(here)
+            })
         {
             row.chosen = true;
         }
         model
+    }
+
+    /// Everything in the workspace in front, under its row.
+    fn fill_open(&self, row: &mut SidebarRow, id: WorkspaceId) {
+        let selection = &self.side.selection;
+        self.fill_outline(row, id);
+        for child in &mut row.inside {
+            if let RowKey::Item(OutlineKey::Record(id)) = child.key {
+                // Whoever is spoken to stands out, not what was chosen for it
+                // to be given.
+                let spoken = self.working.chosen;
+                child.selected =
+                    self.place == Place::Canvas && spoken.is_none() && selection.ids.contains(&id);
+                child.chosen = self.front_card() == Some(id.into()) || spoken == Some(id.into());
+            }
+        }
+        // Whoever works here tells it with its own row.
+        if row.arrow == Some(true) {
+            row.run = None;
+        }
+        self.join_rows(&mut row.inside);
+        row.inside = self.by_subject(std::mem::take(&mut row.inside));
     }
 
     /// Pages that are open beside each other share the row of the first.
@@ -546,10 +722,16 @@ impl Shell {
             return vec![];
         }
         let tasks = self.places.tasks.tasks.iter();
-        let here = self.workspace();
+        // Those with a workspace in the list stand under it.
+        let listed = |t: &TaskRow| {
+            t.workspace.as_ref().is_some_and(|w| {
+                let mut listed = self.store.state.places.active.iter();
+                listed.any(|row| row.id == w.0) || Some(w.0) == self.workspace()
+            })
+        };
         let mut runs: Vec<_> = tasks
             .filter(|t| t.run && matches!(t.state, TaskState::Running | TaskState::Waiting))
-            .filter(|t| here.is_none() || t.workspace.as_ref().map(|w| w.0) != here)
+            .filter(|t| !listed(t))
             .collect();
         runs.sort_by_key(|t| t.state != TaskState::Waiting);
         runs.into_iter()
@@ -593,7 +775,7 @@ impl Shell {
         let (mark, otherwise) = match task.state {
             TaskState::Waiting => (RunState::Waiting, "Needs you"),
             TaskState::Running => (RunState::Working(Turning::Going), "At work"),
-            TaskState::Failed => (RunState::Failed, "Stopped"),
+            TaskState::Failed => (RunState::Failed, super::work::FAILED),
             _ => (RunState::Done, "Done"),
         };
         let about = match (&task.detail, &task.workspace) {
@@ -621,6 +803,7 @@ impl Shell {
             self.rename_workspace(w, window, cx);
         }
         self.prepare_neighbours(cx);
+        self.read_covers(cx);
         let mut model = self.sidebar_model(window, cx);
         self.side.lifted = self.carrying(&mut model, window, cx);
         let list = self.side.list.clone();
@@ -661,7 +844,7 @@ impl Shell {
         let editor = model.renaming.and_then(|key| match key {
             RowKey::Workspace(w) => self.editor(Renaming::Workspace(w.into()), cx),
             RowKey::Item(OutlineKey::Record(id)) => self.editor(Renaming::Item(id.into()), cx),
-            RowKey::Item(_) => None,
+            _ => None,
         });
         let space_editor = self.editor(Renaming::Space(self.store.state.places.space), cx);
         // The list says it all where it is open.
@@ -679,7 +862,10 @@ impl Shell {
                 .children(marks)
                 .into_any_element()
         });
+        let (offers, offered) = (self.offered_places(cx), self.offered_apps(cx));
         let sidebar = Sidebar::new(model, self.sidebar_actions(cx))
+            .offers(offers)
+            .offered(offered)
             .inset(self.side_inset())
             .slide(self.swipe_offset(), self.neighbour(), self.reduce())
             .doing(self.at_work(cx))
@@ -726,7 +912,18 @@ impl Shell {
             )
             .into_any_element()
         });
-        pinned.into_iter().chain(self.side.lifted.take())
+        let glance = self.app_glance(cx).map(|look| {
+            gpui::deferred(
+                gpui::anchored()
+                    .snap_to_window()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .position(point(card.right(), card.bottom()))
+                    .child(look),
+            )
+            .into_any_element()
+        });
+        let looks = pinned.into_iter().chain(glance);
+        looks.chain(self.side.lifted.take())
     }
 
     fn sidebar_actions(&self, cx: &mut Context<Self>) -> SidebarActions {
@@ -739,6 +936,16 @@ impl Shell {
             Some(Rc::new(move |value, window, cx| {
                 let _ = shell.update(cx, |this, cx| act(this, value, window, cx));
             }))
+        }
+        fn looks(
+            cx: &Context<Shell>,
+            look: fn(&Shell, u128, &gpui::App) -> AnyElement,
+        ) -> zephium_ui::parts::sidebar::PeekView {
+            let shell = cx.weak_entity();
+            Rc::new(move |id, _, cx| match shell.upgrade() {
+                Some(shell) => look(shell.read(cx), id, cx),
+                None => div().into_any_element(),
+            })
         }
         let does = |act: fn(&mut Shell, &mut Window, &mut Context<Shell>)| {
             let shell = cx.weak_entity();
@@ -758,7 +965,10 @@ impl Shell {
             on_fold: hears(cx, |this, key, _, cx| this.fold_row(key, cx)),
             on_close: hears(cx, |this, key, w, cx| this.remove_row(key, w, cx)),
             on_menu: hears(cx, |this, (key, at), window, cx| {
-                if !matches!(key, RowKey::Item(OutlineKey::Slot(_))) {
+                if !matches!(
+                    key,
+                    RowKey::Item(OutlineKey::Slot(_)) | RowKey::Head(_) | RowKey::Month(_)
+                ) {
                     this.open_menu(Subject::Row(key), at, window, cx);
                 }
             }),
@@ -792,15 +1002,10 @@ impl Shell {
                         .saturating_duration_since(then)
                         < zephium_ui::motion::MENU_IN
                 }),
-            page_peek: Some({
-                let owner = cx.weak_entity();
-                Rc::new(move |id, _, cx| {
-                    let Some(shell) = owner.upgrade() else {
-                        return div().into_any_element();
-                    };
-                    let s = shell.read(cx);
-                    s.page_peek(id.into(), cx)
-                })
+            page_peek: Some(looks(cx, |s, id, cx| s.page_peek(id.into(), cx))),
+            subject_peek: Some(looks(cx, |s, id, cx| s.subject_peek(id.into(), cx))),
+            on_app_hover: hears(cx, |s, (id, over), _, cx| {
+                s.app_hovered(id.into(), over, cx)
             }),
             peek: Some(Rc::new(move |id, _, cx| {
                 let Some(shell) = peeked.upgrade() else {
@@ -827,7 +1032,20 @@ impl Shell {
                 self.switch_workspace(id.into(), window, cx);
                 self.side.focus.focus(window, cx);
             }
-            RowKey::Item(OutlineKey::Slot(_)) => {}
+            RowKey::Day(id) => {
+                self.switch_workspace(id.into(), window, cx);
+                self.side.focus.focus(window, cx);
+            }
+            RowKey::Subject(id) => {
+                let asked = self.subject_named(id.into()).asked;
+                match asked.filter(|_| self.place == Place::Canvas) {
+                    Some(card) => self.go_to(card, cx),
+                    None => self.fold_row(key, cx),
+                }
+                self.side.focus.focus(window, cx);
+            }
+            RowKey::Month(_) => self.fold_row(key, cx),
+            RowKey::Head(_) | RowKey::Item(OutlineKey::Slot(_)) => {}
             RowKey::Item(OutlineKey::Record(id)) => {
                 let id = CardId::from(id);
                 let keys = window.modifiers();
@@ -925,22 +1143,25 @@ impl Shell {
                 }
             }
             "left" => {
-                if let Some(key) = self.side.cursor
-                    && model.row(key).is_some_and(|r| r.arrow == Some(true))
-                {
-                    self.fold_row(key, cx);
-                }
-                if matches!(self.side.cursor, Some(RowKey::Item(_))) {
-                    self.side.cursor = self.workspace().map(workspace_key);
+                let open = |key| model.row(key).is_some_and(|r| r.arrow == Some(true));
+                match self.side.cursor {
+                    Some(key) if open(key) => self.fold_row(key, cx),
+                    // To what holds it.
+                    Some(key) => {
+                        if let Some(holder) = model.holder(key) {
+                            self.side.cursor = Some(holder);
+                        }
+                    }
+                    None => {}
                 }
             }
             "right" => {
-                if let Some(key @ RowKey::Workspace(_)) = self.side.cursor {
+                if let Some(key) = self.side.cursor {
                     if model.row(key).is_some_and(|r| r.arrow == Some(false)) {
                         self.fold_row(key, cx);
                     } else if let Some(first) = model.row(key).and_then(|r| r.inside.first()) {
                         self.side.cursor = Some(first.key);
-                    } else if let RowKey::Workspace(id) = key {
+                    } else if let RowKey::Workspace(id) | RowKey::Day(id) = key {
                         self.switch_workspace(id.into(), window, cx);
                     }
                 }
@@ -997,6 +1218,14 @@ impl Shell {
     fn remove_row(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<Self>) {
         match key {
             RowKey::Workspace(w) => self.remove_workspace(w.into(), window, cx),
+            RowKey::Subject(id) => {
+                let cards = self.cards_of(id.into());
+                self.side.dropped = true;
+                self.remove(cards, window, cx);
+                self.side.focus.focus(window, cx);
+                self.side.cursor = None;
+            }
+            RowKey::Day(_) | RowKey::Month(_) | RowKey::Head(_) => {}
             RowKey::Item(OutlineKey::Slot(_)) => {}
             RowKey::Item(OutlineKey::Record(id)) if self.working.knows(id.into()) => {
                 self.put_away(id.into(), cx);
@@ -1060,6 +1289,16 @@ impl Shell {
 
 /// What a workspace is called until it has a name or something in it.
 const UNNAMED: &str = "New workspace";
+
+fn find_mut<'a>(
+    rows: &'a mut [SidebarRow],
+    is: &impl Fn(RowKey) -> bool,
+) -> Option<&'a mut SidebarRow> {
+    rows.iter_mut().find_map(|row| match is(row.key) {
+        true => Some(row),
+        false => find_mut(&mut row.inside, is),
+    })
+}
 
 fn unchoose(row: &mut SidebarRow) {
     row.chosen = false;

@@ -239,9 +239,14 @@ impl RobotsBook {
                 {
                     return false;
                 }
-                let rules = read_robots(fetch, url)
-                    .await
-                    .unwrap_or_else(|_| Robots::unavailable(false));
+                let Ok(rules) = read_robots(fetch, url).await else {
+                    // Not read this time. Whoever asks next asks for them
+                    // again, and somebody else may have them by now.
+                    let rules = self.held(&origin);
+                    return rules.is_some_and(|rules| {
+                        rules.allows(&url[Position::BeforePath..Position::AfterQuery])
+                    });
+                };
                 let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
                 if known.len() >= MAX_ROBOTS_ORIGINS {
                     return false;

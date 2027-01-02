@@ -8,15 +8,13 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use windows::core::Interface as _;
-use windows::System::DispatcherQueueController;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
-use windows::Win32::System::WinRT::{
-    CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
-};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{Compositor, ContainerVisual};
 use windows_numerics::Vector2;
+
+use super::CompositionQueue;
 
 pub(super) struct PageLayer {
     target: DesktopWindowTarget,
@@ -24,7 +22,8 @@ pub(super) struct PageLayer {
 }
 
 thread_local! {
-    static COMPOSITOR: RefCell<Option<(DispatcherQueueController, Compositor)>> = const { RefCell::new(None) };
+    static COMPOSITOR: RefCell<Option<(Compositor, Rc<CompositionQueue>)>> =
+        const { RefCell::new(None) };
     static LAYERS: RefCell<HashMap<isize, Weak<PageLayer>>> = RefCell::new(HashMap::new());
 }
 
@@ -32,17 +31,10 @@ pub(super) fn compositor() -> Option<Compositor> {
     COMPOSITOR.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
-            let options = DispatcherQueueOptions {
-                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
-                threadType: DQTYPE_THREAD_CURRENT,
-                apartmentType: DQTAT_COM_NONE,
-            };
-            // SAFETY: creates this thread's dispatcher queue, which the
-            // compositor requires; it lives as long as the thread's layers.
-            let queue = unsafe { CreateDispatcherQueueController(options) }.ok()?;
-            *slot = Some((queue, Compositor::new().ok()?));
+            let queue = CompositionQueue::current()?;
+            *slot = Some((Compositor::new().ok()?, queue));
         }
-        slot.as_ref().map(|(_, compositor)| compositor.clone())
+        slot.as_ref().map(|(compositor, _)| compositor.clone())
     })
 }
 

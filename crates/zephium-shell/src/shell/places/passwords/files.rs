@@ -65,11 +65,11 @@ impl Shell {
                 let unknown = c.different - c.older - c.newer;
                 if c.newer + c.older > 0 {
                     about.push_str(&format!(
-                        "\nIf you take the newer passwords, Zephium will replace {} and skip {}.",
+                        "\nIf you use the newer passwords, Zephium will replace {} and skip {}.",
                         c.newer, c.older
                     ));
                     actions = actions.child(
-                        button("password-newer", "Take the newer")
+                        button("password-newer", "Use newer")
                             .on_press(act(cx, |this, _, cx| this.accept_file(true, cx))),
                     );
                 }
@@ -84,7 +84,7 @@ impl Shell {
                         if c.different > 0 {
                             "Keep both"
                         } else {
-                            "Bring passwords"
+                            "Import passwords"
                         },
                     )
                     .on_press(act(cx, |this, _, cx| this.accept_file(false, cx))),
@@ -103,7 +103,7 @@ impl Shell {
                     files.skipped
                 ));
             }
-            add(SettingRow::new("password-done", "Passwords brought in")
+            add(SettingRow::new("password-done", "Passwords imported")
                 .about(about)
                 .under(
                     buttons()
@@ -114,16 +114,14 @@ impl Shell {
                         .child(cancel("Keep file")),
                 ));
         } else {
-            add(
-                SettingRow::new("password-bring", "Bring passwords from a file")
-                    .about("Choose a CSV file and review it before saving anything.")
-                    .control(
-                        button("password-pick", "Choose file…")
-                            .on_press(act(cx, |this, _, cx| this.pick_passwords(cx))),
-                    ),
-            );
+            add(SettingRow::new("password-bring", "Import passwords")
+                .about("From a CSV file. You review it before anything is saved.")
+                .control(
+                    button("password-pick", "Choose file…")
+                        .on_press(act(cx, |this, _, cx| this.pick_passwords(cx))),
+                ));
             if any {
-                add(SettingRow::new("password-save", "Save passwords to a file")
+                add(SettingRow::new("password-save", "Export passwords")
                     .about("Anyone who opens this CSV file can read every password in it.")
                     .control(
                         button("password-save-as", "Save as…")
@@ -151,7 +149,7 @@ impl Shell {
                             cx.notify();
                         }));
                     SettingRow::new("password-old", "Passwords from before 2.0")
-                        .about("Any passwords saved in this profile before 2.0 can still fill in. They appear here only after you save them again.")
+                        .about("Still fill in, but aren’t listed until saved again.")
                         .control(ask)
                 };
                 rows.push((
@@ -247,7 +245,7 @@ impl Shell {
                             "Saving the file…",
                             PasswordAsk::Export(path, proof, to),
                             move |_| Ok(Some(if escaped.try_recv().map_err(|_| CLOSED)? {
-                                "File saved. Other apps may keep an extra apostrophe before names or passwords that look like formulas."
+                                "Saved. Some apps may show an extra apostrophe before names or passwords that look like formulas."
                             } else {
                                 "Passwords saved to the file"
                             })),

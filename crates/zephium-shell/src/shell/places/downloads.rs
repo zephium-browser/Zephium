@@ -16,17 +16,18 @@ use zephium_core::tasks::Date;
 use zephium_host::contract::Ask;
 use zephium_ui::material::{edge_layer, Lit as _, Reach, Relief};
 use zephium_ui::parts::beside::{self, Row, Said};
-use zephium_ui::parts::place::Empty;
+use zephium_ui::parts::place::{self, Empty};
+use zephium_ui::parts::tile::{self, Shown, Tile};
 use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Menu, Progress, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
-use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth};
+use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
 
 use super::act;
 use super::everyday::Run;
 use super::history::{more_button, with_menu};
 use super::library::Seen;
 use super::listed::{key, Drawn, Looked, Of};
-use super::words::say_past;
+use super::words::{say_date, say_month, say_past};
 use super::Panel;
 use crate::pages::workflows::Clock;
 use crate::shell::downloads::{part, size as amount, sort, DownloadIntent, Downloading, Got};
@@ -37,7 +38,8 @@ use crate::shell::Shell;
 pub(super) enum Line {
     /// It comes in now, or waits to.
     Coming(SharedString),
-    Day(Date),
+    /// One day, or in pictures what is not much older.
+    Day(SharedString),
     File(SharedString),
     NotRead,
     Elsewhere,
@@ -86,6 +88,48 @@ impl Render for Ghost {
             )
             .child(div().min_w_0().one_line().child(self.0.clone()))
     }
+}
+
+/// The head a file stands under among pictures: a day of its own would leave
+/// most lines with one of them.
+fn span_of(date: Date, today: Date) -> SharedString {
+    let days = today.epoch_days() - date.epoch_days();
+    match days {
+        ..2 => say_past(date, date, today).into(),
+        2..7 => "The past week".into(),
+        _ => say_month(date).into(),
+    }
+}
+
+/// A file nobody can look into: a sheet that says what it is.
+fn sheet(name: &str, look: &Look) -> impl IntoElement {
+    let kind = std::path::Path::new(name).extension();
+    let kind = kind
+        .and_then(|kind| kind.to_str())
+        .filter(|kind| kind.len() < 6);
+    let high = size::control_l() * 2.4;
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(space::s6())
+        .h(high)
+        .w(high * 0.78)
+        .bg(look.tone.raised)
+        .shadow(look.shadow(Depth::Control))
+        .lit(radius::row(), look.edge(Relief::Raised, Reach::Control))
+        .child(
+            Glyph::new(sort(name))
+                .size(size::icon_l())
+                .color(look.ink.secondary),
+        )
+        .children(kind.map(|kind| {
+            div()
+                .step(text::caption())
+                .text_color(look.ink.tertiary)
+                .child(kind.to_uppercase())
+        }))
 }
 
 impl Shell {
@@ -189,7 +233,11 @@ impl Shell {
         if more && rows.len() < 30 {
             self.older_downloads(cx);
         }
-        self.lay_downloads(&rows, &looked, more);
+        let wall = !side && !self.listed(Of::Downloads).plain;
+        self.lay_downloads(&rows, &looked, more, wall);
+        let room = place::content_width(width);
+        let (across, tile) = tile::across(room);
+        self.lay_wall(Of::Downloads, if wall { across } else { 1 });
         let none = if !rows.is_empty() || more && !failed {
             None
         } else if failed {
@@ -201,10 +249,7 @@ impl Shell {
                 })),
             ))
         } else if looked.is_empty() {
-            Some(Empty::new(
-                "No downloads yet",
-                "Files you download show up here. They are saved in your Downloads folder.",
-            ))
+            Some(Empty::new("Files you download are here", ""))
         } else {
             let how = "Try fewer letters, or the site it came from.";
             let none = Empty::new("No download like that", how);
@@ -240,7 +285,7 @@ impl Shell {
                 of: Of::Downloads,
                 side,
                 width,
-                broad: false,
+                broad: wall,
                 above,
                 none,
             },
@@ -248,13 +293,16 @@ impl Shell {
                 if n + 12 >= this.everyday.got.len() {
                     this.older_downloads(cx)
                 }
+                if wall && let Some(row) = this.files_row(n, (room, tile), window, cx) {
+                    return row;
+                }
                 this.download_line(n, window, cx)
             },
             cx,
         )
     }
 
-    fn lay_downloads(&mut self, rows: &[usize], looked: &Looked, more: bool) {
+    fn lay_downloads(&mut self, rows: &[usize], looked: &Looked, more: bool, wall: bool) {
         let today = self.today();
         let mut lines = Vec::with_capacity(rows.len() + 8);
         let of = rows.iter().map(|&i| &self.downloads[i]);
@@ -263,8 +311,13 @@ impl Shell {
         let mut day = None;
         for d in of.filter(|d| ended(d)) {
             let date = Clock::local_at(d.at).map_or(today, |(date, _)| date);
-            if day.replace(date) != Some(date) {
-                lines.push(Line::Day(date));
+            let said: SharedString = match wall {
+                true => span_of(date, today),
+                false => say_past(date, date, today).into(),
+            };
+            if day.as_ref() != Some(&said) {
+                lines.push(Line::Day(said.clone()));
+                day = Some(said);
             }
             lines.push(Line::File(d.id.clone()));
         }
@@ -275,7 +328,7 @@ impl Shell {
         }
         let keys = lines.iter().map(|line| match line {
             Line::Coming(id) => key((1, id)),
-            Line::Day(date) => key((2, date.epoch_days())),
+            Line::Day(day) => key((2, day)),
             Line::File(id) => key((3, id)),
             Line::NotRead => key(4),
             Line::Elsewhere => key(5),
@@ -283,6 +336,195 @@ impl Shell {
         let keys = keys.collect();
         self.everyday.got = lines;
         self.listed_mut(Of::Downloads).lay(keys);
+    }
+
+    /// Which of them stand beside each other, by the first of each row: what
+    /// comes in is as wide as two files are.
+    pub(super) fn downloads_grid(&self, across: usize) -> Vec<usize> {
+        let got = &self.everyday.got;
+        let mut grid: Vec<usize> = (0..got.len()).collect();
+        let (mut first, mut used) = (0, 0);
+        for (n, line) in got.iter().enumerate() {
+            let most = match line {
+                Line::Coming(_) => (across / 2).max(1),
+                Line::File(_) => across,
+                _ => {
+                    used = 0;
+                    continue;
+                }
+            };
+            if used == 0 || used == most {
+                (first, used) = (n, 0);
+            }
+            used += 1;
+            grid[n] = first;
+        }
+        grid
+    }
+
+    /// The same for the keyboard.
+    pub(super) fn downloads_across(&self) -> Vec<Vec<usize>> {
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        for n in self.download_rows() {
+            let row = self.listed(Of::Downloads).beside(n);
+            match rows.last_mut() {
+                Some(last) if row.len() == 1 && self.listed(Of::Downloads).grid()[n] == last[0] => {
+                    last.push(n)
+                }
+                _ => rows.push(vec![n]),
+            }
+        }
+        rows
+    }
+
+    fn files_row(
+        &mut self,
+        n: usize,
+        (room, wide): (Pixels, Pixels),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let at = self.listed(Of::Downloads).beside(n);
+        let coming = match self.everyday.got.get(n)? {
+            Line::Day(day) => {
+                return Some(tile::head(day.clone(), &cx.look()).into_any_element());
+            }
+            Line::Coming(_) => true,
+            Line::File(_) => false,
+            _ => return None,
+        };
+        let most = (self.listed(Of::Downloads).across / 2).max(1) as f32;
+        let gap = space::s16();
+        let files = at.filter_map(|n| {
+            let d = self.got_at(n)?.clone();
+            Some(match coming {
+                true => {
+                    let card = self.file_row(n, &d, window, cx);
+                    let wide = (room - gap * (most - 1.)) / most;
+                    div().flex_none().w(wide).child(card).into_any_element()
+                }
+                false => self.file_tile(n, &d, wide, window, cx),
+            })
+        });
+        let files: Vec<_> = files.collect();
+        Some(if coming {
+            let row = div().flex().items_start().gap_x(gap).pb(space::s8());
+            row.children(files).into_any_element()
+        } else {
+            tile::line(wide, 1).children(files).into_any_element()
+        })
+    }
+
+    /// A file as it looks inside, or as a sheet with its kind on it.
+    fn file_tile(
+        &mut self,
+        n: usize,
+        d: &Downloading,
+        wide: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = cx.look();
+        let seen = match d.got {
+            Got::Done => self.file_face(&d.id, true, cx),
+            _ => Seen::None,
+        };
+        let gone = matches!(seen, Seen::Gone);
+        let (picture, face) = match seen {
+            Seen::Picture(picture) => (Some(picture), None),
+            Seen::Icon(icon) => {
+                let icon = img(icon).size(size::control_l() * 2.);
+                (None, Some(icon.into_any_element()))
+            }
+            _ => (None, Some(sheet(&d.name, &look).into_any_element())),
+        };
+        let face = div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(face);
+        let here = self.listed(Of::Downloads).at == Some(n);
+        let subject = Subject::Got(key(&d.id));
+        let about = self.menu_subject(cx) == Some(subject);
+        let of = key(&d.id) as usize;
+        let id = d.id.clone();
+        let button = |sign, name: &'static str, intent: DownloadIntent| {
+            Button::icon(("file-does", of), sign, name)
+                .size(ButtonSize::Small)
+                .on_press(act(cx, move |s, _, cx| {
+                    s.download_intent(intent.clone(), cx)
+                }))
+        };
+        let does = match d.got {
+            Got::Done if gone => None,
+            Got::Done => Some(button(
+                Sign::Folder,
+                "Show in its folder",
+                DownloadIntent::Show(id),
+            )),
+            Got::Failed(_) => Some(button(
+                Sign::Reload,
+                "Try again",
+                DownloadIntent::Restart(id),
+            )),
+            _ => Some(button(
+                Sign::Reload,
+                "Download again",
+                DownloadIntent::Restart(id),
+            )),
+        };
+        let shown = Shown {
+            picture,
+            icon: None,
+            name: d.name.clone(),
+        };
+        let mut said = self.said_of(d, gone, cx);
+        // Its head names no day.
+        let today = self.today();
+        let day = Clock::local_at(d.at).map(|(date, _)| date);
+        if let Some(day) = day.filter(|day| today.epoch_days() - day.epoch_days() > 1) {
+            said = said.and(say_date(day));
+        }
+        let mut tile = Tile::new(("file", of), wide, shown, d.name.clone(), said)
+            .face(face)
+            .cursor(here || about, here && window.last_input_was_keyboard())
+            .on_press(act(cx, move |s, _, cx| {
+                s.listed_mut(Of::Downloads).at = Some(n);
+                s.open_download(n, cx);
+                cx.notify();
+            }));
+        if let Some(does) = does {
+            tile = tile.action(does);
+        }
+        let tile = tile.action(more_button(("file-more", of), subject, cx));
+        match d.got == Got::Done && !gone {
+            true => with_menu(self.can_leave(d, tile, cx), subject, cx),
+            false => with_menu(tile, subject, cx),
+        }
+    }
+
+    fn said_of(&self, d: &Downloading, gone: bool, cx: &Context<Self>) -> Said {
+        let look = cx.look();
+        let from = |size: Option<String>| match size {
+            Some(size) => format!("{size} from {}", d.site),
+            None => format!("From {}", d.site),
+        };
+        match &d.got {
+            Got::Done if gone => Said::new("No longer in its folder"),
+            Got::Done if d.insecure => {
+                let words = format!("{}, not encrypted", from(d.total.map(amount)));
+                Said::new(words)
+            }
+            Got::Done => Said::new(from(d.total.map(amount))),
+            Got::Held => Said::new("This file can harm your computer")
+                .ink(look.status.wait.text)
+                .lines(2),
+            Got::NeedsLink => Said::new("Paused, needs a new link"),
+            Got::Stopped => Said::new(from(Some("Stopped,".into()))),
+            Got::Failed(why) => Said::new(why.clone()).ink(look.status.bad.text).lines(2),
+            _ => Said::new(self.download_said(d)),
+        }
     }
 
     fn downloads_menu(&self, rows: &[usize], cx: &Context<Self>) -> Option<Menu> {
@@ -388,7 +630,7 @@ impl Shell {
     fn download_face(&mut self, d: &Downloading, cx: &mut Context<Self>) -> (AnyElement, bool) {
         let look = cx.look();
         let seen = if d.got == Got::Done {
-            self.file_face(&d.id, cx)
+            self.file_face(&d.id, false, cx)
         } else {
             Seen::None
         };
@@ -440,8 +682,7 @@ impl Shell {
         };
         let id = match line {
             Line::Coming(id) | Line::File(id) => id,
-            Line::Day(date) => {
-                let day = say_past(date, date, self.today());
+            Line::Day(day) => {
                 return beside::part(day, 0, None, &look).into_any_element();
             }
             Line::NotRead => {
@@ -485,26 +726,7 @@ impl Shell {
                 .size(ButtonSize::Small)
                 .on_press(press(intent))
         };
-        let from = |size: Option<String>| match size {
-            Some(size) => format!("{size} from {}", d.site),
-            None => format!("From {}", d.site),
-        };
-        let bad = look.status.bad.text;
-        let said = match &d.got {
-            Got::Done if gone => Said::new("No longer in its folder"),
-            Got::Done if d.insecure => {
-                let words = format!("{}, not encrypted", from(d.total.map(amount)));
-                Said::new(words)
-            }
-            Got::Done => Said::new(from(d.total.map(amount))),
-            Got::Held => Said::new("This file can harm your computer")
-                .ink(look.status.wait.text)
-                .lines(2),
-            Got::NeedsLink => Said::new("Paused, needs a new link"),
-            Got::Stopped => Said::new(from(Some("Stopped,".into()))),
-            Got::Failed(why) => Said::new(why.clone()).ink(bad).lines(2),
-            _ => Said::new(self.download_said(d)),
-        };
+        let said = self.said_of(d, gone, cx);
         let asks = d.got == Got::NeedsLink;
         let mut row = Row::new(("got", of), d.name.clone())
             .face(face)
@@ -605,16 +827,25 @@ impl Shell {
         if d.got != Got::Done || gone {
             return with_menu(row, subject, cx);
         }
-        // Where it lies is read as soon as it is taken, for when it leaves
-        // the window.
+        with_menu(self.can_leave(d, row, cx), subject, cx)
+    }
+
+    /// Lets a file be carried out of the window. Where it lies is read as
+    /// soon as it is taken.
+    fn can_leave(
+        &self,
+        d: &Downloading,
+        el: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let (shell, file) = (cx.weak_entity(), d.id.to_string());
         let place: Rc<RefCell<Option<PathBuf>>> = Rc::default();
         let carried = Carried {
             name: d.name.clone(),
             place,
         };
-        let row = div()
-            .id(("got-place", of))
+        div()
+            .id(("got-place", key(&d.id) as usize))
             .on_drag(carried, move |carried, _, _, cx| {
                 let place = carried.place.clone();
                 let read = shell.read_with(cx, |s, _| s.store.link.file_of(file.clone()));
@@ -629,8 +860,7 @@ impl Shell {
                 let files = FileDragPaths::new([(place, false)]);
                 Some(ExternalDragPayload::Files(files))
             })
-            .child(row);
-        with_menu(row, subject, cx)
+            .child(el)
     }
 
     pub(in crate::shell) fn render_got_menu(&self, id: u64, cx: &Context<Self>) -> Option<Menu> {

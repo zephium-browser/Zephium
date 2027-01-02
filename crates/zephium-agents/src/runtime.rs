@@ -19,6 +19,8 @@ type RejectedAutoMode = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
 enum Intent {
     Send(Message, Option<Slot>, Vec<StagedAttachment>),
     Interrupt,
+    /// Sum up the talk, where the program is asked and not told in words.
+    Compact,
     Answer(RequestId, Answer),
     Configure(ConfigChange),
 }
@@ -79,6 +81,9 @@ struct Probe {
     checked: tokio::time::Instant,
     location: Option<Located>,
 }
+/// So long a person has for signing in, with a second device at hand.
+const SIGN_IN: Duration = Duration::from_secs(10 * 60);
+
 pub(crate) struct Runtime {
     pub config: NativeConfig,
     closing: watch::Sender<bool>,
@@ -157,7 +162,7 @@ impl Runtime {
         }
         let result = tokio::select! {
             _=closing.changed()=>Err(Failure::Spawn),
-            result=tokio::time::timeout(Duration::from_secs(180),async {
+            result=tokio::time::timeout(SIGN_IN,async {
                 let loc=self.located(&p,false).await.ok_or(Failure::NotInstalled)?;
                 if loc.below_floor{return Err(Failure::BelowFloor)}
                 crate::login::sign_in(loc,url).await
@@ -406,6 +411,28 @@ impl Runtime {
         }
         submit(&e, Intent::Interrupt)
     }
+    /// Sums up the talk to make room. Claude is told by its own command,
+    /// which is a turn as any other; Codex is asked, and has to be awake.
+    pub fn compact(&self, id: &SessionId) -> Result<Option<SendDisposition>, SessionRefusal> {
+        let e = self.entry(id)?;
+        {
+            let v = e.view.lock().expect("view");
+            if !v.ready || !v.caps.compact {
+                return Err(SessionRefusal::Invalid);
+            }
+            if v.busy || !v.requests.is_empty() || (e.provider == Provider::Codex && !v.awake) {
+                return Err(SessionRefusal::Busy);
+            }
+        }
+        if e.provider == Provider::Codex {
+            return submit(&e, Intent::Compact).map(|()| None);
+        }
+        let input = TurnInput {
+            text: "/compact".into(),
+            ..Default::default()
+        };
+        self.send(id, input, vec![], None).map(Some)
+    }
     pub fn answer(&self, id: &SessionId, r: &RequestId, a: Answer) -> Result<(), SessionRefusal> {
         let e = self.entry(id)?;
         let mut v = e.view.lock().expect("view");
@@ -529,9 +556,8 @@ fn valid_spec(spec: &StartSpec) -> bool {
         })
         && match &spec.launch {
             Launch::New { prompt } => prompt.as_ref().is_none_or(crate::attachments::valid),
-            Launch::Continue(n) | Launch::Fork(n) => {
-                !n.0.is_empty() && n.0.len() <= 512 && !n.0.starts_with('-') && !n.0.contains('\0')
-            }
+            Launch::Continue(n) | Launch::Fork(n) => named(&n.0),
+            Launch::ForkAt { native, point } => named(&native.0) && named(point),
         }
 }
 struct Delivery {
@@ -816,6 +842,9 @@ impl SessionEnv {
                         failure = Some(reason.clone())
                     }
                     self.settle(d).await?;
+                    // The turn may have changed the branch.
+                    let told = folder_told(&d.folder).await?;
+                    self.emit(SessionEvent::Known(told)).await?;
                     if d.provider != Provider::Codex {
                         let diff = self.entry.view.lock().expect("view").history.diff(turn);
                         if !diff.is_empty() {
@@ -921,7 +950,7 @@ async fn initialize(
         env.log.write(format_args!("{found}"));
         d.native = match &spec.launch {
             Launch::Continue(id) => id.clone(),
-            Launch::Fork(_) => NativeId(String::new()),
+            Launch::Fork(_) | Launch::ForkAt { .. } => NativeId(String::new()),
             Launch::New { .. } => NativeId(uuid::Uuid::new_v4().to_string()),
         }
     }
@@ -989,6 +1018,11 @@ async fn initialize(
     } else {
         env.entry.view.lock().expect("view").caps = d.caps.clone();
     }
+    let mut facts: Vec<_> = std::mem::take(&mut d.facts);
+    facts.push(folder_told(&spec.folder).await?);
+    for fact in facts {
+        env.apply(d, vec![SessionEvent::Known(fact)]).await?
+    }
 
     let ingest_history = env.entry.view.lock().expect("view").history.is_new();
     for (index, item) in std::mem::take(&mut d.history).into_iter().enumerate() {
@@ -1045,6 +1079,16 @@ fn exited(status: std::process::ExitStatus) -> Failure {
         signal,
     }
 }
+/// Fit to stand among a program's arguments as the name of something.
+fn named(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 512 && !name.starts_with('-') && !name.contains('\0')
+}
+async fn folder_told(folder: &std::path::Path) -> Result<Known, Failure> {
+    let folder = folder.to_owned();
+    tokio::task::spawn_blocking(move || crate::folder::told(&folder))
+        .await
+        .map_err(|_| Failure::Storage)
+}
 async fn configure(
     d: &mut Driver,
     link: &mut Link,
@@ -1054,11 +1098,12 @@ async fn configure(
     match change {
         ConfigChange::Mode(mode) => {
             match d.provider {
-                Provider::Claude => claude::control(
-                    link,
-                    json!({"subtype":"set_permission_mode","mode":claude::permission_mode(&mode)?}),
-                )
-                .await?,
+                Provider::Claude => {
+                    let mode = claude::permission_mode(&mode)?;
+                    let ask = json!({"subtype":"set_permission_mode","mode":mode});
+                    let id = claude::control(link, ask).await?;
+                    d.strict.insert(id);
+                }
                 Provider::Acp { .. } => {
                     let (method, params) = acp::mode_change(d, &mode);
                     d.tracked(link, method, params).await?
@@ -1071,7 +1116,7 @@ async fn configure(
         ConfigChange::Model(model) => {
             match d.provider {
                 Provider::Claude => {
-                    claude::control(link, json!({"subtype":"set_model","model":model})).await?
+                    claude::control(link, json!({"subtype":"set_model","model":model})).await?;
                 }
                 Provider::Acp { .. } => {
                     d.tracked(
@@ -1208,6 +1253,11 @@ async fn drive(
                 }
             }
             Intent::Interrupt => d.interrupt(link).await?,
+            Intent::Compact => {
+                let params = json!({"threadId":d.native});
+                d.optional(link, "thread/compact/start", params, Optional::Compact)
+                    .await?;
+            }
             Intent::Answer(id, answer) => {
                 if d.requests.contains_key(&id) {
                     d.answer(link, &id, &answer).await?;
@@ -1361,6 +1411,8 @@ async fn run(
                         break;
                     }
                     Some(Intent::Configure(change)) => asleep(spec, change),
+                    // It fell asleep first: there is nothing to sum up now.
+                    Some(Intent::Compact) => {}
                     _ => return Err(Failure::Overloaded),
                 }
             }

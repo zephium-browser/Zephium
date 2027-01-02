@@ -6,7 +6,7 @@ use crate::{
     limits::Capacity,
     ports::*,
     registry::Registry,
-    transport::{BoxStream, Discovery, Identity, Listener, RegularProfile},
+    transport::{BoxStream, Discovery, Listener, RegularProfile},
     wire::{self, *},
 };
 use futures_util::{stream::FuturesUnordered, StreamExt};
@@ -54,16 +54,16 @@ impl Server {
             pair_gate: Semaphore::new(1),
         }
     }
-    /// Only the owner of the endpoint may initialize session credentials.
+    /// Dropping this run ends all its clients. The owner can keep the bound
+    /// listener while changing which clients are allowed on the next run.
     pub async fn run(
         &self,
-        id: Identity,
+        listener: &mut Listener,
         app_version: String,
         mut profiles: watch::Receiver<Vec<RegularProfile>>,
         shutdown: impl Future<Output = ()>,
         ready: impl FnOnce(&ControlFiles) -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut listener = Listener::bind(id).await?;
         ready(&self.files)?;
         let mut d = Discovery {
             protocol: PROTOCOL,

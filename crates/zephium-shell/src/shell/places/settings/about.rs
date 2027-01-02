@@ -21,18 +21,15 @@ impl Shell {
     /// What the updater says, as a sentence and the one thing to do.
     pub(in crate::shell::places) fn update_words(&self) -> (&'static str, Option<&'static str>) {
         match self.update_state() {
-            None | Some(Update::Unavailable) => ("This copy doesn’t update itself.", None),
+            None | Some(Update::Unavailable) => ("Updates are off in this version.", None),
             Some(Update::Idle) if !self.is_on(P::Updates, true) => {
-                ("You look for newer versions yourself.", Some("Look now"))
+                ("Automatic updates are off.", Some("Look now"))
             }
-            Some(Update::Idle | Update::Checking) => ("Looking for a newer version…", None),
-            Some(Update::Available) => ("A newer version is coming in.", None),
+            Some(Update::Idle | Update::Checking) => ("Checking for updates…", None),
+            Some(Update::Available) => ("Downloading update…", None),
             Some(Update::Current) => ("You have the newest version.", Some("Check again")),
             Some(Update::Ready) => ("A newer version is ready.", Some("Quit and update")),
-            Some(Update::Failed) => (
-                "The newest version couldn’t be checked. Look at your connection.",
-                Some("Try again"),
-            ),
+            Some(Update::Failed) => ("Couldn’t check. Are you online?", Some("Try again")),
         }
     }
 
@@ -123,12 +120,12 @@ impl Shell {
                     P::Updates,
                     "Look for updates",
                     self.is_on(P::Updates, true),
-                    "Zephium looks for a newer version each time it opens, and puts it in place \
-                     when you quit.",
+                    "Checks at launch, installs when you quit.",
                     cx,
                 ),
             ));
         }
+        rows.extend(self.system_row(cx));
         rows.push(self.diagnostics_row(cx));
         let credit = |n: usize, name: &'static str, about: &'static str, url: &'static str| {
             (
@@ -169,6 +166,12 @@ impl Shell {
             "Filter lists by EasyList and uBlock Origin",
             "What blocks ads and trackers. Creative Commons BY-SA 3.0 and GPL 3.0.",
             "https://easylist.to/",
+        ));
+        thanks.push(credit(
+            4,
+            "Towns by GeoNames",
+            "Where a town lies and what time it is there. Creative Commons Attribution 4.0.",
+            "https://www.geonames.org/",
         ));
         vec![
             Part::new("", who).bare(),

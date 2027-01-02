@@ -95,7 +95,7 @@ impl SearchLayer {
             (_, "enter") => self.press(at, cx),
             (_, "space") if self.cursor.is_some() => self.pick(at, cx),
             (_, "k") => self.choose(at, Wish::Keep, cx),
-            (_, "c") => self.compare_at(at, cx),
+            (_, "c") => self.compare_with(cx),
             (_, "n") => self.note(cx),
             (_, "b") if self.bookmark(cx) => {}
             (_, "escape") if self.pick_none(cx) => {}
@@ -202,15 +202,16 @@ impl SearchLayer {
         true
     }
 
-    #[cfg(feature = "check-app")]
+    #[cfg(any(test, feature = "check-app"))]
     pub(in crate::shell) fn go_to_page(&mut self, page: usize, cx: &mut Context<Self>) {
         self.go(Spot::Page(page), cx);
     }
 
     /// What one press does.
     pub(super) fn press(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        cx.emit(Used);
         match spot {
-            Spot::Name => self.fold(cx),
+            Spot::Name => cx.emit(Reveal(None)),
             Spot::Grow(i) => {
                 let formed = self.laid.form.as_ref();
                 let branch = formed.and_then(|formed| formed.form.branches.get(i));
@@ -219,11 +220,6 @@ impl SearchLayer {
                 }
             }
             Spot::Piece(i) => self.press_piece(i, cx),
-            Spot::Past(i) if i == self.trail.len() => {
-                self.earlier = !self.earlier;
-                self.lay(cx);
-            }
-            Spot::Past(i) => self.reopen(i, cx),
             Spot::Foot(i) => self.press_foot(i, cx),
             Spot::Rest => {
                 if let Some(now) = &mut self.now {
@@ -233,6 +229,13 @@ impl SearchLayer {
             }
             Spot::Half(i) => self.look_at(i, cx),
             Spot::Steps => self.ask_steps(cx),
+            Spot::Brief => self.be_brief(cx),
+            Spot::All => {
+                if let Some(now) = &mut self.now {
+                    now.all = !now.all;
+                    self.lay(cx);
+                }
+            }
             Spot::Step(i) => self.look_alone(Some(i), cx),
             Spot::Kind(i) => self.choose_kind(i, cx),
             // The film has all the room it can have.
@@ -288,21 +291,13 @@ impl SearchLayer {
         }
     }
 
-    /// Holds the open search against the folded one at `spot`, or against
-    /// whatever the person looks for next.
-    pub(super) fn compare_at(&mut self, spot: Spot, cx: &mut Context<Self>) {
-        let folded = match spot {
-            Spot::Past(i) => self.trail.get(i).and_then(Row::card),
-            _ => None,
-        };
-        match folded {
-            Some(card) => self.compare(card, cx),
-            None if self.both().is_some() || self.stand_beside(cx) => {}
-            None => {
-                if let Some(card) = self.card().filter(|_| self.can_compare()) {
-                    cx.emit(Compare(card));
-                }
-            }
+    /// Holds it against whatever the person looks for next.
+    fn compare_with(&mut self, cx: &mut Context<Self>) {
+        if self.both().is_some() || self.back_to_both(cx) {
+            return;
+        }
+        if let Some(card) = self.card().filter(|_| self.can_compare()) {
+            cx.emit(Compare(card));
         }
     }
 
@@ -315,7 +310,7 @@ impl SearchLayer {
 
     /// A page of the engine lies with the search it is opened from, as every
     /// other page does, and is there only once.
-    fn open_engine(&self, page: Url, wish: Wish, cx: &mut Context<Self>) {
+    pub(super) fn open_engine(&self, page: Url, wish: Wish, cx: &mut Context<Self>) {
         let Some(now) = &self.now else { return };
         cx.emit(Chosen {
             key: super::key(page.as_str()),
@@ -355,11 +350,7 @@ impl SearchLayer {
                 }
             }
             Some(Below::Compare) => {
-                if !self.stand_beside(cx)
-                    && let Some(card) = self.card()
-                {
-                    cx.emit(Compare(card));
-                }
+                self.compare_with(cx);
             }
             Some(Below::Apart) => self.take_apart(cx),
             Some(Below::Note) => self.note(cx),
@@ -410,7 +401,9 @@ impl SearchLayer {
                 formed.form.turns.get(i).map(|(_, words)| words.clone())
             }
             Spot::Side(g, i) => match self.laid.sides.get(g)?.0 {
-                kind @ (Beside::Wares | Beside::Near) => kind.pages(sheet)?.get(i)?.ask.clone(),
+                kind @ (Beside::Wares | Beside::Near | Beside::Picks) => {
+                    kind.pages(sheet)?.get(i)?.ask.clone()
+                }
                 _ => None,
             },
             _ => None,
@@ -471,8 +464,13 @@ impl SearchLayer {
                     let offer = sheet.offers.get(i)?;
                     (key(&offer.id), &offer.url, offer.shop.clone().into(), None)
                 }
-                Beside::Wares | Beside::Asks | Beside::Near => return None,
+                Beside::Wares | Beside::Asks | Beside::Near | Beside::Picks => return None,
             },
+            Spot::By(i) => {
+                let form = &self.laid.form.as_ref()?.form;
+                let (name, url) = form.credits(sheet).chain(self.ours_by()).nth(i)?;
+                (key(url.as_str()), url, name.clone().into(), None)
+            }
             Spot::Own => {
                 let (key, url, name) = self.own_thing(sheet)?;
                 (key, url, name, None)
@@ -485,12 +483,13 @@ impl SearchLayer {
             }
             Spot::Name
             | Spot::Foot(_)
-            | Spot::Past(_)
             | Spot::Day(_)
             | Spot::Rest
             | Spot::Half(_)
             | Spot::Held(..)
             | Spot::Steps
+            | Spot::Brief
+            | Spot::All
             | Spot::Step(_)
             | Spot::Kind(_)
             | Spot::Film

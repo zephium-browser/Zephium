@@ -843,6 +843,7 @@ impl Transcript {
                 rev: 1,
                 status: ItemStatus::Done,
                 body,
+                parent: None,
             });
             if rows.len() == PREVIEW {
                 break;

@@ -24,7 +24,7 @@ pub(in crate::shell) fn about(given: &SitePermission) -> String {
         K::Geolocation => "Location",
         K::Notifications => "Notifications",
         K::ClipboardRead => "Clipboard",
-        K::Midi => "Music devices",
+        K::Midi => "MIDI devices",
         K::Sensors => "Motion sensors",
         K::LocalFonts => "Fonts",
         K::AutomaticDownloads => "Many downloads",
@@ -111,6 +111,9 @@ impl Shell {
             return Vec::new();
         };
         let folder: SharedString = match &now.directory {
+            #[cfg(windows)]
+            Some(path) => crate::shell::display_path(path).into_owned().into(),
+            #[cfg(not(windows))]
             Some(path) => {
                 let home = std::env::home_dir();
                 let path = std::path::Path::new(path);
@@ -122,7 +125,7 @@ impl Shell {
             None => "Your Downloads folder".into(),
         };
         let shell = cx.weak_entity();
-        let place = SettingRow::new("download-folder", "Downloads go to")
+        let place = SettingRow::new("download-folder", "Save downloads to")
             .about(folder)
             .control(
                 Button::new("download-choose", "Choose folder…")
@@ -131,18 +134,16 @@ impl Shell {
                     })),
             );
         let name = "Ask where to save each file";
-        let asks = SettingRow::new("download-ask", name)
-            .about("A window to choose the folder and the name comes up before a download.")
-            .control(
-                Switch::new("download-ask-switch", name, now.ask_destination).on_change(
-                    move |enabled, _, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            let call = DownloadCall::SetAskDestination { enabled };
-                            this.download_setting(call, cx)
-                        });
-                    },
-                ),
-            );
+        let asks = SettingRow::new("download-ask", name).control(
+            Switch::new("download-ask-switch", name, now.ask_destination).on_change(
+                move |enabled, _, cx| {
+                    let _ = shell.update(cx, |this, cx| {
+                        let call = DownloadCall::SetAskDestination { enabled };
+                        this.download_setting(call, cx)
+                    });
+                },
+            ),
+        );
         vec![
             (
                 "downloads go to folder save location".into(),
@@ -168,7 +169,6 @@ impl Shell {
         vec![(
             "ads trackers block blocking tracking protection".to_owned(),
             SettingRow::new("blocking", name)
-                .about("Pages load without most ads and without what follows you around.")
                 .control(
                     Switch::new("blocking-switch", name, on).on_change(move |on, _, cx| {
                         let ask = Ask::Site(SiteAsk::Blocking(on));
@@ -189,10 +189,7 @@ impl Shell {
             (
                 "let the agent work ai assistant turn off".into(),
                 SettingRow::new("agent", name)
-                    .about(
-                        "It opens and uses pages to do what you ask for. Turned off, what runs \
-                         stops where it is.",
-                    )
+                    .about("Opens and uses pages for you. Turning it off stops running tasks.")
                     .control(
                         Switch::new("agent-switch", name, on).on_change(move |on, _, cx| {
                             let _ = shell.update(cx, |this, cx| {
@@ -208,12 +205,11 @@ impl Shell {
             (
                 "what zephium knows memory facts other agents access".into(),
                 SettingRow::new("knows", "What Zephium knows")
-                    .about("The facts it works with, and the other agents that may work here.")
+                    .about("Facts and connected agents.")
                     .control(
-                        Button::new("see-known", "Look through")
-                            .on_press(act(cx, |this, _, cx| {
-                                this.show_panel(Some(Panel::Knows), cx)
-                            })),
+                        Button::new("see-known", "View").on_press(act(cx, |this, _, cx| {
+                            this.show_panel(Some(Panel::Knows), cx)
+                        })),
                     )
                     .into_any_element(),
             ),
@@ -261,9 +257,9 @@ impl Shell {
     pub(super) fn extension_rows(&self, cx: &Context<Self>) -> Vec<Row> {
         let words = "add an extension plugin addon".to_owned();
         let about = match self.added().installed.len() {
-            0 => "Password managers, translators and other things made for the browser.".into(),
-            1 => "One added. What it may do, and where.".to_owned(),
-            n => format!("{n} added. What each may do, and where."),
+            0 => "None added yet.".to_owned(),
+            1 => "1 added.".to_owned(),
+            n => format!("{n} added."),
         };
         let row = SettingRow::new("extensions", "Extensions")
             .about(about)

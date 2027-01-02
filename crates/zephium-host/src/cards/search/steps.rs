@@ -3,9 +3,8 @@
 //! of them are taken from the page itself, as it shows them.
 
 use super::*;
-use zephium_engine::PagePicture;
 use zephium_search::steps::{told, Told};
-use zephium_search::PageTile;
+use zephium_search::{form::By, PageTile, Row};
 
 /// How long the page has for all of it.
 const WHOLE: Duration = Duration::from_secs(16);
@@ -23,7 +22,6 @@ pub struct Guide {
 /// How long its pictures have, all of them and each.
 const PICTURES: Duration = Duration::from_secs(8);
 const PICTURE: Duration = Duration::from_millis(2500);
-const COMES: Duration = Duration::from_millis(40);
 /// No page shows more of them, and so many bytes hold all.
 const MOST: usize = 24;
 const BYTES: f32 = (24 << 20) as f32;
@@ -31,12 +29,9 @@ const BYTES: f32 = (24 << 20) as f32;
 /// The page the steps were read from, still open for its pictures. Dropping
 /// it closes the page.
 pub struct Visit {
-    read: Read,
+    page: drawn::Drawn,
     scope: Scope,
-    _events: async_channel::Sender<EngineEvent>,
-    at: (String, NavigationPresentationId),
     wanted: Vec<url::Url>,
-    names: Arc<[String]>,
     next: usize,
     until: tokio::time::Instant,
 }
@@ -44,8 +39,8 @@ pub struct Visit {
 impl Visit {
     /// The pictures that are wanted of it, the most needed first.
     pub fn ask(&mut self, wanted: Vec<url::Url>) {
-        let names = wanted.iter().take(MOST).map(url::Url::to_string);
-        self.names = names.collect();
+        let asked = &wanted[..wanted.len().min(MOST)];
+        self.page.ask(asked, side(asked.len()));
         self.wanted = wanted;
         self.next = 0;
         self.until = tokio::time::Instant::now() + PICTURES;
@@ -57,39 +52,16 @@ impl Visit {
         let at = self.next;
         self.next += 1;
         let until = self.until.min(tokio::time::Instant::now() + PICTURE);
-        let read = tokio::time::timeout_at(until, self.picture(at, picture.clone()));
-        let is_asked = at < self.names.len();
+        let is_open = || self.page.read.search.is_open_for(self.scope);
+        let read = self.page.picture(at, picture.clone(), is_open);
+        let read = tokio::time::timeout_at(until, read);
+        let is_asked = at < self.page.names.len();
         let tile = if is_asked {
             read.await.ok().flatten()
         } else {
             None
         };
         Some((picture, tile))
-    }
-
-    async fn picture(&self, at: usize, picture: url::Url) -> Option<PageTile> {
-        let (search, (url, navigation)) = (&self.read.search, &self.at);
-        let page = || (url.clone(), *navigation);
-        loop {
-            if !search.is_open_for(self.scope) {
-                return None;
-            }
-            let (send, recv) = oneshot::channel();
-            let side = side(self.names.len());
-            let names = self.names.clone();
-            search
-                .engine
-                .page_picture(self.read.id, page(), names, at, side, move |said| {
-                    let _ = send.send(said);
-                });
-            match recv.await.ok()? {
-                PagePicture::Missing => return None,
-                PagePicture::Coming => tokio::time::sleep(COMES).await,
-                PagePicture::Before(place) => {
-                    return tiles::one(&self.read, page(), picture, place).await;
-                }
-            }
-        }
     }
 }
 
@@ -110,6 +82,52 @@ impl Search {
 }
 
 impl WorkspaceSearch {
+    /// What an open encyclopedia has of both of these where they differ, and
+    /// where that can be read. From a private window nothing is asked.
+    pub async fn apart(&self, two: &[String; 2], kind: thing::Kind) -> Option<(Vec<Row>, Vec<By>)> {
+        super::apart(self.search.known.as_ref()?, two, kind).await
+    }
+
+    /// What these prices come to, about, in the money the person pays with.
+    /// Those in that money are not among them.
+    pub async fn sums(&self, prices: &[String]) -> Vec<(String, String)> {
+        let Some(home) = zephium_search::Home::get() else {
+            return Vec::new();
+        };
+        let mut sums = Vec::new();
+        for price in prices {
+            let asks = zephium_search::foreign(price, &home.currency);
+            let Some(asks) = asks else { continue };
+            let Some(answer) = self.answer(&asks).await else {
+                break;
+            };
+            sums.extend(answer.rough().map(|sum| (price.clone(), sum)));
+        }
+        sums
+    }
+
+    /// Where the clocks of a town are set. It is known here, and asked nowhere.
+    pub async fn zone(&self, town: &str) -> Option<String> {
+        let town = town.to_owned();
+        tokio::task::spawn_blocking(move || super::zone_of(&town))
+            .await
+            .ok()?
+    }
+
+    /// What open sources know of these, in their order. Only their names leave
+    /// here, and from a private window nothing does.
+    pub async fn things(
+        &self,
+        asks: &[(String, zephium_core::thing::Kind)],
+    ) -> Vec<zephium_core::thing::Thing> {
+        let Some(known) = self.search.known.as_ref() else {
+            return Vec::new();
+        };
+        let mut here = zephium_search::Request::new("", zephium_search::Mode::Everything);
+        here.system_languages();
+        super::named(known, asks, &here.language).await
+    }
+
     /// How something is done, from the page at `link`, and the page itself.
     /// None if it can't be opened. Dropping either closes it.
     pub async fn steps(&self, link: &url::Url) -> Option<(Guide, Visit)> {
@@ -173,12 +191,15 @@ impl WorkspaceSearch {
             Err(_) => last,
         }?;
         let visit = Visit {
-            read: lease,
+            page: drawn::Drawn {
+                read: lease,
+                events: send,
+                at,
+                names: Arc::default(),
+                side: 0,
+            },
             scope: self.scope,
-            _events: send,
-            at,
             wanted: vec![],
-            names: Arc::default(),
             next: 0,
             until: tokio::time::Instant::now(),
         };

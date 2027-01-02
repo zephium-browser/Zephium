@@ -20,7 +20,7 @@ use zephium_ui::{
 };
 
 /// How wide the open task is beside the list.
-fn panel() -> Pixels {
+pub(super) fn panel() -> Pixels {
     size::site() + space::s8()
 }
 
@@ -51,7 +51,7 @@ impl Shell {
         // One form for the list, open or not: nothing jumps when one opens.
         let two_lines = beside < size::menu_wide() * 2.2;
         let opened = plan.opened(At::Tasks).map(|e| e.task.id);
-        let part = self.beside_part(opened.is_some(), window, cx);
+        let part = self.beside_part("task-aside-comes", opened.is_some(), window, cx);
         let column = if over {
             wide
         } else {
@@ -133,7 +133,13 @@ impl Shell {
     }
 
     /// How far the open task has come out.
-    fn beside_part(&self, open: bool, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+    pub(in crate::shell::places) fn beside_part(
+        &self,
+        key: &'static str,
+        open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> f32 {
         let reduce = self.reduce();
         let now = cx.background_executor().now();
         let start = move |_: &mut Window, _: &mut Context<Opening>| {
@@ -143,7 +149,7 @@ impl Shell {
                 Opening::fold()
             }
         };
-        let state = window.use_keyed_state("task-aside-comes", cx, start);
+        let state = window.use_keyed_state(key, cx, start);
         let (part, moving) = state.update(cx, |opening, _| {
             opening.turn(open, reduce);
             let moving = opening.step(now);

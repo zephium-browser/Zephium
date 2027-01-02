@@ -103,6 +103,49 @@ impl SearchLayer {
         })
     }
 
+    /// The picture it is known by, and where that lies.
+    fn lead_spot(&self) -> Option<(Spot, Rect)> {
+        let spots = self.laid.spots.iter();
+        let large = spots.clone().find(|(spot, ..)| matches!(spot, Spot::Own));
+        let large = large.filter(|_| self.large_picture().is_some());
+        let mut shown = spots.filter(|(spot, ..)| self.carried_picture(*spot).is_some());
+        let first = large.or_else(|| shown.next());
+        first.map(|(spot, _, rect)| (*spot, *rect))
+    }
+
+    /// The same, from the corner of the search.
+    pub(in crate::shell) fn picture_within(&self) -> Option<Rect> {
+        self.lead_spot().map(|(_, rect)| rect)
+    }
+
+    /// Where the first picture of it lies on the canvas.
+    pub(in crate::shell) fn first_picture(&self) -> Option<Rect> {
+        self.lead_spot().map(|(_, rect)| self.world(rect))
+    }
+
+    /// The cover in the hand came out of it, and is drawn in its stead.
+    pub(super) fn is_on_cover(&self, spot: Spot) -> bool {
+        self.away.part() > super::UNSEEN && self.lead_spot().is_some_and(|(own, _)| own == spot)
+    }
+
+    /// The pictures its cover shows.
+    pub(in crate::shell) fn covers(&self, count: usize) -> Vec<Arc<RenderImage>> {
+        let all = self.lend().map(|lent| lent.pictures()).unwrap_or_default();
+        let all = all.into_iter().map(|(_, ready)| ready.shared());
+        all.filter(super::kept::shows).take(count).collect()
+    }
+
+    /// It is carried, and its cover stands for it, or it is back.
+    pub(in crate::shell) fn in_hand(&mut self, away: bool, at_once: bool, cx: &mut Context<Self>) {
+        self.away.turn(away, at_once);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(in crate::shell) fn is_in_hand(&self) -> bool {
+        self.away.part() > 0.
+    }
+
     fn carried_picture(&self, spot: Spot) -> Option<(Still, f32)> {
         let still = match spot {
             Spot::Shot(i) => {

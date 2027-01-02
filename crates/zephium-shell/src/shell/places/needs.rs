@@ -54,10 +54,27 @@ pub(in crate::shell) enum Act {
     Space(SpaceId),
     /// Finished work was looked at.
     Looked(ResourceId),
+    /// They know that it failed.
+    Passed(ResourceId),
     /// Something a watched page showed: goes there, or only takes note.
     Finding(WatchKey, String, bool),
     Watch(WatchAsk),
     Got(SharedString),
+    /// Opens where the system is updated.
+    Mend,
+    /// They know what the system lacks.
+    Told,
+    /// Their answer to exactly this request of a coding agent.
+    Allow(
+        CardId,
+        zephium_host::cards::outside::protocol::RequestId,
+        usize,
+    ),
+    /// Their answer to what a run asked, wherever that is.
+    Reply(
+        zephium_host::cards::runs::Key,
+        zephium_host::cards::runs::Reply,
+    ),
     Notification(u64, crate::shell::page_notices::Response),
 }
 
@@ -72,6 +89,7 @@ impl Act {
                 | Self::Task(_)
                 | Self::Space(_)
                 | Self::Finding(_, _, true)
+                | Self::Mend
                 | Self::Notification(_, Response::Open)
         )
     }
@@ -146,62 +164,25 @@ impl Need {
     }
 }
 
+/// Tells one question of a run from the next.
+fn number(asked: &zephium_host::cards::runs::Asks) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut number = std::hash::DefaultHasher::new();
+    (&asked.question, &asked.answers).hash(&mut number);
+    number.finish()
+}
+
 /// What it belongs to, after the space it is in where that is another one.
-fn named(name: Option<SharedString>, space: Option<SharedString>) -> SharedString {
+pub(in crate::shell) fn named(
+    name: Option<SharedString>,
+    space: Option<SharedString>,
+) -> SharedString {
     let parts = [space, name].into_iter().flatten();
     let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
     parts.join(" · ").into()
 }
 
-/// The same in one line, for the day.
-pub(in crate::shell) struct DayNeed {
-    key: SharedString,
-    pub sign: Sign,
-    pub asks: SharedString,
-    pub about: SharedString,
-}
-
-impl DayNeed {
-    pub fn key(&self) -> &SharedString {
-        &self.key
-    }
-}
-
 impl Shell {
-    pub(in crate::shell) fn day_changes(&self) -> Vec<DayNeed> {
-        self.findings()
-            .into_iter()
-            .take(3)
-            .map(|(r, f)| {
-                let (title, change, details) = self.finding_words(r, f);
-                DayNeed {
-                    key: format!("watch-{}-{}", r.key.task, f.id).into(),
-                    sign: Sign::Show,
-                    asks: format!("{title} {change}").into(),
-                    about: details.into(),
-                }
-            })
-            .collect()
-    }
-
-    /// Shows what a watched page brought.
-    pub(in crate::shell) fn open_change(
-        &mut self,
-        change: &SharedString,
-        window: &mut gpui::Window,
-        cx: &mut Context<Self>,
-    ) {
-        let there = self
-            .findings()
-            .into_iter()
-            .take(3)
-            .find(|(r, f)| format!("watch-{}-{}", r.key.task, f.id) == change.as_ref())
-            .map(|(r, f)| (r.key, f.id.clone()));
-        if let Some((key, id)) = there {
-            self.read_finding(key, &id, true, window, cx);
-        }
-    }
-
     /// Whether the question of this run can be answered without opening it.
     pub(super) fn answers_here(&self, run: ResourceId) -> bool {
         self.flow.stop.is_some() && self.asking_run() == Some(run)
@@ -433,8 +414,18 @@ impl Shell {
                 }
                 continue;
             }
+            if let Some((key, asked)) = self.store.state.attention.asked.get(&task.id) {
+                needs.push(self.run_asks(task, *key, asked));
+                continue;
+            }
             let failed = task.state == TaskState::Failed;
-            if !failed && task.state != TaskState::Waiting || self.answers_here(task.id) {
+            if failed && self.places.passed.contains(&task.id) {
+                continue;
+            }
+            // One that is signed out failed for the store, and waits for them.
+            let waits = self.coder_asks(task.id);
+            let failed = failed && !waits;
+            if !failed && !waits && task.state != TaskState::Waiting || self.answers_here(task.id) {
                 continue;
             }
             // Its run says the same, with the words of who does it.
@@ -442,12 +433,13 @@ impl Shell {
                 continue;
             }
             let job = self.job_of(task.id).filter(|job| job.at == At::Asks);
-            let asked = job.as_ref().map(|job| job.line.clone());
+            let wants = self.store.state.attention.wants.get(&task.id);
+            let wants = wants.map(|wants| SharedString::from(wants.clone()));
+            let asked = wants.or_else(|| job.as_ref().map(|job| job.line.clone()));
             let asked = asked.filter(|line| !line.is_empty()).or_else(|| {
                 let run = self.store.state.runs.entries.get(&task.id)?;
                 agent::asks(run)
             });
-            let elsewhere = job.filter(|_| self.runs_elsewhere(task.id));
             let home = named(
                 task.workspace.as_ref().map(|(_, name)| name.clone()),
                 task.space.clone(),
@@ -456,10 +448,7 @@ impl Shell {
                 Some(asked) if !failed => (
                     asked,
                     named(Some(home), Some(task.title.clone())),
-                    elsewhere.map_or_else(
-                        || "".into(),
-                        |job| format!("Answer it in {}.", job.doer.name()).into(),
-                    ),
+                    "".into(),
                 ),
                 _ if !task.detail.is_empty() => (task.title.clone(), home, task.detail.clone()),
                 _ => (
@@ -467,6 +456,33 @@ impl Shell {
                     home,
                     "It stopped at a step only you can allow. Open it to see the step.".into(),
                 ),
+            };
+            let opens = Act::Open(task.id);
+            let open = || vec![("Open".into(), ButtonKind::Usual, opens.clone())];
+            // What is read whole in its line is answered here as well.
+            let plainly = match failed {
+                true => None,
+                false => self.asks_plainly(task.id),
+            };
+            let (asks, means, answers) = match plainly {
+                Some((card, it)) => {
+                    // Where running it is no matter of course, not running it
+                    // stands first.
+                    let usual = it.answers.iter().any(|(_, usual, _)| *usual);
+                    let each = it.answers.into_iter().map(|(name, usual, at)| {
+                        let kind = match usual {
+                            true => ButtonKind::Usual,
+                            false => ButtonKind::Soft,
+                        };
+                        (name, kind, Act::Allow(card, it.request.clone(), at))
+                    });
+                    let mut each: Vec<_> = each.collect();
+                    if usual {
+                        each.reverse();
+                    }
+                    (it.asks, it.means, each)
+                }
+                None => (asks, means, open()),
             };
             needs.push(Need {
                 place: task.workspace.as_ref().map(|(id, _)| *id),
@@ -480,7 +496,8 @@ impl Shell {
                 about,
                 means,
                 opens: Some(Act::Open(task.id)),
-                answers: vec![("Open".into(), ButtonKind::Usual, Act::Open(task.id))],
+                leaves: failed.then_some(Act::Passed(task.id)),
+                answers,
                 ..Need::new(
                     format!("task-{}", task.id),
                     if failed { Sign::Wrong } else { Sign::Agent },
@@ -567,6 +584,74 @@ impl Shell {
         needs
     }
 
+    /// A question of a run, with the answers it offers.
+    fn run_asks(
+        &self,
+        task: &super::TaskRow,
+        key: zephium_host::cards::runs::Key,
+        asked: &zephium_host::cards::runs::Asks,
+    ) -> Need {
+        // The first of them stands first.
+        let answers = asked.answers.iter().rev().map(|answer| {
+            let reply = zephium_host::cards::runs::Reply {
+                words: answer.clone(),
+                to: Some(asked.clone()),
+            };
+            (
+                answer.clone().into(),
+                ButtonKind::Usual,
+                Act::Reply(key, reply),
+            )
+        });
+        Need {
+            place: Some(key.workspace),
+            tone: Tone::Wait,
+            by: Some(RunState::Waiting),
+            run: Some(task.id),
+            over: task.title.clone(),
+            about: named(
+                task.workspace.as_ref().map(|(_, name)| name.clone()),
+                task.space.clone(),
+            ),
+            answers: answers.collect(),
+            waits: self.places.replying.contains(&key.run),
+            opens: Some(Act::Open(task.id)),
+            // Another question is another line, so an answer that was meant
+            // for this one finds nothing there.
+            ..Need::new(
+                format!("asks-{}-{:x}", task.id, number(asked)),
+                Sign::Agent,
+                asked.question.clone(),
+            )
+        }
+    }
+
+    /// Hands on what they said to a run that waits for it. They stay where
+    /// they are.
+    fn answer_run(
+        &mut self,
+        key: zephium_host::cards::runs::Key,
+        reply: zephium_host::cards::runs::Reply,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connected.agent.key == Some(key) {
+            return self.reply_to(key, reply, window, cx);
+        }
+        let ask = zephium_host::cards::runs::RunAsk::Reply(key, reply);
+        let asked = self.store.link.ask(Ask::Run(ask));
+        self.places.replying.insert(key.run);
+        let heard = move |s: &mut Self, done: Option<_>, _: &mut _, cx: &mut Context<Self>| {
+            s.places.replying.remove(&key.run);
+            if done.is_none() {
+                s.notice("That did not get through. Open it to answer there.", cx);
+            }
+            cx.notify();
+        };
+        self.track(asked, true, Some(Box::new(heard)));
+        cx.notify();
+    }
+
     pub(in crate::shell) fn need_act(
         &mut self,
         act: &Act,
@@ -579,7 +664,14 @@ impl Shell {
                     self.flow_intent(intent.clone(), cx)
                 }
             }
-            Act::Open(id) => self.place_intent(PlaceIntent::OpenTask(*id), window, cx),
+            Act::Open(id) => {
+                self.places.passed.insert(*id);
+                self.place_intent(PlaceIntent::OpenTask(*id), window, cx)
+            }
+            Act::Passed(id) => {
+                self.places.passed.insert(*id);
+                cx.notify()
+            }
             Act::Page(card) => {
                 self.show_panel(None, cx);
                 self.open_card(*card, window, cx);
@@ -617,6 +709,15 @@ impl Shell {
                 self.respond_notice(*serial, *response, window, cx)
             }
             Act::Got(id) => self.got_seen(id, cx),
+            Act::Mend => self.mend_system(window, cx),
+            Act::Told => self.system_told(true, cx),
+            Act::Reply(key, reply) => self.answer_run(*key, reply.clone(), window, cx),
+            Act::Allow(card, request, n) => {
+                let work = self.session_layer.read(cx).work(*card);
+                if work.is_some_and(|work| work.asks_this(request)) {
+                    self.answer_session(*card, *n, window, cx);
+                }
+            }
         }
     }
 }

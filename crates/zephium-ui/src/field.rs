@@ -115,6 +115,7 @@ impl RenderOnce for TextInput {
                                 .py_0()
                                 .h(size::CONTROL_LARGE - px(2.))
                                 .text_size(text::BODY.size)
+                                .line_height(text::BODY.line)
                                 .aria_label(self.label.clone()),
                         ),
                     )
@@ -444,6 +445,7 @@ pub fn field_input(state: &Entity<InputState>) -> Input {
         .py_0()
         .h(text::TITLE3.line)
         .text_size(text::TITLE3.size)
+        .line_height(text::TITLE3.line)
         .aria_label("Search, open or ask")
 }
 

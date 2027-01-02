@@ -164,7 +164,6 @@ fn makes_room(shots: &mut Shots, name: &str) -> anyhow::Result<()> {
 
 pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     workspace(shots, "")?;
-    shots.bench.settle(|_| true, |s| s.brings())?;
     shots.rest()?;
     shots.take("0-first")?;
     makes_room(shots, "8-first")?;
@@ -181,8 +180,7 @@ pub(super) fn scenes(shots: &mut Shots) -> anyhow::Result<()> {
     shots.bench.update(|s, w, cx| {
         let (note, _) = s.notes.values().next().expect("the note");
         note.clone().update(cx, |note, cx| {
-            note.write("What to see first".into(), w, cx);
-            note.write_words(WRITTEN, w, cx);
+            note.write(format!("What to see first\n{WRITTEN}"), w, cx);
         })
     })?;
     shots.rest()?;

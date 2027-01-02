@@ -417,6 +417,7 @@ fn run_frame_retirement(
         builder = builder.with_navigation_presentation_guard(|| {});
     }
     let mut view = builder.build_as_child(&host).map_err(|_| "view")?;
+    let _preview = super::super::preview::Preview::attach(&view);
     let environment = view.environment();
     let process = browser_process_for_environment(&environment).map_err(|_| "process")?;
     let observer = install_browser_process_exit_observer(&environment, process.id(), |_| {})

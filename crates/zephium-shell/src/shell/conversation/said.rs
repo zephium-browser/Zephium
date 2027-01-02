@@ -1,5 +1,5 @@
-//! How the conversation looks. What the newest comes to stands large under
-//! the field that asked it, with the things themselves; what was said before
+//! How the conversation looks. What the newest comes to stands large over the
+//! field that asked it, with the things themselves; what was said before
 //! gives way and gets shorter.
 
 use std::rc::Rc;
@@ -10,6 +10,7 @@ use gpui::{
     div, px, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     RenderImage, SharedString, StatefulInteractiveElement as _, Styled,
 };
+use zephium_core::tasks::Date;
 use zephium_host::cards::runs::{Asks, Section, Span};
 use zephium_ui::parts::answer::{self as look, Marks, Scale, Trace};
 use zephium_ui::parts::companion::{self, Leaf, Line, Sheet, Source, Token};
@@ -36,6 +37,8 @@ const FACE: f32 = 28.;
 /// Between two questions.
 const APART: f32 = 36.;
 const LINES_APART: f32 = 24.;
+/// More than this out of sight at the foot, and there is a way back to it.
+const FAR: f32 = 48.;
 /// Of what came before so many lines are kept.
 const KEPT: usize = 4;
 /// The names of the pages take no more letters than fit in one line.
@@ -45,17 +48,37 @@ const GIST: usize = 60;
 
 const HEAD: fn() -> Step = text::heading;
 
-/// The day a run was asked on, or today.
-pub(super) fn day_of(run: Option<ResourceId>) -> Option<String> {
-    let zone = jiff::tz::TimeZone::system();
-    let today = days::local_date(&jiff::Timestamp::now().to_zoned(zone.clone()))?;
-    let Some(run) = run else {
-        return Some(days::say_day(today, today));
-    };
-    let at = run.bytes().into_iter().take(6);
-    let at = at.fold(0_i64, |ms, byte| ms << 8 | i64::from(byte));
-    let at = jiff::Timestamp::from_millisecond(at).ok()?.to_zoned(zone);
-    Some(days::say_day(days::local_date(&at)?, today))
+/// The days things were said on.
+pub(super) struct Days {
+    zone: jiff::tz::TimeZone,
+    today: Option<Date>,
+}
+
+impl Days {
+    pub fn now() -> Self {
+        let zone = jiff::tz::TimeZone::system();
+        let today = days::local_date(&jiff::Timestamp::now().to_zoned(zone.clone()));
+        Self { zone, today }
+    }
+
+    /// The day this was asked on. What has no run yet is asked now.
+    pub fn of(&self, run: ResourceId) -> Option<Date> {
+        if run == fresh() {
+            return self.today;
+        }
+        let at = run.bytes().into_iter().take(6);
+        let at = at.fold(0_i64, |ms, byte| ms << 8 | i64::from(byte));
+        let at = jiff::Timestamp::from_millisecond(at).ok()?;
+        days::local_date(&at.to_zoned(self.zone.clone()))
+    }
+
+    pub fn is_today(&self, day: Option<Date>) -> bool {
+        day == self.today
+    }
+
+    fn said(&self, run: ResourceId) -> Option<String> {
+        Some(days::say_day(self.of(run)?, self.today?))
+    }
 }
 
 fn between(from: Step, to: Step, part: f32) -> Step {
@@ -277,7 +300,8 @@ impl Dialogue {
         // With what it is about it changes in its place, so nothing of that
         // opens or closes.
         let part = match row {
-            Row::Line(_) | Row::Day(_) => enters * (1. - tells),
+            Row::Day(_) => enters,
+            Row::Line(_) => enters * (1. - tells),
             Row::Asked(_) | Row::Head(_) | Row::Asks(_) => enters * tells,
             Row::Ended(_) | Row::Fault(_) => enters * tells,
             Row::Brief(_) => enters * tells * (1. - leads),
@@ -419,7 +443,7 @@ impl Dialogue {
             }
             Row::Asks(_) => {
                 let asks = came.asks.as_ref()?;
-                self.asks(run, (asks, came.decide), n, cx)
+                self.asks(run, (asks, came), n, cx)
             }
             Row::Part(_, part, before) => {
                 let view = came.view.clone()?;
@@ -499,7 +523,7 @@ impl Dialogue {
             Row::Day(_) => div()
                 .step(text::small())
                 .text_color(look.ink.tertiary)
-                .child(day_of(Some(run))?)
+                .child(Days::now().said(run)?)
                 .into_any_element(),
             Row::Things(_) | Row::Line(_) => return None,
         })
@@ -842,7 +866,7 @@ impl Dialogue {
     fn asks(
         &self,
         run: ResourceId,
-        (asks, decide): (&Asks, bool),
+        (asks, came): (&Asks, &Came),
         n: usize,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -851,9 +875,12 @@ impl Dialogue {
         let says = SharedString::from(asks.question.clone());
         let says = trace.words(says, HEAD(), 6, look.ink.primary, Scale(1.));
         let answers = asks.answers.iter().enumerate().map(|(i, answer)| {
-            let reply = match decide {
+            let reply = match came.decide {
                 true => TalkIntent::Decide(run, i == 0),
-                false => TalkIntent::Reply(run, answer.clone()),
+                false => {
+                    let (words, to) = (answer.clone(), Some(asks.clone()));
+                    TalkIntent::Reply(run, zephium_host::cards::runs::Reply { words, to })
+                }
             };
             Button::new(("talk-reply", i), answer.clone())
                 .kind(ButtonKind::Usual)
@@ -861,11 +888,18 @@ impl Dialogue {
         });
         let answers: Vec<_> = answers.collect();
         let line = div().flex().flex_wrap().gap(space::s8());
+        let why = came.why.clone().map(|why| {
+            div()
+                .step(text::small())
+                .text_color(look.ink.secondary)
+                .child(why)
+        });
+        let says = div().flex().flex_col().gap(space::s4()).child(says);
         div()
             .flex()
             .flex_col()
             .gap(space::s12())
-            .child(says)
+            .child(says.children(why))
             // Room for what a button casts, which the list would cut.
             .child(line.pb(space::s8()).children(answers))
             .into_any_element()
@@ -1186,7 +1220,7 @@ impl Dialogue {
         )
     }
 
-    pub(super) fn drawn(&mut self, news: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn drawn(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let rows = self.rows.list(move |n, _, cx| {
             let row = this.update(cx, |this, cx| this.row(n, cx)).ok().flatten();
@@ -1195,7 +1229,7 @@ impl Dialogue {
         let this = cx.weak_entity();
         let rows = Softened {
             rows: rows.size_full().into_any_element(),
-            upper: Rc::new(self.rows.upper()),
+            outer: Rc::new(self.rows.ends()),
             again: Rc::new(move |n, _, cx| {
                 let row = this.update(cx, |this, cx| {
                     this.again = true;
@@ -1207,19 +1241,19 @@ impl Dialogue {
                 row.unwrap_or_else(|| div().into_any_element())
             }),
         };
-        let latest = news.then(|| {
+        let latest = (self.rows.hidden() > px(FAR)).then(|| {
             let to = cx.weak_entity();
-            let button = Button::icon("talk-latest", Sign::Send, "Jump to latest")
+            let button = Button::icon("talk-latest", Sign::Down, "Jump to latest")
                 .kind(ButtonKind::Usual)
                 .on_press(move |_, cx| {
                     let _ = to.update(cx, |this, cx| {
-                        this.go_to_top();
+                        this.go_to_foot();
                         cx.notify();
                     });
                 });
             div()
                 .absolute()
-                .top(space::s8())
+                .bottom(space::s8())
                 .left_0()
                 .right_0()
                 .flex()

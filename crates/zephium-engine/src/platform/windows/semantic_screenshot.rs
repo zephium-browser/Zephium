@@ -364,6 +364,7 @@ impl ICoreWebView2CapturePreviewCompletedHandler_Impl for CaptureCompletion_Impl
 
 pub(super) fn capture_viewport(
     webview: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    controller: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller,
     request: SemanticScreenshotNativeRequest,
     admitted_at: Instant,
     cancelled: Arc<AtomicBool>,
@@ -401,17 +402,16 @@ pub(super) fn capture_viewport(
         callback_panicked,
     }
     .into();
-    // SAFETY: the live WebView2, stream, and completion handler belong to the
-    // same STA. WebView2 AddRefs the two COM arguments for asynchronous use;
-    // `PendingCapture` also retains the stream until the one completion.
-    let dispatched = unsafe {
-        webview.CapturePreview(
-            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-            &stream,
-            &handler,
-        )
-    };
-    if dispatched.is_err() {
+    if !super::preview::capture(
+        controller,
+        webview,
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        &stream,
+        handler,
+        None,
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        "begin-viewport",
+    ) {
         let unsettled = pending
             .try_borrow_mut()
             .ok()
@@ -754,15 +754,20 @@ fn capture_person_frame_native(
         }
         Ok(())
     }));
-    // SAFETY: exact live WebView2/stream/handler on the same STA. The callback retains its bounded stream through completion.
-    let dispatched = unsafe {
-        core.CapturePreview(
-            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-            &stream,
-            &handler,
-        )
-        .is_ok()
-    };
+    let dispatched = super::preview::capture(
+        controller,
+        core,
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+        &stream,
+        handler,
+        None,
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        if record.is_some() {
+            "begin-record"
+        } else {
+            "begin-frame"
+        },
+    );
     if !dispatched && let Some((completion, _, _, _)) = pending.borrow_mut().take() {
         complete_frame(completion, None);
     }

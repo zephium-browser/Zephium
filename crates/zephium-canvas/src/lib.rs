@@ -6,8 +6,12 @@ pub mod clock;
 mod images;
 mod input;
 mod paint;
+mod stands;
+mod swipe;
 mod thumbnail;
 mod travel;
+pub use stands::{Front, Seen, Standing, Stands, Weight, Wished};
+pub use swipe::Reach;
 pub use thumbnail::thumbnail;
 
 use gpui::{
@@ -60,24 +64,6 @@ pub struct Scene {
     pub shapes: Vec<Shape>,
     /// What else lies here and is drawn by others. Lines may lead to it.
     pub others: Vec<(Id, Rect)>,
-}
-
-impl From<&model::Layout> for Scene {
-    fn from(layout: &model::Layout) -> Self {
-        let cards = layout.index();
-        let connections = layout
-            .groups()
-            .iter()
-            .flat_map(|g| &g.cards)
-            .filter_map(|c| Some((c.opener?, c.id)))
-            .collect();
-        Self {
-            cards,
-            connections,
-            shapes: Vec::new(),
-            others: Vec::new(),
-        }
-    }
 }
 
 pub struct CardFrame {
@@ -147,6 +133,8 @@ pub trait Cards: 'static {
     fn in_use(&self, _card: Id) -> bool {
         true
     }
+    /// The wheel that is on its way is for the page on a card in use.
+    fn passes_wheel(&self) {}
     /// Only a revealed native page may receive a press through its card.
     fn interactive(&self, card: Id) -> bool {
         self.in_use(card)
@@ -202,6 +190,10 @@ pub enum Intent {
     },
     /// Escape: back out of whatever is open.
     Back,
+    /// A swipe went far enough past an end: to the day before, or the one after.
+    Turn {
+        before: bool,
+    },
     /// A travel finished, inside `entered` or back on the canvas.
     Arrived {
         entered: Option<Id>,
@@ -289,6 +281,9 @@ pub struct Canvas {
     focus: FocusHandle,
     culling: Culling,
     views: HashMap<Id, AnyView>,
+    /// Those that draw themselves.
+    things: HashMap<Id, stands::Held>,
+    from: model::rows::Distance,
     images: images::Images,
     gesture: Option<input::Gesture>,
     first_press: Option<Id>,
@@ -296,6 +291,10 @@ pub struct Canvas {
     page_press: Option<(Id, Point, f32)>,
     /// Fingers are still on the pad for a gesture the canvas took.
     fingers: bool,
+    /// What the wheel sends just now is for a page.
+    passes: bool,
+    reach: Option<Reach>,
+    swipe: Option<swipe::Swipe>,
     space: bool,
     /// The person chose to move the view by hand.
     hand: bool,
@@ -364,11 +363,16 @@ impl Canvas {
             viewport: Rect::default(),
             selection: Selection::default(),
             views: HashMap::new(),
+            things: HashMap::new(),
+            from: Default::default(),
             culling: Culling::default(),
             gesture: None,
             first_press: None,
             page_press: None,
             fingers: false,
+            passes: false,
+            reach: None,
+            swipe: None,
             space: false,
             hand: false,
             over: None,
@@ -461,6 +465,7 @@ impl Canvas {
         for &id in removed {
             self.scene.cards.remove(id);
             self.views.remove(&id);
+            self.things.remove(&id);
             self.moves.remove(&id);
             self.selection.ids.remove(&id);
             if self.selection.focus == Some(id) {
@@ -488,6 +493,39 @@ impl Canvas {
         self.scene.connections = connections;
         cx.notify();
     }
+    /// Cards stand elsewhere because what is around them became larger or
+    /// smaller. What was looked at came to stand `by` further, and the view
+    /// goes along at once, so that it is not seen to move.
+    pub fn rearrange(&mut self, changed: &[(Id, Rect)], by: Point, cx: &mut Context<Self>) {
+        let now = clock::now();
+        if by != Point::default() {
+            let on = |camera: &mut Camera| {
+                *camera = Camera::new(camera.center + by, camera.zoom());
+            };
+            on(&mut self.camera);
+            if let Some((_, home)) = &mut self.opened {
+                on(home);
+            }
+            if let Some(travel) = &mut self.travel {
+                travel.go_along(by);
+            }
+        }
+        for &(id, to) in changed {
+            let Some(from) = self.shown(id).map(|from| from.translated(by)) else {
+                continue;
+            };
+            let is_near = |a: Point, b: Point| (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5;
+            let stays = is_near(from.origin, to.origin) && is_near(from.size, to.size);
+            if stays || self.style.travel.is_zero() {
+                self.moves.remove(&id);
+            } else {
+                self.moves.insert(id, (from, now));
+            }
+            self.scene.cards.set(id, to);
+        }
+        cx.notify();
+    }
+
     /// What leads from one thing to another.
     pub fn lines(&mut self, lines: Vec<(Id, Id)>, cx: &mut Context<Self>) {
         if self.scene.connections != lines {
@@ -509,6 +547,16 @@ impl Canvas {
     /// Where a card lies.
     pub fn lies(&self, id: Id) -> Option<Rect> {
         self.scene.cards.rect(id)
+    }
+    /// The one card somebody is carrying, and where it is now.
+    pub fn in_hand(&self) -> Option<(Id, Rect)> {
+        let id = self.gesture.as_ref()?.carries()?;
+        Some((id, self.scene.cards.rect(id)?))
+    }
+    /// The point of the canvas under the hand that carries something.
+    pub fn hand(&self) -> Option<Point> {
+        let gesture = self.gesture.as_ref().filter(|_| self.carries())?;
+        Some(self.camera.world(gesture.at, self.viewport))
     }
     /// A card goes along with something that is moved by hand.
     pub fn carry(&mut self, id: Id, to: Rect, cx: &mut Context<Self>) {
@@ -749,6 +797,7 @@ impl Canvas {
 
     pub fn manipulating(&self) -> bool {
         self.settle.is_some()
+            || self.pushing()
             || self
                 .gesture
                 .as_ref()

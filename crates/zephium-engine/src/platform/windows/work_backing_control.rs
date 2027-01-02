@@ -304,7 +304,7 @@ fn run_canvas() -> Result<(), &'static str> {
         }
         let initial_started = Instant::now();
         let initial = super::super::work_blur_control::preview_with_dimensions(
-            &source.webview(),
+            &source.controller(),
             &path.join("canvas-initial.png"),
             (viewport_width, viewport_height),
         )?;
@@ -336,7 +336,7 @@ fn run_canvas() -> Result<(), &'static str> {
         }
         let updated_started = Instant::now();
         let updated = super::super::work_blur_control::preview_with_dimensions(
-            &source.webview(),
+            &source.controller(),
             &path.join("canvas-updated.png"),
             (viewport_width, viewport_height),
         )?;
@@ -388,7 +388,7 @@ fn run_canvas() -> Result<(), &'static str> {
         }
         let empty_started = Instant::now();
         let empty_capture = super::super::work_blur_control::preview_with_dimensions(
-            &source.webview(),
+            &source.controller(),
             &path.join("canvas-empty-region.png"),
             (viewport_width, viewport_height),
         )?;
@@ -463,7 +463,7 @@ fn run_canvas() -> Result<(), &'static str> {
             return Err("canvas_empty_trusted_click_absent");
         }
         let clicked_capture = super::super::work_blur_control::preview_with_dimensions(
-            &source.webview(),
+            &source.controller(),
             &path.join("canvas-empty-trusted-click.png"),
             (viewport_width, viewport_height),
         )?;
@@ -623,7 +623,7 @@ fn run_canvas() -> Result<(), &'static str> {
                     return Err("clip_human_resume_animation_terminal");
                 }
                 let resumed_capture = super::super::work_blur_control::preview_with_dimensions(
-                    &source.webview(),
+                    &source.controller(),
                     &path.join("canvas-human-resumed.png"),
                     (viewport_width, viewport_height),
                 )?;
@@ -800,6 +800,7 @@ fn run() -> Result<(), &'static str> {
         // SAFETY: mirror the production Wry theme adapter using only this fresh fixture profile.
         unsafe { profile.SetPreferredColorScheme(COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK) }
             .map_err(|_| "backing_dark_scheme")?;
+        let _preview = super::super::super::preview::Preview::attach(&first);
         let mut one = presentation(&first)?;
         let mut two = presentation(&second)?;
         if one.present() != PresentationState::Ready
@@ -963,7 +964,7 @@ fn run() -> Result<(), &'static str> {
                     )
                 };
                 let chrome_capture = super::super::work_blur_control::preview(
-                    &chrome.webview(),
+                    &chrome.controller(),
                     &path.join("backing-chrome.png"),
                 )
                 .map(|image| [image.get_pixel(32, 32).0, image.get_pixel(128, 128).0]);

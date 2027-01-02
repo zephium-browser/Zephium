@@ -7,16 +7,18 @@ use super::super::{
 use super::*;
 use crate::shell::menu::Subject;
 use gpui::{
-    div, prelude::FluentBuilder as _, AnyElement, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    div, prelude::FluentBuilder as _, AnyElement, HighlightStyle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
 };
+use zephium_core::notes::NoteGlance;
 use zephium_core::tasks::Date;
 use zephium_ui::{
     parts::{
-        place::{self, Compose, Empty, GroupHead},
-        Button, ButtonKind, ButtonSize, Menu, MenuItem, Name, Typed as _,
+        beside::{self, Top},
+        place::{self, Compose, Empty},
+        Button, ButtonKind, ButtonSize, Menu, MenuItem, Typed as _,
     },
-    sign::Sign,
+    sign::{Glyph, Sign},
     tokens::{radius, size, space, text, ActiveLook as _},
 };
 
@@ -36,6 +38,43 @@ pub(crate) fn said<'a>(title: &'a str, preview: &'a str) -> (&'a str, &'a str) {
 
 fn icon(key: &'static str, sign: Sign, label: &'static str) -> Button {
     Button::icon(key, sign, label).kind(ButtonKind::Bare)
+}
+
+/// Where the words that were looked for begin and end, each at the beginning
+/// of a word.
+fn found_at(text: &str, find: &str) -> Vec<std::ops::Range<usize>> {
+    let words: Vec<_> = find.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut fresh = true;
+    let mut until = 0;
+    for (at, c) in text.char_indices() {
+        let begins = std::mem::replace(&mut fresh, !c.is_alphanumeric()) && c.is_alphanumeric();
+        if !begins || at < until {
+            continue;
+        }
+        let long = words.iter().filter_map(|word| {
+            let mut left = word.chars().peekable();
+            for (n, c) in text[at..].char_indices() {
+                if left.peek().is_none() {
+                    return Some(n);
+                }
+                for c in c.to_lowercase() {
+                    if left.next() != Some(c) {
+                        return None;
+                    }
+                }
+            }
+            left.peek().is_none().then_some(text.len() - at)
+        });
+        if let Some(long) = long.max() {
+            until = at + long;
+            found.push(at..until);
+        }
+    }
+    found
 }
 
 /// Why notes stand together, the first first.
@@ -172,13 +211,7 @@ impl Shell {
         self.sort_notes();
         let folder = self.places.books.folder.is_some();
         let whole = self.places.open == Some(super::super::Panel::Notes);
-        let line = self.line(
-            At::Notes,
-            "Find a note, or start one",
-            Self::note_enter,
-            window,
-            cx,
-        );
+        let line = self.line(At::Notes, super::blank::ASKS, Self::note_enter, window, cx);
         let look = cx.look();
         let b = &self.places.books;
         let whole_list = !b.trash && b.mentions.is_none();
@@ -189,75 +222,47 @@ impl Shell {
         } else {
             "Notes"
         };
-        let head = self
-            .first_line(side)
-            .gap(space::s4())
-            .when(!whole_list, |el| el.pl(space::s2()))
-            .when(!whole_list, |el| {
-                el.child(
-                    icon("all-notes", Sign::Back, "All notes")
-                        .on_press(act(cx, |s, w, cx| s.show_notes(w, cx))),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .one_line()
-                    .step(if side || !whole_list {
-                        text::title()
-                    } else {
-                        text::heading()
-                    })
-                    .text_color(look.ink.primary)
-                    .child(title),
+        let inset = if side {
+            self.side_inset()
+        } else {
+            gpui::Pixels::ZERO
+        };
+        let back = if b.trash || !whole_list {
+            "All notes"
+        } else {
+            title
+        };
+        let head = Top::new(back, inset).large(!side && whole_list);
+        let head = if whole_list {
+            head.end(
+                icon("new-note", Sign::Rename, "New note")
+                    .help_keys("N")
+                    .on_press(act(cx, |s, w, cx| s.start_note("", w, cx))),
             )
-            .when(whole_list, |el| {
-                el.child(
-                    icon("new-note", Sign::Rename, "New note")
-                        .on_press(act(cx, |s, w, cx| s.start_note("", w, cx))),
-                )
-            })
-            .child(
-                icon("notes-more", Sign::More, "More")
-                    .on(self.menu_subject(cx) == Some(Subject::Notes))
-                    .on_open(act_at(cx, |s, at, w, cx| {
-                        s.open_menu(Subject::Notes, at, w, cx)
-                    })),
+        } else {
+            head.back(act(cx, |s, w, cx| s.show_notes(w, cx)))
+        };
+        let head = head.end(
+            icon("notes-more", Sign::More, "More")
+                .on(self.menu_subject(cx) == Some(Subject::Notes))
+                .on_open(act_at(cx, |s, at, w, cx| {
+                    s.open_menu(Subject::Notes, at, w, cx)
+                })),
+        );
+        let head = if side && !whole {
+            head.end(
+                place::split_button("whole-notes", true)
+                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Notes, cx))),
             )
-            .when(side && !whole, |el| {
-                el.child(
-                    place::split_button("whole-notes", true)
-                        .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Notes, cx))),
-                )
-            });
-        let hears = self.hears();
-        let into = line.clone();
+        } else {
+            head
+        };
         let field = (whole_list && !folder).then(|| {
-            let compose = Compose::new(&line, "Find a note, or start one")
-                .sign(Sign::Search)
-                .quiet(side);
-            let empty = hears || b.search.is_empty();
-            let compose = if side && empty {
-                compose.end(
-                    icon(
-                        "dictate-note",
-                        Sign::Speak,
-                        if hears { "Stop dictating" } else { "Dictate" },
-                    )
-                    .size(ButtonSize::Small)
-                    .on(hears)
-                    .on_press(act(cx, move |s, w, cx| {
-                        into.update(cx, |line, cx| line.focus(w, cx));
-                        s.toggle_voice(w, cx);
-                    })),
-                )
-            } else {
-                compose
-            };
+            let find = self.note_card(&line, window, cx);
             div()
                 .flex_none()
-                .py(space::s4())
+                .pt(space::s4())
+                .pb(space::s4())
                 .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, w, cx| {
                     if e.keystroke.key == "down" && !e.keystroke.modifiers.modified() {
                         s.focus_at(At::Notes, w, cx);
@@ -265,19 +270,24 @@ impl Shell {
                         cx.stop_propagation();
                     }
                 }))
-                .child(compose)
+                .child(find)
         });
         if alone && self.nothing_written() && b.listing.is_none() && b.note.error.is_none() {
             // The middle has the page where the card has the list.
-            let page = (!side || !whole).then(|| self.blank_page(space::s8(), cx));
+            let begins = (!side || !whole).then(|| {
+                Empty::new(
+                    "Notes you write are here",
+                    "On the canvas they lie beside the pages they are about.",
+                )
+            });
             return div()
                 .flex()
                 .flex_col()
                 .h_full()
                 .min_w_0()
                 .child(head)
-                .gap(space::s12())
-                .children(page.map(|el| div().flex_1().min_h_0().child(el)))
+                .children(field)
+                .children(begins)
                 .into_any_element();
         }
         let mut rows = div()
@@ -288,19 +298,16 @@ impl Shell {
             .track_scroll(&self.places.hands.notes.scroll)
             .min_h_0()
             .flex_1()
+            .when(!whole_list, |el| el.child(self.list_title(title, &look)))
             .pb(space::s16());
         let mut last = None;
         for (i, note) in b.items.iter().enumerate() {
             let kin = (whole_list && b.search.is_empty()).then(|| self.kin(note));
             if let Some(kin) = kin.filter(|k| Some(*k) != last) {
                 last = Some(kin);
-                rows = rows.child(div().ml(-space::s4()).child(GroupHead::new(
-                    ("kin", i),
-                    self.kin_name(kin),
-                    0,
-                )));
+                rows = rows.child(beside::part(self.kin_name(kin), 0, None, &look));
             }
-            rows = rows.child(self.note_row(i, note, side && !whole, window, cx));
+            rows = rows.child(self.note_row(i, note, side && !whole, whole_list, window, cx));
         }
         let find = b.search.trim().to_owned();
         if whole_list && !find.is_empty() {
@@ -356,6 +363,8 @@ impl Shell {
         i: usize,
         note: &NoteSummary,
         side: bool,
+        // Among all there are, and not some of them.
+        whole: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -387,67 +396,134 @@ impl Shell {
         let folder = note.path.rsplit_once('/').map(|(dir, _)| dir.to_owned());
         let (title, preview) = said(&note.title, &note.preview);
         let title = SharedString::from(title.to_owned());
-        let preview = SharedString::from(preview.to_owned());
-        let small = |ink| div().step(text::small()).text_color(ink);
+        let find = if whole { b.search.trim() } else { "" };
+        let marked_words = HighlightStyle {
+            color: Some(look.ink.primary),
+            background_color: Some(look.marked),
+            ..Default::default()
+        };
         let trashed = note.trashed;
+        let glance = &note.glance;
+        // When it was written, and then how it goes on.
+        let shown = glance.found.as_deref().unwrap_or(preview);
+        let day = day.unwrap_or_default();
+        let mut said = day.clone();
+        if !shown.is_empty() {
+            said.push_str("   ");
+        }
+        let from = said.len();
+        said.push_str(shown);
+        let mut faces = vec![(
+            0..day.len(),
+            HighlightStyle {
+                color: Some(look.ink.secondary),
+                ..Default::default()
+            },
+        )];
+        let marks = found_at(shown, find).into_iter();
+        faces.extend(marks.map(|at| (from + at.start..from + at.end, marked_words)));
+        let name = StyledText::new(title.clone()).with_highlights(
+            found_at(&title, find)
+                .into_iter()
+                .map(|at| (at, marked_words)),
+        );
+        let fact = |sign: Sign, said: String| {
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(space::s4())
+                .child(
+                    Glyph::new(sign)
+                        .size(size::ring_m())
+                        .color(look.ink.tertiary),
+                )
+                .child(div().min_w_0().one_line().child(said))
+        };
+        let mut facts = Vec::new();
+        if glance.lines > 0 {
+            let said = format!("{}/{}", glance.ticked, glance.lines);
+            facts.push(fact(Sign::Task, said).flex_none());
+        }
+        facts.extend(folder.map(|dir| fact(Sign::Folder, dir)));
+        let face = self.note_face(&id, glance.face.as_deref());
         div()
             .id(("note", i))
             .role(gpui::Role::ListItem)
             .aria_label(title.clone())
+            .relative()
             .w_full()
             .flex()
-            .flex_col()
+            .flex_none()
+            .items_start()
+            .gap(space::s12())
             .px(space::s8())
-            .py(space::s6())
-            .rounded(radius::row())
+            .py(space::s8())
+            .rounded(radius::groove())
             .cursor_pointer()
-            .when(marked, |el| el.bg(look.fill.quiet))
-            .when(!marked, |el| el.hover(|el| el.bg(look.fill.quiet_hover)))
+            .when(marked, |el| el.bg(look.fill.slip))
+            .when(!marked, |el| el.hover(|el| el.bg(look.fill.quiet)))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(space::s8())
+                    .flex_1()
+                    .min_w_0()
+                    .flex_col()
+                    .gap(space::s2())
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .one_line()
                             .step(text::label())
                             .text_color(look.ink.primary)
-                            .child(Name::new(title)),
+                            .child(name),
                     )
-                    .children(day.map(|day| small(look.ink.tertiary).flex_none().child(day)))
-                    .when(trashed, |el| {
-                        let id = id.clone();
+                    .child(
+                        div()
+                            .lines(if glance.found.is_some() || facts.is_empty() {
+                                2
+                            } else {
+                                1
+                            })
+                            .step(text::small())
+                            .figures()
+                            .text_color(look.ink.tertiary)
+                            .child(StyledText::new(said).with_highlights(faces)),
+                    )
+                    .when(!facts.is_empty(), |el| {
                         el.child(
-                            Button::new(("note-back", i), "Put back")
-                                .size(ButtonSize::Small)
-                                .kind(ButtonKind::Bare)
-                                .on_press(act(cx, move |s, w, cx| {
-                                    let id = id.clone();
-                                    s.book_action(Book::Call(Call::Restore { id }), w, cx)
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::s8())
+                                .pt(space::s2())
+                                .step(text::small())
+                                .figures()
+                                .text_color(look.ink.tertiary)
+                                .children(facts),
                         )
                     }),
             )
-            .children((folder.is_some() || !preview.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::s6())
-                    .children(folder.map(|dir| {
-                        small(look.ink.secondary)
-                            .flex_none()
-                            .max_w(size::menu_wide() / 2.)
-                            .one_line()
-                            .child(dir)
-                    }))
-                    .child(
-                        small(look.ink.tertiary)
-                            .min_w_0()
-                            .child(Name::new(preview.to_owned())),
-                    )
+            .children(face.map(|picture| {
+                let side = size::table_row() + space::s4();
+                beside::thumb(
+                    Some(picture),
+                    div().into_any_element(),
+                    (side, side),
+                    radius::row(),
+                    &look,
+                )
             }))
+            .when(trashed, |el| {
+                let id = id.clone();
+                el.child(
+                    Button::new(("note-back", i), "Put back")
+                        .size(ButtonSize::Small)
+                        .on_press(act(cx, move |s, w, cx| {
+                            let id = id.clone();
+                            s.book_action(Book::Call(Call::Restore { id }), w, cx)
+                        })),
+                )
+            })
             .on_click(cx.listener(move |s, _, w, cx| {
                 s.places.hands.notes.cursor = resource;
                 if trashed {
@@ -467,6 +543,85 @@ impl Shell {
                 }),
             )
             .into_any_element()
+    }
+
+    /// What these notes are, where not all of them are here.
+    fn list_title(&self, title: &'static str, look: &zephium_ui::tokens::Look) -> gpui::Div {
+        div()
+            .px(space::s8())
+            .pt(space::s4())
+            .pb(space::s8())
+            .step(text::heading())
+            .text_color(look.ink.primary)
+            .child(title)
+    }
+
+    /// Reads the pictures that lie in the words of the notes in the list, one
+    /// after the other, and keeps them as small as they are shown.
+    pub(super) fn read_faces(&mut self, cx: &mut Context<Self>) {
+        const MOST: usize = 64;
+        let b = &mut self.places.books;
+        if b.face_reads.is_some() {
+            return;
+        }
+        let own =
+            |note: &&NoteSummary| note.glance.face.as_deref() == Some(NoteGlance::OWN_PICTURE);
+        let next = b.items.iter().filter(own).take(MOST).find(|note| {
+            let known = b.faces.get(&note.id);
+            known.is_none_or(|(changed, _)| *changed != note.revision)
+        });
+        let Some((id, changed)) = next.map(|note| (note.id.clone(), note.revision.clone())) else {
+            return;
+        };
+        let read = self.book(Book::Call(Call::Get { id: id.clone() }));
+        let side = (f32::from(size::table_row()) * 3.) as u32;
+        self.places.books.face_reads = Some(cx.spawn(async move |weak, cx| {
+            let text = match read.await {
+                Ok(Reply::Record { record }) => Some(record.markdown),
+                _ => None,
+            };
+            let picture = cx.background_executor().spawn(async move {
+                use base64::Engine as _;
+                let text = text?;
+                let (_, data) = text.split_once("](data:image/")?;
+                let (_, data) = data.split_once(";base64,")?;
+                let (data, _) = data.split_once(')')?;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .ok()?;
+                crate::media::decode(&bytes, side).map(std::sync::Arc::new)
+            });
+            let picture = picture.await;
+            let _ = weak.update(cx, |s, cx| {
+                let b = &mut s.places.books;
+                b.face_reads = None;
+                let gone = b.faces.insert(id, (changed, picture));
+                if let Some(old) = gone.and_then(|(_, old)| old) {
+                    cx.drop_image(old, None);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The picture of the first page or image in a note.
+    fn note_face(&self, id: &str, face: Option<&str>) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        let face = face?;
+        if face == NoteGlance::OWN_PICTURE {
+            return self.places.books.faces.get(id)?.1.clone();
+        }
+        let board = self.board.borrow();
+        let card = match face.split_once(':')? {
+            ("page" | "image", id) => p::CardId::parse(id)?,
+            _ => {
+                let mut cards = self.cards().iter();
+                cards.find(|c| self.store.address(c.id) == Some(face))?.id
+            }
+        };
+        board
+            .media
+            .clear_picture(card)
+            .or_else(|| board.media.picture(card))
     }
 
     pub(super) fn note_move(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -497,16 +652,35 @@ impl Shell {
             .and_then(|d| d.summary.path.rsplit_once('/'))
             .map(|(dir, _)| dir.to_owned());
         let page = self.front_page().filter(|_| id.is_some());
+        let link = page.map(|card| {
+            icon("page-to-note", Sign::Link, "Put this page in the note")
+                .on_press(act(cx, move |s, w, cx| s.page_to_note(card, w, cx)))
+        });
+        let more = id.map(|id| {
+            icon("note-more", Sign::More, "More")
+                .help_keys(if cfg!(windows) { "Shift F10" } else { "⇧F10" })
+                .on(self.menu_subject(cx) == Some(Subject::Note(id)))
+                .on_open(act_at(cx, move |s, at, w, cx| {
+                    s.open_menu(Subject::Note(id), at, w, cx)
+                }))
+        });
+        let split = place::split_button("beside-notes", side)
+            .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Notes, cx)));
+        if folded {
+            let inset = if side {
+                self.side_inset()
+            } else {
+                gpui::Pixels::ZERO
+            };
+            let mut top = Top::new("Notes", inset).back(act(cx, |s, w, cx| s.show_notes(w, cx)));
+            for button in link.into_iter().chain(more) {
+                top = top.end(button);
+            }
+            return top.end(split).into_any_element();
+        }
         self.first_line(side)
             .gap(space::s4())
             .pl(space::s2())
-            .when(folded, |el| {
-                el.child(
-                    icon("back-to-notes", Sign::Back, "All notes")
-                        .help_keys("Esc")
-                        .on_press(act(cx, |s, w, cx| s.show_notes(w, cx))),
-                )
-            })
             .child(
                 div()
                     .flex_1()
@@ -516,22 +690,9 @@ impl Shell {
                     .text_color(look.ink.tertiary)
                     .children(folder),
             )
-            .children(page.map(|card| {
-                icon("page-to-note", Sign::Link, "Put this page in the note")
-                    .on_press(act(cx, move |s, w, cx| s.page_to_note(card, w, cx)))
-            }))
-            .children(id.map(|id| {
-                icon("note-more", Sign::More, "More")
-                    .help_keys(if cfg!(windows) { "Shift F10" } else { "⇧F10" })
-                    .on(self.menu_subject(cx) == Some(Subject::Note(id)))
-                    .on_open(act_at(cx, move |s, at, w, cx| {
-                        s.open_menu(Subject::Note(id), at, w, cx)
-                    }))
-            }))
-            .child(
-                place::split_button("beside-notes", side)
-                    .on_press(act(cx, |s, _, cx| s.split_panel(Panel::Notes, cx))),
-            )
+            .children(link)
+            .children(more)
+            .child(split)
             .into_any_element()
     }
 
@@ -768,5 +929,21 @@ impl Shell {
                 .on_press(act(cx, |s, w, cx| s.start_note("", w, cx))),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_are_marked_where_they_begin() {
+        assert_eq!(
+            found_at("Fly to Lisbon, lisp", "lis FL"),
+            [0..2, 7..10, 15..18]
+        );
+        assert_eq!(found_at("A list", "ist").len(), 0);
+        assert_eq!(found_at("Straße, a", "straße a"), [0..7, 9..10]);
+        assert_eq!(found_at("Straße", "").len(), 0);
     }
 }

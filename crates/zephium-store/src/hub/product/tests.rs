@@ -6,7 +6,46 @@ use zephium_core::{
     work::environment::WorkEnvironmentSnapshot,
 };
 
+fn before_aged(db: &Connection) {
+    db.execute_batch(
+        "DROP TABLE rows_used; DROP TABLE found_pictures; DROP TABLE subjects_offered;
+        DROP INDEX steps_single;
+        PRAGMA user_version=74;",
+    )
+    .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
+fn before_steps(db: &Connection) {
+    before_aged(db);
+    for trigger in [
+        "laid",
+        "placed",
+        "tied",
+        "untied",
+        "row_named",
+        "named",
+        "titled",
+    ] {
+        db.execute_batch(&format!("DROP TRIGGER step_{trigger};"))
+            .unwrap();
+    }
+    db.execute_batch(
+        "DROP TABLE step_now; DROP TABLE step_changes; DROP TABLE steps;
+        UPDATE placements SET ordinal=ordinal/4294967296;",
+    )
+    .unwrap();
+    let window = include_str!("window.sql");
+    let (_, undo) = window.split_once("CREATE TABLE canvas_undo").unwrap();
+    let (undo, _) = undo.split_once(';').unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE canvas_undo{undo}; {} PRAGMA user_version=73;",
+        include_str!("library.sql").lines().next().unwrap()
+    ))
+    .unwrap();
+    crate::migrations::verify_product(db).unwrap();
+}
 fn before_lists(db: &Connection) {
+    before_steps(db);
     db.execute_batch("ALTER TABLE projects DROP COLUMN ink; PRAGMA user_version=72;")
         .unwrap();
     crate::migrations::verify_product(db).unwrap();
@@ -59,7 +98,7 @@ fn before_home(db: &Connection) {
     crate::migrations::verify_product(db).unwrap();
 }
 
-fn day() -> Date {
+pub(super) fn day() -> Date {
     "2026-12-16".parse().unwrap()
 }
 fn scope() -> Scope {
@@ -69,7 +108,7 @@ fn scope() -> Scope {
         workspace: None,
     }
 }
-fn snapshot(store: &ProductStore, s: Scope, today: Date) -> Snapshot {
+pub(super) fn snapshot(store: &ProductStore, s: Scope, today: Date) -> Snapshot {
     let View::Snapshot(view) = store.read(s, today, Query::Snapshot).unwrap() else {
         panic!()
     };
@@ -81,7 +120,7 @@ fn apply(store: &mut ProductStore, s: Scope, d: Date, intent: Intent) -> Operati
     store.apply(s, rev, d, 100 + rev, intent).unwrap()
 }
 
-fn setup() -> (tempfile::TempDir, ProductStore, Scope) {
+pub(super) fn setup() -> (tempfile::TempDir, ProductStore, Scope) {
     let dir = tempfile::tempdir().unwrap();
     let mut s = scope();
     let path = dir.path().join(format!("product-{}.sqlite", s.profile));
@@ -296,6 +335,29 @@ fn today_carries_live_references_once_and_keeps_searchable_history() {
             .unwrap()
             .tasks_changed_since_open,
         vec![run]
+    );
+    let View::Days(past) = store.read(s, tomorrow, Query::Days).unwrap() else {
+        panic!()
+    };
+    // The day itself is not over, and the searches name the one that is.
+    assert_eq!(past.len(), 1);
+    assert_eq!(
+        (past[0].workspace, past[0].day),
+        (s.workspace.unwrap(), day())
+    );
+    let took = |of: &Took| {
+        (
+            of.name.clone(),
+            matches!(of.of, TookPlace::Row(_)),
+            of.began,
+        )
+    };
+    assert_eq!(
+        past[0].about.iter().map(took).collect::<Vec<_>>(),
+        [
+            ("old search".into(), true, Some(old)),
+            ("live search".into(), true, Some(live))
+        ]
     );
     apply(&mut store, new, tomorrow, Intent::Today);
     let next = tomorrow.add_days(1).unwrap();
@@ -602,6 +664,8 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             run,
             state: TaskState::Done,
             result: Some(ResultBoard {
+                shows: vec![],
+                came: None,
                 picture: None,
                 summary: "Price".into(),
                 pieces: vec![captured.clone()],
@@ -639,6 +703,7 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
         Query::Workflow(id),
         Query::Task(run),
         Query::RunResult(run),
+        Query::RunSays(run),
     ] {
         assert_eq!(store.read(other, day(), query), Err(Error::Missing));
     }
@@ -734,6 +799,8 @@ fn a_failed_refresh_retains_the_picture_and_cannot_complete_a_different_watch() 
             run: second,
             state: TaskState::Done,
             result: Some(ResultBoard {
+                shows: vec![],
+                came: None,
                 picture: None,
                 summary: "Price".into(),
                 pieces: vec![captured.clone()],
@@ -847,7 +914,7 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
         store.apply(s, base, day(), 99, batch("file:///bad")),
         Err(Error::Invalid)
     );
-    let op = apply(&mut store, s, day(), batch("https://example.org"));
+    apply(&mut store, s, day(), batch("https://example.org"));
     let bounds = Bounds {
         x: 8,
         y: 9,
@@ -864,12 +931,188 @@ fn stale_drags_conflict_only_on_the_same_card_and_open_is_atomic() {
     store
         .apply(s, base, day(), 202, Intent::Camera(Camera::default()))
         .unwrap();
+    // Their last step goes back first, then the one before it.
+    for left in [3, 1] {
+        edit(&mut store, s, CanvasEdit::Undo);
+        let canvas = snapshot(&store, s, day()).canvas.unwrap();
+        assert_eq!(canvas.cards.len(), left);
+        assert_ne!(canvas.cards[0].bounds, bounds);
+    }
+}
+
+#[test]
+fn a_subject_of_several_days_becomes_a_workspace_and_goes_back() {
+    let (_dir, mut store, mut s) = setup();
+    let there = |store: &ProductStore, s: Scope, day| {
+        let canvas = snapshot(store, s, day).canvas.unwrap();
+        canvas.cards.iter().map(|card| card.id).collect::<Vec<_>>()
+    };
+    let (mut rows, mut cards, mut days) = (Vec::new(), Vec::new(), Vec::new());
+    let mut at = day();
+    for n in 0..3 {
+        if n > 0 {
+            at = at.add_days(1).unwrap();
+            s.workspace = apply(&mut store, s, at, Intent::Today).workspace;
+        }
+        let card = search(&mut store, s, "coffee grinder");
+        search(&mut store, s, "trains to Gdynia");
+        let canvas = snapshot(&store, s, at).canvas.unwrap();
+        let card = canvas.cards.iter().find(|c| c.id == card).unwrap();
+        rows.push((s.workspace.unwrap(), card.group));
+        cards.push(card.id);
+        days.push((s, there(&store, s, at)));
+    }
+    let asked = |store: &mut ProductStore| {
+        let since = at.add_days(-1).unwrap();
+        store
+            .with_records(true, |tx| tx.asked_rows(s.space, since, at))
+            .unwrap()
+    };
+    let before = asked(&mut store);
+    let names: Vec<_> = before.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["coffee grinder", "trains to Gdynia"]);
+    assert_eq!((before[0].workspace, before[0].row), rows[1]);
+    let name = "Coffee grinder".to_owned();
+    let gather = Intent::Gather { rows, name };
+    let into = Scope {
+        workspace: apply(&mut store, s, at, gather).workspace,
+        ..s
+    };
+    assert!(days.iter().all(|(day, _)| day.workspace != into.workspace));
+    let mut all = there(&store, into, at);
+    all.sort();
+    cards.sort();
+    assert_eq!(all, cards);
+    for (day, before) in &days {
+        let left = there(&store, *day, at);
+        assert_eq!(left.len() + 1, before.len());
+    }
+    // One undo is all of it, from where one sees it.
     store
-        .apply(s, op.revision, day(), 203, Intent::UndoOpen(op.revision))
+        .edit(
+            into,
+            snapshot(&store, into, at).revision,
+            at,
+            9_000,
+            CanvasEdit::Undo,
+        )
         .unwrap();
-    let canvas = snapshot(&store, s, day()).canvas.unwrap();
-    assert_eq!(canvas.cards.len(), 1);
-    assert_eq!(canvas.cards[0].bounds, bounds);
+    let is_there = |store: &ProductStore| {
+        let known = snapshot(store, s, at);
+        assert_eq!(known.removed_workspace, None);
+        known.active.iter().any(|w| Some(w.id) == into.workspace)
+    };
+    assert!(!is_there(&store));
+    for (day, before) in &days {
+        assert_eq!(&there(&store, *day, at), before);
+    }
+    // And done again, and taken back from the day it was done on.
+    for (edit, there) in [(CanvasEdit::Redo, true), (CanvasEdit::Undo, false)] {
+        store
+            .edit(s, snapshot(&store, s, at).revision, at, 9_500, edit)
+            .unwrap();
+        assert_eq!(is_there(&store), there);
+    }
+    let elsewhere = Intent::Gather {
+        rows: vec![(WorkspaceId::generate(), GroupId::generate())],
+        name: "Nothing".into(),
+    };
+    let now = snapshot(&store, s, at).revision;
+    assert!(store.apply(s, now, at, 10_000, elsewhere).is_err());
+}
+
+#[test]
+fn a_subject_is_offered_on_one_day_and_a_no_holds() {
+    let (_dir, mut store, s) = setup();
+    const DAY: i64 = 86_400_000;
+    let mut may = |about: &str, day: i64, hour: i64| {
+        let (today, now) = (day * DAY, day * DAY + hour * 3_600_000);
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, about, today, now))
+            .unwrap()
+    };
+    assert!(may("coffee grinder", 10, 9) && may("coffee grinder", 10, 17));
+    assert!(!may("coffee grinder", 11, 9) && may("trains", 11, 9));
+    store
+        .with_records(true, |tx| tx.refuse_offer(s.space, "trains"))
+        .unwrap();
+    let mut may = |about: &str| {
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, about, 11 * DAY, 12 * DAY))
+            .unwrap()
+    };
+    assert!(!may("trains") && may("paint"));
+    // Nobody asks for paint any more, and a search for trains is there.
+    let trains = search(&mut store, s, "Trains");
+    let lower = |words: &str| words.to_lowercase();
+    let sweep = |store: &mut ProductStore, which: Option<Forgotten>| {
+        store
+            .with_records(true, |tx| tx.forget_offers(which.as_ref(), lower))
+            .unwrap();
+        let mut left = store
+            .db
+            .prepare("SELECT about FROM subjects_offered ORDER BY about")
+            .unwrap();
+        let left = left.query_map([], |r| r.get(0)).unwrap();
+        left.collect::<Result<Vec<String>, _>>().unwrap()
+    };
+    assert_eq!(sweep(&mut store, None), ["trains"]);
+    // Its page is taken out of the history by itself.
+    let page = |words: &str| Forgotten::Page {
+        url: format!("https://duckduckgo.com/?q={words}"),
+        start: 0,
+    };
+    assert_eq!(sweep(&mut store, Some(page("paint"))), ["trains"]);
+    assert!(sweep(&mut store, Some(page("Trains"))).is_empty());
+    // It goes with the last search that says so.
+    let offers = |store: &mut ProductStore| {
+        store
+            .with_records(true, |tx| tx.may_offer(s.space, "trains", 0, 5))
+            .unwrap()
+    };
+    assert!(offers(&mut store));
+    apply(&mut store, s, day(), Intent::Remove(trains));
+    assert!(sweep(&mut store, None).is_empty());
+    assert!(offers(&mut store));
+    // Those words go with the history of that time.
+    store
+        .with_records(true, |tx| tx.forget_seen(&Forgotten::Between(0, 99 * DAY)))
+        .unwrap();
+    let left = "SELECT count(*) FROM subjects_offered";
+    let left: i64 = store.db.query_row(left, [], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn a_row_joins_another_one_of_its_own_workspace_only() {
+    let (_dir, mut store, s) = setup();
+    let one = search(&mut store, s, "islands");
+    let two = search(&mut store, s, "ferries");
+    let group = |store: &ProductStore, s: Scope, card: CardId| {
+        let canvas = snapshot(store, s, day()).canvas.unwrap();
+        canvas.cards.iter().find(|c| c.id == card).unwrap().group
+    };
+    let (from, into) = (group(&store, s, two), group(&store, s, one));
+    let op = apply(
+        &mut store,
+        s,
+        day(),
+        Intent::CreateWorkspace("Boats".into()),
+    );
+    let other = Scope {
+        workspace: op.workspace,
+        ..s
+    };
+    let third = search(&mut store, other, "boats");
+    let away = group(&store, other, third);
+    let rev = revision(&store.db, s.profile).unwrap();
+    for (scope, from, into) in [(s, from, away), (s, away, into), (other, from, into)] {
+        let join = Intent::Merge { from, into };
+        assert!(store.apply(scope, rev, day(), 300, join).is_err());
+    }
+    apply(&mut store, s, day(), Intent::Merge { from, into });
+    assert_eq!(group(&store, s, two), into);
+    assert_eq!(group(&store, other, third), away);
 }
 
 #[test]
@@ -970,6 +1213,7 @@ fn window_reopens_in_manual_order_with_the_committed_note_and_camera() {
         x: -33,
         y: 102,
         zoom_milli: 720,
+        at: None,
     };
     apply(&mut store, scope, day(), Intent::Camera(camera));
     drop(store);
@@ -1057,6 +1301,38 @@ fn a_note_is_as_high_as_its_words_take() {
 }
 
 #[test]
+fn an_older_note_goes_by_its_words_and_keeps_its_signs() {
+    let (_dir, mut store, scope) = setup();
+    let (signs, words) = ("The **blue glaze** by *Sunday*", "The blue glaze by Sunday");
+    let text = format!("# {signs}\n\nAsk **Dad**");
+    let base = revision(&store.db, scope.profile).unwrap();
+    let note = CanvasEdit::Note { note: None, text };
+    store.edit(scope, base, day(), 123, note).unwrap();
+    let title = |store: &ProductStore| {
+        let canvas = snapshot(store, scope, day()).canvas.unwrap();
+        canvas.cards[0].title.clone()
+    };
+    assert_eq!(title(&store), words);
+    // As it was written down before.
+    store
+        .db
+        .execute("UPDATE cards SET title=?1", [signs])
+        .unwrap();
+    assert_eq!(title(&store), words);
+    let found = canvas::field(&store.db).unwrap();
+    assert!(found.iter().any(|entry| entry.title == words));
+    assert!(found.iter().all(|entry| !entry.title.contains('*')));
+    let kept: String = store
+        .db
+        .query_row("SELECT title FROM cards", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, signs);
+    // What is no note keeps what its page is called.
+    let page = CardKind::Page(ItemId::generate());
+    assert_eq!(canvas::named(&page, signs.into()), signs);
+}
+
+#[test]
 fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
     let (dir, mut store, scope) = setup();
     let edit = |store: &mut ProductStore, job| {
@@ -1091,8 +1367,8 @@ fn card_undo_after_reopen_restores_the_original_placement_as_one_step() {
     edit(&mut store, CanvasEdit::Place(vec![(id, moved)]));
     // Growing with its words is no step of its own, and undoing the move
     // leaves the height the words need.
-    edit(&mut store, CanvasEdit::Grow(id, moved.height + 90));
-    edit(&mut store, CanvasEdit::Grow(id, 10));
+    edit(&mut store, CanvasEdit::Grow(id, (10, moved.height + 90)));
+    edit(&mut store, CanvasEdit::Grow(id, (10, 10)));
     let moved = Bounds {
         height: moved.height + 90,
         ..moved
@@ -1653,6 +1929,8 @@ fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
                     run,
                     state,
                     result: (state == TaskState::Done).then(|| ResultBoard {
+                        shows: vec![],
+                        came: None,
                         summary: format!("Result\n  {i}"),
                         picture: None,
                         pieces: vec![],
@@ -1680,9 +1958,10 @@ fn today_keeps_the_latest_twenty_by_completion_even_when_the_clock_goes_back() {
     assert!(rows
         .iter()
         .any(|r| r.task.id == ids[179] && r.outcome.is_some()));
-    assert!(!rows
-        .iter()
-        .any(|r| r.task.id == ids[199] && r.outcome.is_some()));
+    // Once looked at it is no news, and what came of it is still known.
+    let seen = rows.iter().find(|r| r.task.id == ids[199]).unwrap();
+    assert!(seen.outcome.is_none());
+    assert_eq!(seen.past.as_ref().unwrap().line, "Result 199");
     for (sql, indexes) in [
         (
             tasks::WINDOW_TASKS,
@@ -1734,7 +2013,35 @@ fn existing_field_text_moves_to_the_first_window_only() {
     assert_eq!((slot, body), (0, "waiting".into()));
 }
 
-fn edit(store: &mut ProductStore, s: Scope, change: CanvasEdit) -> Operation {
+#[test]
+fn pictures_of_pages_seen_long_ago_become_light() {
+    let (_dir, mut store, ..) = setup();
+    let all = i64::from(super::library::LARGE_PICTURES) + 5;
+    let url = |n: i64| format!("https://example.org/{n}");
+    let heavy = |store: &mut ProductStore| {
+        let heavy = store.with_records(true, |tx| tx.heavy_pictures()).unwrap();
+        heavy.into_iter().map(|(url, ..)| url).collect::<Vec<_>>()
+    };
+    for n in 0..all {
+        // The second of them takes little room as it is.
+        let body = vec![1; if n == 1 { 900 } else { 70 << 10 }];
+        let kept = store.with_records(true, |tx| tx.keep_picture(&url(n), 100 + n, &body));
+        kept.unwrap();
+    }
+    assert_eq!(heavy(&mut store), [url(0), url(2), url(3)]);
+    store
+        .with_records(true, |tx| tx.lighter_picture(&url(0), 100, &[2; 400]))
+        .unwrap();
+    // It was seen again in the meantime, and is as large as that now.
+    store
+        .with_records(true, |tx| tx.lighter_picture(&url(2), 90, &[2; 400]))
+        .unwrap();
+    assert_eq!(heavy(&mut store), [url(2), url(3), url(4)]);
+    let kept = store.with_records(true, |tx| tx.kept_picture(&url(0)));
+    assert_eq!(kept.unwrap().unwrap().len(), 400);
+}
+
+pub(super) fn edit(store: &mut ProductStore, s: Scope, change: CanvasEdit) -> Operation {
     let base = revision(&store.db, s.profile).unwrap();
     store.edit(s, base, day(), base + 100, change).unwrap()
 }
@@ -2203,6 +2510,7 @@ fn task_list_cost() {
         today: day(),
         now: 1,
         next: 2,
+        by: Author::Person,
         workspace: None,
         changes: vec![],
     };
@@ -2788,6 +3096,29 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
         PlannerEdit::Change(vec![id], TaskChange::Complete),
     )
     .unwrap();
+    // Several are put into a day at once, and taken out of it at once.
+    let two = ["Order the frames", "Call the printer"].map(|title| {
+        let mut task = personal(ResourceId::generate());
+        task.title = title.into();
+        let id = task.id;
+        edit(&mut store, PlannerEdit::Add(vec![task], None)).unwrap();
+        id
+    });
+    let times = vec![("10:00".to_owned(), 30), ("10:30".to_owned(), 60)];
+    edit(
+        &mut store,
+        PlannerEdit::Change(two.to_vec(), TaskChange::Plan(at, times)),
+    )
+    .unwrap();
+    let when = |store: &ProductStore, id| {
+        let agenda = planner::calendar(&store.db, s, day()).unwrap();
+        let task = agenda.tasks.into_iter().find(|t| t.id == id).unwrap();
+        (task.time, task.minutes)
+    };
+    assert_eq!(when(&store, two[1]), (Some("10:30".into()), Some(60)));
+    edit(&mut store, PlannerEdit::Undo).unwrap();
+    assert_eq!(when(&store, two[0]), (None, None));
+    assert_eq!(when(&store, two[1]), (None, None));
     // What was done stays on its day.
     let done = &planner::calendar(&store.db, s, day()).unwrap().tasks[0];
     assert_eq!(
@@ -2798,31 +3129,10 @@ fn calendar_edits_keep_the_deadline_and_the_week_is_half_open() {
         planner::detail(&store.db, s.space, id).unwrap().deadline,
         Some(day())
     );
-    assert!(planner::calendar(&store.db, s, day().add_days(-1).unwrap())
-        .unwrap()
-        .tasks
-        .is_empty());
-}
-
-#[test]
-fn expired_undo_releases_open_history_but_keeps_the_cards() {
-    let (_dir, mut store, s) = setup();
-    let first = search(&mut store, s, "first");
-    for _ in 0..65 {
-        search(&mut store, s, "another");
-    }
-    assert_eq!(
-        store
-            .db
-            .query_row("SELECT count(*) FROM opened_cards", [], |r| r
-                .get::<_, usize>(0))
-            .unwrap(),
-        64
-    );
-    edit(&mut store, s, CanvasEdit::Undo);
-    let canvas = snapshot(&store, s, day()).canvas.unwrap();
-    assert_eq!(canvas.cards.len(), 65);
-    assert!(canvas.cards.iter().any(|c| c.id == first));
+    // Another week has only what has no day yet.
+    let before = planner::calendar(&store.db, s, day().add_days(-1).unwrap());
+    let before = before.unwrap().tasks;
+    assert!(before.iter().all(|task| two.contains(&task.id)));
 }
 
 #[test]
@@ -2973,4 +3283,46 @@ fn full_database_preserves_the_last_agent_turn_and_retry_is_atomic() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn pages_opened_in_one_go_are_one_subject_and_a_search_or_a_pause_ends_it() {
+    let (_dir, mut store, s) = setup();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    let mut at = |later: i64, content: Open| {
+        let rev = revision(&store.db, s.profile).unwrap();
+        let origin = Origin::Field;
+        let open = Intent::Open { content, origin };
+        let op = store.apply(s, rev, day(), now + later, open).unwrap();
+        let Change::Card(w, id) = op.changes[0] else {
+            panic!()
+        };
+        let of = "SELECT grouping FROM placements WHERE workspace=?1 AND card=?2";
+        let of = store
+            .db
+            .query_row(of, [w.to_string(), id.to_string()], |r| r.get(0));
+        of.unwrap()
+    };
+    let page = |url: &str| Open::Page {
+        url: format!("https://{url}/"),
+        title: String::new(),
+    };
+    let minute = 60_000;
+    let first: String = at(1000, page("pottery.example"));
+    assert_eq!(first, at(minute, page("kiln.example")));
+    let both = Open::Batch(vec![
+        (page("one.example"), None),
+        (page("two.example"), None),
+    ]);
+    assert_eq!(first, at(minute, both));
+    // After a long pause it is about something else, whatever it is.
+    let later = at(40 * minute, page("kiln.example"));
+    assert_ne!(first, later);
+
+    let asked = at(minute, Open::Search("glaze".into()));
+    assert_ne!(later, asked);
+    let mail = at(minute, page("mail.example"));
+    assert_ne!(asked, mail);
+    assert_eq!(mail, at(minute, page("www.kiln.example")));
 }

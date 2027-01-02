@@ -100,6 +100,14 @@ impl Tracks {
         self.access.borrow().upgrade().is_some()
     }
 
+    fn surface_script(&self) -> &'static str {
+        if self.allowed() {
+            "globalThis.__zephium_tracks_v1__?.('open')"
+        } else {
+            "globalThis.__zephium_tracks_v1__?.('hide')"
+        }
+    }
+
     #[cfg(windows)]
     fn begin_stop(&self) -> std::sync::Arc<()> {
         let request = std::sync::Arc::new(());
@@ -282,14 +290,41 @@ impl EngineHost {
             return;
         }
         view.tracks.surface(access);
-        let action = if view.tracks.allowed() {
-            "open"
-        } else {
-            "hide"
-        };
-        let _ = view
-            .view
-            .evaluate_script(&format!("globalThis.__zephium_tracks_v1__?.('{action}')"));
+        #[cfg(windows)]
+        if view.preview.sleeping() {
+            let navigation = view.navigation.clone();
+            let permit = view.event_permit.clone();
+            let tracks = std::rc::Rc::downgrade(&view.tracks);
+            view.preview.defer_tracks(move |controller| {
+                let Some(tracks) = tracks.upgrade() else {
+                    return;
+                };
+                // The native grant changed immediately. Mirror only the current one.
+                let Ok(core) = (unsafe { controller.CoreWebView2() }) else {
+                    return;
+                };
+                // A provisional load still reports the old resident's media,
+                // but ExecuteScript can already target the incoming document.
+                if permit.active_token().is_none()
+                    || navigation
+                        .committed_epoch_for_presentation(nav)
+                        .is_none_or(|epoch| navigation.document_replaced(epoch))
+                {
+                    return;
+                }
+                let script = windows_core::HSTRING::from(tracks.surface_script());
+                let done =
+                    webview2_com::ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+                #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+                crate::measure_controller_write(controller, "Script.Tracks");
+                // SAFETY: this is the same controller on its owning thread.
+                let _ = unsafe { core.ExecuteScript(&script, &done) };
+            });
+            return;
+        }
+        #[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+        view.preview.trace.write("Script.Tracks");
+        let _ = view.view.evaluate_script(view.tracks.surface_script());
     }
 
     #[cfg(windows)]

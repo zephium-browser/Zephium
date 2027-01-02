@@ -201,12 +201,21 @@ impl Shell {
             ask::Answer::Deny if matches!(question, ask::Question::Keep { .. }) => To::Never,
             ask::Answer::Always | ask::Answer::Never => {
                 let allow = matches!(answer, ask::Answer::Always);
-                let Some(asked) =
+                let asked =
                     self.pages
                         .borrow_mut()
-                        .remember_permission(&self.store.link, ticket, allow)
-                else {
-                    return Some(false);
+                        .remember_permission(&self.store.link, ticket, allow);
+                let Some(asked) = asked else {
+                    // A private window keeps nothing, but holds to it while
+                    // it is open.
+                    let file = matches!(question, ask::Question::Download { .. });
+                    return Some(
+                        file && !allow
+                            && self
+                                .pages
+                                .borrow_mut()
+                                .answer(&self.store.link, ticket, To::Never),
+                    );
                 };
                 self.track(
                     asked,
@@ -289,6 +298,7 @@ impl Shell {
             x: camera.center.x.round() as i32,
             y: camera.center.y.round() as i32,
             zoom_milli: (camera.zoom() * 1000.).round().clamp(1., 65535.) as u16,
+            at: self.landmark(camera),
         };
 
         let view = &product.state.canvas;
@@ -354,7 +364,7 @@ impl Shell {
             }
         }
         self.restore_scroll();
-        self.ask_visible();
+        self.ask_visible(cx);
     }
     fn restore_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.store.state.canvas.front() {
@@ -576,6 +586,9 @@ impl Shell {
             if before.value(Preference::Tools) != now.value(Preference::Tools) {
                 self.read_pins(&now.value(Preference::Tools), cx);
             }
+            if before.value(Preference::Coders) != now.value(Preference::Coders) {
+                self.read_coders();
+            }
             if before.value(Preference::Width) != now.value(Preference::Width) {
                 self.read_width(&now.value(Preference::Width), cx);
             }
@@ -600,7 +613,11 @@ impl Shell {
             self.decoding
                 .retain(|id, _| frame.pages.cards.contains_key(id));
             self.follow_history(&old);
+            let pages = frame.pages.cards.iter();
+            let halted = pages.filter_map(|(id, page)| Some((*id, self.halted(*id, page)?)));
+            let halted = halted.collect();
             let mut board = self.board.borrow_mut();
+            board.halted = halted;
             board.loading.clear();
             board.devices.clear();
             board.crashed.clear();
@@ -613,6 +630,7 @@ impl Shell {
                 {
                     board.media.forget(id, cx);
                     board.reveals.remove(&id);
+                    board.stood.remove(&id);
                 }
                 if page.capture.is_capturing() {
                     board
@@ -621,12 +639,14 @@ impl Shell {
                 }
                 if page.loading {
                     board.loading.insert(id);
+                    board.stood.remove(&id);
                 }
                 if page.gone {
                     if !page.failed {
                         board.crashed.insert(id);
                     }
                     board.reveals.remove(&id);
+                    board.stood.remove(&id);
                 }
             }
             drop(board);
@@ -687,13 +707,13 @@ impl Shell {
                 resume(self, done, window, cx)
             }
         }
+        if places {
+            self.begin_day(window, cx);
+        }
     }
 
-    fn restore_camera(&self, c: m::Camera, cx: &mut Context<Self>) {
-        let camera = Camera::new(
-            Point::new(c.x as f32, c.y as f32),
-            c.zoom_milli as f32 / 1000.,
-        );
+    fn restore_camera(&self, kept: m::Camera, cx: &mut Context<Self>) {
+        let camera = crate::shell::coming::camera_of(kept);
         self.canvas.update(cx, |v, cx| v.set_camera(camera, cx));
     }
     fn canvas_changed(&mut self, old: &CanvasView, window: &mut Window, cx: &mut Context<Self>) {
@@ -747,9 +767,6 @@ impl Shell {
             self.drop_sides();
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
-            if let Some(from) = old.scope.workspace {
-                self.leave_open_search(from, cx);
-            }
             self.disconnect_workspace(window, cx);
         }
         let entered = self.place.card();
@@ -758,8 +775,8 @@ impl Shell {
             self.details_at_rest = None;
             self.details.clear();
             self.visible.clear();
-            self.ask_visible();
-            self.frame_cards(window, cx);
+            self.ask_visible(cx);
+            self.frame_cards(cx);
             self.restore_open(window, cx);
             if old.scope.space != self.store.state.canvas.scope.space {
                 self.restore_scroll();
@@ -783,7 +800,7 @@ impl Shell {
             self.place = Place::Canvas;
             self.board.borrow_mut().open = None;
             self.top.set(0., true);
-            self.frame_cards(window, cx);
+            self.frame_cards(cx);
             self.focus_canvas(window, cx);
         }
     }
@@ -809,8 +826,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let card = done.and_then(|d| d.card);
+        // Whoever has gone on to another search is not called back.
         if let Some(id) = card
-            && self.current_search(search)
+            && (self.current_search(search) || self.search.read(cx).has(search))
         {
             self.link_search(cx);
             self.show_result(id, wish, window, cx);
@@ -840,6 +858,7 @@ impl Shell {
                 self.open_card(id, window, cx)
             }
         } else if origin == Origin::Field {
+            self.came_open = Some(id);
             self.show_page(id, window, cx)
         } else if self.place == Place::Canvas {
             self.bring_into_view(id, cx);
@@ -886,6 +905,13 @@ fn plain(question: crate::pages::Question) -> (String, ask::Question) {
             ask::Question::Download {
                 name: r.filename,
                 size: None,
+                why: if r.another {
+                    ask::Why::Another
+                } else if r.unclicked {
+                    ask::Why::ByItself
+                } else {
+                    ask::Why::Unsure
+                },
             },
         ),
         From::Certificate {

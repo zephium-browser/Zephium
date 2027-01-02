@@ -2,12 +2,31 @@
 //! with its dots, and the lines between cards.
 
 use gpui::{
-    canvas, div, fill, pattern_dots, point, AnyElement, App, Bounds, ContentMask, IntoElement,
-    PathBuilder, Pixels, Point, Size, Styled, Window,
+    canvas, div, fill, linear_color_stop, linear_gradient, pattern_dots, point, AnyElement, App,
+    Bounds, ContentMask, Div, IntoElement, ParentElement as _, PathBuilder, Pixels, Point, Size,
+    Styled, Window,
 };
 
-use crate::material::Sheet;
+use crate::material::{Frame, Sheet};
 use crate::tokens::{line, radius, size, space, ActiveLook, Look};
+
+/// The top of the canvas beside the field. Whatever slides under it goes at
+/// one height over the whole width, and softly.
+pub fn top(look: &Look) -> Div {
+    let tone = look.tone.well;
+    let fades = linear_gradient(
+        180.,
+        linear_color_stop(tone, 0.),
+        linear_color_stop(tone.opacity(0.), 1.),
+    );
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .child(div().w_full().h(size::field_bar()).bg(tone))
+        .child(div().w_full().h(space::s16()).bg(fades))
+}
 
 /// Where the parts of a window stand. What the window draws and what the
 /// system draws for it are both fed from here.
@@ -99,7 +118,7 @@ pub fn material(corner: Pixels, look: &Look) -> impl IntoElement {
         .inset_0()
         .size_full()
         .rounded(corner)
-        .bg(look.tone.material.opacity(look.sidebar_cover))
+        .bg(Frame::of(look).cover)
 }
 
 /// The colour the canvas had goes softly over into the one it has.

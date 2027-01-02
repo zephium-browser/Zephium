@@ -150,6 +150,48 @@ fn keys_bring_a_tool_write_in_it_and_leave_it() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_tool_takes_focus_from_the_canvas_with_a_screen_reader() -> anyhow::Result<()> {
+    use crate::shell::bench;
+
+    fn focused(w: &Window, role: &str, name: &str) -> anyhow::Result<()> {
+        let json = w.debug_a11y_tree_json().expect("accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&json)?;
+        let id = tree["gpui_focus"].as_str().expect("focused node");
+        let focus = &tree["nodes"][id]["aria"];
+        assert_eq!(focus["role"], role, "{name}");
+        assert_eq!(focus["label"], name);
+        Ok(())
+    }
+
+    for chrome in [Chrome::Windows, Chrome::Mac] {
+        bench::run_window(bench::Stage::default(), chrome, false, |b| {
+            b.cx.simulate_accessibility_activation(b.window);
+            let shell = b.shell.clone();
+            for tool in Tool::FIRST.into_iter().chain(Tool::MORE) {
+                let Some(panel) = tool.whole() else { continue };
+                b.update(|s, w, cx| s.focus_canvas(w, cx))?;
+                draw(b)?;
+                // Read the first frame before the field takes the keyboard.
+                b.cx.update_window(b.window, |_, w, cx| {
+                    shell.update(cx, |s, cx| s.bring(panel, cx));
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    focused(w, "Region", tool.name())
+                })??;
+                assert!(b.read(|s| s.card_shows(panel) && s.places.open.is_none()));
+                if panel == Panel::Extensions {
+                    draw(b)?;
+                    let name = "Find or add an extension";
+                    b.update(|_, w, _| focused(w, "TextInput", name))??;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_kept_card_holds_the_list_of_what_stands_whole() -> anyhow::Result<()> {
     run(|b| {
         for panel in [Panel::Tasks, Panel::Notes, Panel::Time] {
@@ -321,6 +363,41 @@ fn the_card_is_as_wide_as_it_was_pulled_for_every_tool_and_the_next_time() -> an
             kept.map(|kept| pull::saved(&kept)),
             Some(f32::from(size::card_least()))
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn what_hangs_from_the_field_comes_for_who_stays_at_it() -> anyhow::Result<()> {
+    run(|b| {
+        let line = size::field_bar();
+        let hangs = |b: &mut Bench| b.read(|s| s.field_bounds.size.height > line);
+        point_at(b, 700., 500.)?;
+        pass(b, 600)?;
+        assert!(hangs(b), "an empty workspace invites");
+        crate::shell::tests::pages(b)?;
+        b.update(|s, w, cx| s.leave_card(false, w, cx))?;
+        b.settle(|_| true, |s| s.place == crate::shell::Place::Canvas)?;
+        pass(b, 600)?;
+        assert!(!hangs(b), "it covers nothing that stands here");
+        let at = b.read(|s| s.field_bounds.center());
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        // On the way past it nothing comes.
+        point_at(b, x, y)?;
+        pass(b, 32)?;
+        point_at(b, x, 500.)?;
+        pass(b, 600)?;
+        assert!(!hangs(b));
+        point_at(b, x, y)?;
+        pass(b, 600)?;
+        assert!(hangs(b));
+        // From the line down to what came out, it stays.
+        point_at(b, x, y + f32::from(line))?;
+        pass(b, 600)?;
+        assert!(hangs(b));
+        point_at(b, x, 500.)?;
+        pass(b, 600)?;
+        assert!(!hangs(b));
         Ok(())
     })
 }

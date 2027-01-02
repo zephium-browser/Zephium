@@ -1,7 +1,8 @@
 //! The live profile writer never crosses the host boundary. Long-lived
 //! drivers get their own protocol, without an accessor to the writer.
 use super::Profile;
-use std::{path::PathBuf, sync::Arc};
+use crate::moments;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::{broadcast, mpsc, watch};
 use zephium_core::session::PersistedProfile;
 use zephium_product::{
@@ -43,6 +44,13 @@ impl Product {
             writer: ProductService::private(path, id).await?,
             watching: Default::default(),
         })
+    }
+    /// The same for somebody else, who is written down with what they change.
+    pub(crate) fn by(&self, by: Author) -> Self {
+        Self {
+            writer: self.writer.by(by),
+            ..self.clone()
+        }
     }
     pub(crate) fn makes_copies(&self) -> bool {
         self.writer.makes_copies()
@@ -106,6 +114,10 @@ impl Product {
     }
     pub(crate) async fn close(self) -> Result<(), Error> {
         self.writer.close().await
+    }
+    pub(crate) async fn wants(&self, scope: Scope, run: ResourceId) -> Option<String> {
+        self.check(scope.profile).ok()?;
+        self.writer.wants(scope.profile, run).await.ok()?
     }
     pub(crate) async fn question(
         &self,
@@ -230,7 +242,42 @@ impl Product {
         self.check(key.scope.profile)?;
         self.writer.archive_session(key, archived).await
     }
+    /// Sessions whose program says only what it is told to, for a made-up life.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) fn scripted_sessions(&self) -> outside::Sessions {
+        outside::Sessions::new(self.writer.clone(), zephium_agents::HostConfig::Fake)
+    }
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) async fn lived(
+        &self,
+        workspace: zephium_core::product::WorkspaceId,
+        hours: Vec<zephium_core::time::HourTally>,
+    ) -> Result<(), Error> {
+        self.writer.lived(workspace, hours).await
+    }
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub(crate) async fn session_log(
+        &self,
+        key: outside::Session,
+    ) -> Result<Vec<zephium_agents::Item>, Error> {
+        self.check(key.scope.profile)?;
+        self.writer.session_log(key, None).await
+    }
     pub(crate) fn sessions(&self) -> outside::Sessions {
+        #[cfg(all(windows, debug_assertions, feature = "pages-check"))]
+        if std::env::var("ZEPHIUM_CHECK_PART").as_deref() == Ok("pages")
+            && std::env::args_os()
+                .take_while(|a| a != "--")
+                .any(|a| a == "--check-app")
+            && std::env::args_os()
+                .take_while(|a| a != "--")
+                .any(|a| a == "--temporary")
+        {
+            let sessions =
+                outside::Sessions::new(self.writer.clone(), zephium_agents::HostConfig::Fake);
+            println!("PASS scripted sessions");
+            return sessions;
+        }
         outside::Sessions::new(
             self.writer.clone(),
             zephium_agents::HostConfig::Native(Default::default()),
@@ -255,6 +302,27 @@ impl Product {
     pub(crate) async fn forget_closed(&self, which: Forgotten) -> Result<Vec<ClosedStep>, Error> {
         self.writer.forget_closed(which).await
     }
+    /// Keeps what was done on every canvas short, for as long as this runs: one
+    /// old day at a time, long after the start, and then when the next is due.
+    /// Every day it forgets the words of searches that are gone.
+    pub(crate) async fn folds(self) {
+        const QUIET: Duration = Duration::from_secs(10 * 60);
+        const BETWEEN: Duration = Duration::from_secs(20);
+        tokio::time::sleep(QUIET).await;
+        loop {
+            let _ = self.writer.forget_offers().await;
+            match self.writer.fold_steps().await {
+                Ok(Some(due)) if due > moments::now_ms() => {
+                    moments::until(due.min(moments::midnight_ms())).await
+                }
+                Ok(Some(_)) => tokio::time::sleep(BETWEEN).await,
+                // Nothing is there yet that could be old before then.
+                Ok(None) => moments::until(moments::midnight_ms()).await,
+                Err(Error::Unavailable) => return,
+                Err(_) => tokio::time::sleep(QUIET).await,
+            }
+        }
+    }
     pub(crate) async fn restore_closed(&self, steps: Vec<ClosedStep>) -> Result<(), Error> {
         self.writer.restore_closed(steps).await
     }
@@ -275,8 +343,49 @@ impl Product {
     ) -> Result<Vec<String>, Error> {
         self.writer.keep_picture(url, seen, body).await
     }
+    pub(crate) async fn heavy_pictures(&self) -> Result<Vec<(String, i64, Vec<u8>)>, Error> {
+        self.writer.heavy_pictures().await
+    }
+    pub(crate) async fn lighter_picture(
+        &self,
+        url: String,
+        seen: i64,
+        body: Vec<u8>,
+    ) -> Result<(), Error> {
+        self.writer.lighter_picture(url, seen, body).await
+    }
     pub(crate) async fn kept_picture(&self, url: String) -> Result<Option<Vec<u8>>, Error> {
         self.writer.kept_picture(url).await
+    }
+    pub(crate) async fn asked_rows(
+        &self,
+        space: SpaceId,
+        since: Date,
+        today: Date,
+    ) -> Result<Vec<AskedRow>, Error> {
+        self.writer.asked_rows(space, since, today).await
+    }
+    pub(crate) async fn may_offer(
+        &self,
+        space: SpaceId,
+        about: String,
+        today: i64,
+    ) -> Result<bool, Error> {
+        self.writer.may_offer(space, about, today).await
+    }
+    pub(crate) async fn refuse_offer(&self, space: SpaceId, about: String) -> Result<(), Error> {
+        self.writer.refuse_offer(space, about).await
+    }
+    pub(crate) async fn keep_found(
+        &self,
+        card: CardId,
+        seen: i64,
+        pictures: Vec<FoundPicture>,
+    ) -> Result<(), Error> {
+        self.writer.keep_found(card, seen, pictures).await
+    }
+    pub(crate) async fn found_pictures(&self, card: CardId) -> Result<Vec<FoundPicture>, Error> {
+        self.writer.found_pictures(card).await
     }
     pub(crate) async fn forget_seen(&self, which: Forgotten) -> Result<(), Error> {
         self.writer.forget_seen(which).await
@@ -300,11 +409,11 @@ impl Product {
     pub(crate) async fn skills(
         &self,
         scope: Scope,
-        add: Option<(String, String, String)>,
+        edit: Option<zephium_product::SkillEdit>,
     ) -> Result<Vec<w::SkillInfo>, Error> {
         self.check(scope.profile)?;
-        if let Some((name, hint, body)) = add {
-            self.writer.add_skill(scope, name, hint, body).await?;
+        if let Some(edit) = edit {
+            self.writer.edit_skill(scope, edit).await?;
         }
         let library = self.writer.library(scope, String::new()).await?;
         Ok(w::describe(&library.skills))

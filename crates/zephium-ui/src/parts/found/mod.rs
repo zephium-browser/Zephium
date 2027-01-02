@@ -4,13 +4,16 @@
 //! Each part knows how high it is at its natural size, so a map can be laid
 //! out before anything on it is drawn, and fills whatever place it is given.
 
+mod best;
 mod cable;
+mod code;
 mod course;
 mod facts;
 mod fit;
 mod form;
 mod held;
 mod order;
+mod picks;
 mod picture;
 mod read;
 mod sheet;
@@ -21,16 +24,19 @@ mod versus;
 mod wall;
 mod watch;
 
+pub use best::Best;
 pub use cable::{cables, paint_cable, Cable};
+pub use code::coded;
 pub use course::{Course, Moment};
 pub use facts::{Fact, Facts, Source};
 pub use fit::{fit, fit_line, fit_told};
 pub use form::{
-    day_line, Chip, Crest, Goods, Limb, Line, Loud, Named, Part, Passage, Press, Price, Quote,
-    Rate, Seen, SetPage, Social, Standing, Standings, Tile, Words,
+    day_line, Chip, Crest, Fold, Goods, Limb, Line, Loud, Named, Part, Passage, Press, Price,
+    Quote, Rate, Seen, SetPage, Social, Standing, Standings, Tile, Words,
 };
-pub use held::{below, cell, Held, HeldName, DRAWN};
+pub use held::{below, cell, HeldName, DRAWN};
 pub use order::Order;
+pub use picks::{Pick, Size};
 pub use picture::{ground_for, Pane, Still, Top};
 pub use read::{PageSeen, Taken};
 pub use sheet::{
@@ -42,6 +48,7 @@ pub use things::{Mark, PageCard, Way, Whose};
 pub use versus::{Party, Versus, VersusRow};
 pub use wall::{WallButton, WallName, WallTold};
 pub use watch::ClipCard;
+pub(in crate::parts) use watch::Film as Filmed;
 
 use std::sync::Arc;
 
@@ -108,7 +115,30 @@ pub fn say(
         .text_color(color)
         .lines(lines)
         .when(is_broken, |el| el.whitespace_nowrap())
-        .child(words)
+        .map(|el| match code::Set::of(&words) {
+            Some(set) => el.child(set.drawn()),
+            None => el.child(words),
+        })
+}
+
+/// How wide words may run so that their lines are about as long as each other
+/// and no word is left alone on the last one.
+pub fn even(words: &str, step: Step, width: f32, cx: &App) -> f32 {
+    const MOST: usize = 9;
+    let used = lines(words, step, width, MOST, cx);
+    if used < 2 {
+        return width;
+    }
+    // The least width that still holds them in as many lines.
+    let (mut less, mut enough) = (width / 2., width);
+    while enough - less > 4. {
+        let middle = (less + enough) / 2.;
+        match lines(words, step, middle, MOST, cx) == used {
+            true => enough = middle,
+            false => less = middle,
+        }
+    }
+    enough.ceil()
 }
 
 /// How many lines `words` take in `width`, up to `most`.
@@ -124,12 +154,16 @@ pub fn lines(words: &str, step: Step, width: f32, most: usize, cx: &App) -> usiz
     {
         return 1;
     }
-    (shaped(words, step, width, cx).len() + 1).min(most)
+    (shaped(words, step, width * fit::SPARE, cx).len() + 1).min(most)
 }
 
 /// Where each line of `words` after the first begins, shaped as it is drawn,
 /// so a line that just fits is not counted as two.
 fn shaped(words: &str, step: Step, width: f32, cx: &App) -> Vec<usize> {
+    if let Some(set) = code::Set::of(words) {
+        let begins = begins(&set.words, &set.runs(step), step, width, cx);
+        return begins.into_iter().map(|at| set.back(at)).collect();
+    }
     let run = TextRun {
         len: words.len(),
         font: step.font(),
@@ -138,10 +172,14 @@ fn shaped(words: &str, step: Step, width: f32, cx: &App) -> Vec<usize> {
         underline: None,
         strikethrough: None,
     };
+    begins(words, &[run], step, width, cx)
+}
+
+fn begins(words: &str, runs: &[TextRun], step: Step, width: f32, cx: &App) -> Vec<usize> {
     let shaped = WindowTextSystem::new(cx.text_system().clone()).shape_text(
         words.to_owned().into(),
         step.size,
-        &[run],
+        runs,
         Some(px(width)),
         None,
     );
@@ -159,7 +197,7 @@ fn shaped(words: &str, step: Step, width: f32, cx: &App) -> Vec<usize> {
     out
 }
 
-fn high(step: Step, lines: usize) -> f32 {
+pub fn high(step: Step, lines: usize) -> f32 {
     f32::from(step.line) * lines as f32
 }
 

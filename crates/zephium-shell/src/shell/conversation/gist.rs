@@ -575,6 +575,7 @@ mod tests {
             next: None,
             said: None,
             stands: None,
+            made: None,
             road: None,
         };
         assert!(read(Some(&view), &[], &[]).is_empty());

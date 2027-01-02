@@ -381,6 +381,17 @@ pub(super) struct ShutdownChildren {
 }
 
 impl ShutdownChildren {
+    #[cfg(feature = "check-app")]
+    pub(super) fn needs_listing(&self) -> bool {
+        !self.complete
+    }
+
+    #[cfg(feature = "check-app")]
+    pub(super) fn remaining(&self) -> Option<usize> {
+        self.complete
+            .then(|| self.held.values().filter(|h| !exited(h, 0)).count())
+    }
+
     fn observe(&mut self, pid: u32, browser_start: Option<u64>) -> bool {
         if self.held.contains_key(&pid) {
             return true;
@@ -641,11 +652,14 @@ mod tests {
             open_exact(record, PROCESS_QUERY_LIMITED_INFORMATION),
             Opened::Gone
         ));
-        assert!(WindowsLeftoverProcesses::terminate_group(
+        // Other tests can have live children of this process. Check what
+        // was authorized before the separate proof that no children remain.
+        let waiting = WindowsLeftoverProcesses::request_group_end(
             record,
-            Instant::now(),
-            || panic!("wrong process")
-        ));
+            Instant::now() + Duration::from_millis(EXIT_WAIT_MS.into()),
+            || panic!("wrong process"),
+        );
+        assert!(waiting.is_some_and(|handles| handles.is_empty()));
     }
 
     #[test]

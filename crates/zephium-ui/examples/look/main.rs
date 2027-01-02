@@ -12,6 +12,7 @@ mod numbers;
 mod sheet;
 mod strips;
 mod studio;
+mod tables;
 mod walk;
 mod window;
 
@@ -83,6 +84,9 @@ fn main() -> anyhow::Result<()> {
                 },
             )?;
             studio.wear(Look::new(mode));
+        }
+        if wants("table") {
+            tables::write(&mut studio, mode, name)?;
         }
         if wants("motion") {
             strips::write(&mut studio, &pictures, name)?;

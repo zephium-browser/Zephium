@@ -72,6 +72,16 @@ impl Tool {
         all.find(|tool| tool.whole() == Some(panel))
     }
 
+    /// The switch in Settings that puts it away.
+    fn switch(self) -> Option<Preference> {
+        match self {
+            Self::Tasks => Some(Preference::Tasks),
+            Self::Notes => Some(Preference::Notes),
+            Self::Time => Some(Preference::Time),
+            _ => None,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Home => "Home",
@@ -148,15 +158,7 @@ impl Tool {
     }
 }
 
-/// How a tool is drawn before its things are connected.
-#[cfg(test)]
-pub(in crate::shell) type Drawing =
-    fn(&Shell, Pixels, &mut Window, &mut Context<Shell>) -> AnyElement;
-
 pub(in crate::shell) struct Tools {
-    /// Drawn in the card, and in the middle.
-    #[cfg(test)]
-    pub(super) drawn: [Option<Drawing>; 2],
     /// What the card shows.
     pub(super) tool: Tool,
     /// How far the card has come out of the line.
@@ -201,8 +203,6 @@ impl Tools {
             }
         };
         Self {
-            #[cfg(test)]
-            drawn: [None; 2],
             tool: Tool::Home,
             out: way(!hidden),
             kept: way(!hidden),
@@ -275,9 +275,20 @@ pub(in crate::shell) struct SideLayer(pub(super) gpui::WeakEntity<Shell>);
 
 impl Render for SideLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.0
-            .update(cx, |s, cx| s.render_side(window, cx))
-            .unwrap_or_else(|_| div().into_any_element())
+        let draw = || {
+            self.0
+                .update(cx, |s, cx| s.render_side(window, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        };
+        #[cfg(windows)]
+        {
+            zephium_ui::material::acrylic::on_material(draw)
+        }
+        #[cfg(not(windows))]
+        {
+            let mut draw = draw;
+            draw()
+        }
     }
 }
 
@@ -342,14 +353,9 @@ impl Shell {
 
     /// What stands in the card, as a column of the card's width and height.
     fn card_of(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        #[cfg(test)]
-        if let Some(draw) = self.tools.drawn[0] {
-            return draw(self, self.tools.width(), window, cx);
-        }
         let Some(panel) = tool.whole() else {
             return self.home_card(window, cx);
         };
-        self.arrive_once(panel, window, cx);
         let body = self.panel_body(panel, self.tools.width(), true, window, cx);
         div()
             .size_full()
@@ -519,6 +525,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.point_field(at, pressed, cx);
         if self.keeps_card() {
             let zone = at.map_or(Zone::Away, |at| self.zone(at, window));
             return self.tools.near.passes(zone);
@@ -707,6 +714,11 @@ impl Shell {
         }
     }
 
+    /// The person has not put it away.
+    pub(super) fn uses(&self, tool: Tool) -> bool {
+        tool.switch().is_none_or(|switch| self.is_on(switch, true))
+    }
+
     fn tool_button(&self, tool: Tool, chosen: bool, cx: &Context<Self>) -> ToolButton {
         ToolButton::new(tool.name(), tool.sign())
             .keys(self.keys_of(tool.command()))
@@ -750,7 +762,10 @@ impl Shell {
             vec![Tool::Home, Tool::Downloads]
         } else {
             let pins = self.tools.pins.iter().copied();
-            Tool::FIRST.into_iter().chain(pins).collect()
+            let first = Tool::FIRST.into_iter();
+            // One that a key or a link opened stands there while it is open.
+            let first = first.filter(|tool| self.uses(*tool) || *tool == chosen);
+            first.chain(pins).collect()
         };
         let more = (!private).then(|| {
             let within = Tool::MORE.contains(&chosen) && !tools.contains(&chosen);

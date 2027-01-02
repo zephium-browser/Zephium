@@ -18,8 +18,8 @@ use zephium_ui::material::{Lit as _, Reach, Relief};
 use zephium_ui::parts::place::{Empty, PlaceHead};
 use zephium_ui::parts::{
     Avatar, Badge, Body, Button, ButtonKind, ButtonSize, Chip, KeyPlate, ListRow, Menu, MenuButton,
-    MenuItem, Opens, PictureTile, Scene, SceneCard, SearchField, SettingRow, Switch, TextField,
-    Tone, Turning, Typed as _,
+    MenuItem, Opens, PictureTile, Scene, SceneCard, SearchField, SettingRow, Switch, TextBlock,
+    TextField, Tone, Turning, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, motion, radius, size, space, text, ActiveLook as _, Look};
@@ -39,6 +39,7 @@ mod languages;
 mod launcher;
 mod making;
 mod permissions;
+pub(in crate::shell) mod services;
 mod shortcuts;
 mod sites;
 pub(in crate::shell) mod themes;
@@ -308,6 +309,7 @@ pub(in crate::shell) struct Place {
     proxying: Option<&'static str>,
     controls: controls::Controls,
     account: account::State,
+    services: services::State,
     auth: Option<auth::Form>,
     agent: agent::State,
     clearing_memory: bool,
@@ -419,7 +421,7 @@ impl Shell {
         }
         let name = self.word(P::CharacterName, "");
         if crate::shell::creature::choose(&self.word(P::Character, ""), name) {
-            self.answer_layer.update(cx, |_, cx| cx.notify());
+            self.draw_answers_anew(cx);
         }
         self.wear_theme(cx);
         self.follow_keys(cx);
@@ -442,6 +444,7 @@ impl Shell {
     pub(super) fn leave_account(&mut self) {
         self.everyday.settings.gives = None;
         self.everyday.settings.account.leave();
+        self.everyday.settings.services.leave();
     }
 
     pub(super) fn leave_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -540,16 +543,20 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let shell = cx.weak_entity();
-        SettingRow::new(("set", what as usize), self.tr(name))
-            .about(about.to_owned())
-            .control(
-                Switch::new(("switch", what as usize), self.tr(name), on).on_change(
-                    move |on, _, cx| {
-                        let _ = shell.update(cx, |this, cx| this.set(what, V::Switch(on), cx));
-                    },
-                ),
-            )
-            .into_any_element()
+        let row = SettingRow::new(("set", what as usize), self.tr(name));
+        let row = if about.is_empty() {
+            row
+        } else {
+            row.about(about.to_owned())
+        };
+        row.control(
+            Switch::new(("switch", what as usize), self.tr(name), on).on_change(
+                move |on, _, cx| {
+                    let _ = shell.update(cx, |this, cx| this.set(what, V::Switch(on), cx));
+                },
+            ),
+        )
+        .into_any_element()
     }
 
     fn voice_rows(&self, cx: &Context<Self>) -> Vec<(String, AnyElement)> {
@@ -619,8 +626,8 @@ impl Shell {
             .position(|(_, value)| *value == selected)
             .unwrap_or_default();
         let shortcut = self.keys_of("work.dictate").map_or_else(
-            || "Choose a shortcut for it in Shortcuts.".to_owned(),
-            |keys| format!("Hold {keys} to speak, or tap to start and tap again to finish."),
+            || "Set a voice shortcut in Shortcuts.".to_owned(),
+            |keys| format!("Hold {keys} to talk, or tap to start and stop."),
         );
         rows.push((
             "voice speech language dictate".into(),
@@ -690,21 +697,25 @@ impl Shell {
             }
         }
         let menu = Menu::new(("options", what as usize), size::kept() * 1.7).group(items);
-        SettingRow::new(("set", what as usize), self.tr(name))
-            .about(about)
-            .control(
-                Opens::new(
-                    ("choose", what as usize),
-                    move |open, press| {
-                        MenuButton::new(("choice", what as usize), now)
-                            .open(open)
-                            .on_press(move |window, cx| press(window, cx))
-                    },
-                    Body::Menu(menu),
-                )
-                .anchor(gpui::Anchor::TopRight),
+        let row = SettingRow::new(("set", what as usize), self.tr(name));
+        let row = if about.is_empty() {
+            row
+        } else {
+            row.about(about)
+        };
+        row.control(
+            Opens::new(
+                ("choose", what as usize),
+                move |open, press| {
+                    MenuButton::new(("choice", what as usize), now)
+                        .open(open)
+                        .on_press(move |window, cx| press(window, cx))
+                },
+                Body::Menu(menu),
             )
-            .into_any_element()
+            .anchor(gpui::Anchor::TopRight),
+        )
+        .into_any_element()
     }
 
     /// A line something is typed into; Return or leaving it keeps it.
@@ -1182,7 +1193,10 @@ impl Shell {
                 self.read_passwords(cx);
                 self.read_passkeys();
             }
-            Group::Connections => self.read_provider(cx),
+            Group::Connections => {
+                self.read_provider(cx);
+                self.read_services(cx);
+            }
             Group::Keys => crate::launcher::look_after(cx),
             _ => {}
         }
@@ -1234,7 +1248,7 @@ impl Shell {
                 }));
             page = page.child(
                 div()
-                    // Sites and Agent both show "The agent reads". Keep each
+                    // Sites and Agent both show "The agent can read". Keep each
                     // group's row and control IDs local when search joins them.
                     .id(("settings-results", group as usize))
                     .flex()
@@ -1320,7 +1334,7 @@ fn shortcut_page_and_search_keep_both_site_controls_accessible() -> anyhow::Resu
                     assert_eq!(rows("Launcher"), 1, "{words:?} on {chrome:?}");
                 }
                 if words == "l" {
-                    assert_eq!(rows("The agent reads"), 2);
+                    assert_eq!(rows("The agent can read"), 2);
                 }
             }
             Ok(())

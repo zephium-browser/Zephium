@@ -379,13 +379,6 @@ const OWN: &[Own] = &[
         &["automatic updates", "auto update"],
     ),
     own(
-        "protection",
-        "Warn about dangerous pages",
-        Sign::Warning,
-        Does::Switch(&[P::Protection]),
-        &["phishing", "malware", "safe browsing"],
-    ),
-    own(
         "settings.look",
         "Look settings",
         Sign::Palette,
@@ -745,7 +738,7 @@ pub fn commands(here: &Here) -> Named {
                 None => continue,
             },
             Does::FocusEnd if here.focus.is_none() => continue,
-            Does::Switch([P::Protection]) if !cfg!(windows) => continue,
+            Does::Focus if !here.settings.enabled(P::Time) => continue,
             Does::Clear(_) => "History".to_owned(),
             Does::Focus => "A round without distractions".to_owned(),
             Does::Copied => "What you copied before".to_owned(),
@@ -760,6 +753,17 @@ pub fn commands(here: &Here) -> Named {
         let Some(known) = KNOWN.iter().find(|k| k.id == *id) else {
             continue;
         };
+        // What the person put away isn't offered.
+        let part = match *id {
+            "tool.notes" => Some(P::Notes),
+            "tool.tasks" => Some(P::Tasks),
+            "tool.time" => Some(P::Time),
+            "tool.ai" => Some(P::Agents),
+            _ => None,
+        };
+        if part.is_some_and(|part| !here.settings.enabled(part)) {
+            continue;
+        }
         let detail = if matches!(*id, "tool.notes" | "tool.tasks" | "tool.time") {
             // The computer has something of that name too.
             "Yours, in Zephium".to_owned()

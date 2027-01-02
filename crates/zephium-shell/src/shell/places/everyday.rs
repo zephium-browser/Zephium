@@ -2,15 +2,18 @@
 //! to their owners, the list's cursor, and the line that says what was done
 //! and takes it back.
 
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
     div, AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled, Window,
+    RenderImage, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::input::{Input, InputState};
-use zephium_host::contract::{Ask, Frame, Outcome, Refusal};
+use zephium_host::bookmarks::Browser;
+use zephium_host::contract::{Ask, Frame, Outcome, Refusal, Ticket};
 use zephium_host::owner;
 use zephium_host::settings::SettingChange;
 use zephium_ui::parts::{Button, ButtonSize, Lead, Notice, Typed as _};
@@ -33,11 +36,21 @@ struct Said {
     sign: Sign,
     words: SharedString,
     action: Option<(&'static str, Run)>,
+    /// The last change of the workspace before it.
+    after: Option<Ticket>,
     _leaves: gpui::Task<()>,
 }
 
 #[derive(Default)]
 pub(in crate::shell) struct Everyday {
+    /// Since when it was asked what they come back to.
+    pub(super) asked_back: Option<i64>,
+    #[cfg(test)]
+    pub(in crate::shell) pretends_back: Vec<zephium_host::history::CameBack>,
+    /// Whether it was asked which other browsers are here, and their own
+    /// icons, or nothing where the system has none.
+    pub(in crate::shell) asked_browsers: bool,
+    pub(in crate::shell) browsers: HashMap<Browser, Option<Arc<RenderImage>>>,
     pub view: Option<std::sync::Arc<Frame>>,
     /// What the last frame brought. `view` runs ahead of it once a change is
     /// answered, and still has to be told as news.
@@ -135,6 +148,7 @@ impl Shell {
             || !same(|v| std::sync::Arc::as_ptr(&v.extensions).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.downloads).cast())
             || !same(|v| std::sync::Arc::as_ptr(&v.updates).cast())
+            || !same(|v| std::sync::Arc::as_ptr(&v.looks).cast())
         {
             cx.notify();
         }
@@ -202,9 +216,19 @@ impl Shell {
             sign,
             words: words.into(),
             action,
+            after: self.connected.agent.latest.get(),
             _leaves: leaves,
         });
         cx.notify();
+    }
+
+    /// Presses what the notice offers.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn press_said(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = self.current_notice().and_then(|said| said.action.clone());
+        if let Some((_, act)) = action {
+            act(self, window, cx);
+        }
     }
 
     pub(super) fn say_password_removed(
@@ -244,9 +268,11 @@ impl Shell {
             .is_some_and(|said| said.words == words)
     }
 
-    #[cfg(all(debug_assertions, feature = "check-app"))]
-    pub(in crate::shell) fn check_undo(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(("Undo", run)) = self.current_notice().and_then(|s| s.action.clone()) else {
+    /// Takes back what the notice says, where nothing was done since.
+    pub(in crate::shell) fn undo_said(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let latest = self.connected.agent.latest.get();
+        let said = self.current_notice().filter(|said| said.after == latest);
+        let Some(("Undo", run)) = said.and_then(|said| said.action.clone()) else {
             return false;
         };
         run(self, w, cx);
@@ -468,5 +494,6 @@ pub(super) fn row_editor(input: &Entity<InputState>, name: &'static str) -> Inpu
         .py_0()
         .h(text::body().line)
         .text_size(text::body().size)
+        .line_height(text::body().line)
         .aria_label(name)
 }

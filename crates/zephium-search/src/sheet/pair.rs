@@ -37,16 +37,36 @@ pub struct Told {
     pub of: Option<Url>,
     /// Whose page that is, where the row does not say it.
     pub whose: Option<String>,
+    /// The shops that have it, the cheapest first. `value` says the same in
+    /// one line.
+    pub shops: Vec<Shop>,
 }
 
-const LOWEST: &str = "Lowest price";
+/// What one of them asks for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shop {
+    pub name: String,
+    pub price: String,
+    pub of: Url,
+}
+
 const SHOPS: &str = "In shops";
 /// So many shops of each are named.
 const NAMED: usize = 3;
 /// More rows than this are a table, and nobody reads them.
 const ROWS: usize = 9;
 
+impl Held {
+    /// It is what they cost.
+    pub fn is_price(&self) -> bool {
+        self.name == Pair::LOWEST
+    }
+}
+
 impl Pair {
+    /// What the row of what they cost is called.
+    pub const LOWEST: &str = "Lowest price";
+
     pub fn of(a: &Sheet, b: &Sheet) -> Self {
         let mut pair = Self::default();
         let known = [told(a), told(b)];
@@ -59,7 +79,7 @@ impl Pair {
                 continue;
             }
             if in_two_currencies(&one.value, &other.value) {
-                if name == LOWEST {
+                if name == Self::LOWEST {
                     pair.prices = [one, other].map(|told| Some(told.value.clone()));
                 }
                 continue;
@@ -132,6 +152,7 @@ fn sold(sheet: &Sheet) -> Vec<(String, Told)> {
             value,
             of: Some(page.url.clone()),
             whose: whose.then(|| page.site.clone()),
+            ..Told::default()
         };
         out.push((name.to_owned(), told));
     };
@@ -150,7 +171,7 @@ fn sold(sheet: &Sheet) -> Vec<(String, Told)> {
     if let Some((page, ..)) = least {
         let price = page.price.as_deref().unwrap_or_default();
         let price = price.split(" to ").next().unwrap_or_default();
-        push(LOWEST, price.to_owned(), page, true);
+        push(Pair::LOWEST, price.to_owned(), page, true);
     }
     let rated = sheet.pages.iter().filter(|page| !page.is_story);
     let rated = rated.filter_map(|page| Some((page, page.rating.as_ref()?)));
@@ -164,17 +185,23 @@ fn sold(sheet: &Sheet) -> Vec<(String, Told)> {
     // asks is for something else that it also has.
     let mut least: Vec<_> = same.collect();
     least.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let mut named: Vec<&str> = Vec::new();
-    let mut each = Vec::new();
+    let mut shops: Vec<Shop> = Vec::new();
     for (page, ..) in least {
-        if named.len() < NAMED && !named.contains(&&*page.site) {
-            named.push(&page.site);
-            let price = page.price.as_deref().unwrap_or_default();
-            each.push(format!("{} {}", in_whole(price), page.site).replace(' ', "\u{a0}"));
+        if shops.len() < NAMED && shops.iter().all(|shop| shop.name != page.site) {
+            shops.push(Shop {
+                name: page.site.clone(),
+                price: in_whole(page.price.as_deref().unwrap_or_default()),
+                of: page.url.clone(),
+            });
         }
     }
+    let each = shops.iter().map(|shop| {
+        let says = format!("{} {}", shop.price, shop.name);
+        says.replace(' ', "\u{a0}")
+    });
     let told = Told {
-        value: each.join(", "),
+        value: each.collect::<Vec<_>>().join(", "),
+        shops,
         ..Told::default()
     };
     out.push((SHOPS.to_owned(), told));
@@ -210,7 +237,7 @@ fn told(sheet: &Sheet) -> Vec<(String, Told)> {
         let told = Told {
             value: f.value.clone(),
             of: f.of.clone(),
-            whose: None,
+            ..Told::default()
         };
         (f.note.clone(), told)
     };
@@ -228,6 +255,7 @@ fn told(sheet: &Sheet) -> Vec<(String, Told)> {
             value: offer.price.clone(),
             of: Some(offer.url.clone()),
             whose: Some(offer.shop.clone()),
+            ..Told::default()
         };
         ("Price".to_owned(), told)
     });
@@ -401,7 +429,11 @@ fn plain(text: &str) -> Option<f32> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     let text = text.trim_end_matches([',', '.']);
     let last = text.rfind([',', '.']);
-    let is_fraction = |at: usize| text.len() - at != 4 || text.matches([',', '.']).count() > 1;
+    // Three digits after a lone mark are thousands, unless nothing stands
+    // before it.
+    let is_fraction = |at: usize| {
+        text.len() - at != 4 || text.matches([',', '.']).count() > 1 || text.starts_with('0')
+    };
     let digits = |part: &str| -> String { part.chars().filter(char::is_ascii_digit).collect() };
     let number =
         match last.filter(|at| is_fraction(*at) && text.matches(&text[*at..=*at]).count() == 1) {
@@ -571,6 +603,9 @@ mod tests {
         );
         assert_eq!(pair.rows[0].values[0].whose.as_deref(), Some("Moor"));
         assert!(!pair.rows[2].amounts);
+        let shops = pair.rows[2].values[0].shops.iter();
+        let shops: Vec<_> = shops.map(|shop| (&*shop.name, &*shop.price)).collect();
+        assert_eq!(shops, [("Moor", "$250"), ("Fenn", "$1,200")]);
         assert_eq!(in_whole("1,018.98 zł to 4,482.60 zł"), "1,019 zł");
         assert_eq!(in_whole("1 444,22 zł"), "1,444 zł");
         assert_eq!(in_whole("€8.50"), "€8.50");

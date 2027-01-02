@@ -728,6 +728,7 @@ pub(crate) struct InnerWebView {
   hwnd: HWND,
   is_child: bool,
   pub(crate) composition_host: Option<std::rc::Weak<dyn crate::WebView2CompositionHost>>,
+  defer_controller_hide: Option<fn(&ICoreWebView2Controller, bool) -> bool>,
   pub controller: ICoreWebView2Controller,
   pub webview: ICoreWebView2,
   pub env: ICoreWebView2Environment,
@@ -1314,6 +1315,7 @@ impl InnerWebView {
 
     let composition_host = pl_attrs.composition_host.as_ref().map(Rc::downgrade);
     let composed = composition_host.is_some();
+    let defer_controller_hide = pl_attrs.defer_controller_hide;
     let hwnd = if composed {
       if !is_child
         || attributes.visible
@@ -1474,6 +1476,7 @@ impl InnerWebView {
       hwnd,
       controller,
       composition_host,
+      defer_controller_hide,
       is_child,
       webview,
       env,
@@ -2190,16 +2193,19 @@ impl InnerWebView {
       let committed_urls = in_flight_navigation_urls.clone();
       let committed_handler = handler.clone();
       let committed_controller = controller.clone();
+      let defer_hide = pl_attrs.defer_controller_hide;
       let host = pl_attrs.composition_host.as_ref().map(Rc::downgrade);
       let conceal = move || {
         if let Some(guard) = navigation_presentation_guard.as_ref() {
           // Revoke the exact permit before either native hide can re-enter the stage.
           guard();
+          let mut concealed = true;
           if let Some(host) = &host {
             if !host
               .upgrade()
               .is_some_and(|host| host.set_presented(false).is_ok())
             {
+              concealed = false;
               if let Ok(visual) = committed_controller.cast::<ICoreWebView2CompositionController>()
               {
                 let _ = visual.SetRootVisualTarget(None);
@@ -2208,7 +2214,9 @@ impl InnerWebView {
           } else {
             let _ = ShowWindow(hwnd, SW_HIDE);
           }
-          let _ = committed_controller.SetIsVisible(false);
+          if !defer_hide.is_some_and(|defer| defer(&committed_controller, concealed)) {
+            let _ = committed_controller.SetIsVisible(false);
+          }
         }
       };
       webview.add_ContentLoading(
@@ -3573,17 +3581,21 @@ impl InnerWebView {
 
   pub fn set_visible(&self, visible: bool) -> Result<()> {
     unsafe {
-      if self.composition_host.is_some() {
-        return self.controller.SetIsVisible(visible).map_err(Into::into);
+      if self.composition_host.is_none() {
+        let _ = ShowWindow(self.hwnd, if visible { SW_SHOW } else { SW_HIDE });
       }
-      let _ = ShowWindow(
-        self.hwnd,
-        match visible {
-          true => SW_SHOW,
-          false => SW_HIDE,
-        },
-      );
-
+      if !visible {
+        if let Some(defer) = self.defer_controller_hide {
+          let concealed = self.composition_host.as_ref().map_or(true, |host| {
+            host
+              .upgrade()
+              .is_some_and(|host| host.set_presented(false).is_ok())
+          });
+          if defer(&self.controller, concealed) {
+            return Ok(());
+          }
+        }
+      }
       self.controller.SetIsVisible(visible)?;
     }
 

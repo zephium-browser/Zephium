@@ -40,7 +40,8 @@ const TESTS: [(&str, &str); 2] = [
 /// The three with what is known of them, after the words.
 const TABLE: &str = " table";
 
-const FLIGHTS: &str = "# The Sony\n\nIt takes out the most engine noise, and costs €100 less than \
+pub(super) const FLIGHTS: &str =
+    "# The Sony\n\nIt takes out the most engine noise, and costs €100 less than \
 the Bose. The AirPods weigh half as much again. [4]";
 const GLASSES: &str = "Then the Bose. With glasses, the Sony’s soft pads lose their seal and the \
 engine comes in. The Bose keeps it, for €100 more. [4][5]";
@@ -177,11 +178,12 @@ fn view(words: &str) -> Rc<AnswerView> {
         next: None,
         said: None,
         stands: answer::stands_as(runs::Layout::of(&told, &read, "")),
+        made: None,
         road: None,
     })
 }
 
-fn said(words: &str) -> Came {
+pub(super) fn said(words: &str) -> Came {
     Came {
         aside: true,
         view: Some(view(words)),
@@ -216,13 +218,13 @@ fn read(n: usize, title: &str, words: &str) -> Read {
 }
 
 /// So many hours before now something was asked.
-fn ago(hours: u64, n: u64) -> crate::model::ResourceId {
+pub(super) fn ago(hours: u64, n: u64) -> crate::model::ResourceId {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let ms = now.map_or(0, |now| now.as_millis() as u64) - hours * 3_600_000;
     ((u128::from(ms) << 80) | u128::from(n)).into()
 }
 
-fn say(
+pub(super) fn say(
     s: &mut Shell,
     run: crate::model::ResourceId,
     asked: &str,
@@ -236,7 +238,7 @@ fn say(
     });
 }
 
-fn looks(s: &mut Shell, cx: &mut Context<Shell>) {
+pub(super) fn looks(s: &mut Shell, cx: &mut Context<Shell>) {
     let dir = dir("ZEPHIUM_THINGS");
     let image = |name: String, side| {
         let bytes = std::fs::read(dir.join(name)).ok()?;
@@ -463,6 +465,14 @@ pub(super) fn deeds(shots: &mut Shots) -> anyhow::Result<()> {
         "Note",
         vec![note("Headphones", "The Bose was softer.")],
     );
+    let price = did(
+        Do::Note,
+        "Note, beside mediamarkt.pl",
+        vec![note(
+            "Sony WH-1000XM6 price",
+            "1,247 zł black, 1,249 zł blue or silver, 1,228 zł pink",
+        )],
+    );
     let room = thing(Is::Workspace(9.into()), "Lisbon", "", "");
     let moved = [vec![room], THREE.iter().copied().map(page).collect()].concat();
     let moved = did(Do::Move, "New workspace", moved);
@@ -492,6 +502,9 @@ pub(super) fn deeds(shots: &mut Shots) -> anyhow::Result<()> {
     let three = "Close the headphones, write down that the Bose was softer and remind me tomorrow at nine to call the bank";
     show(shots, 101, three, vec![closed, bose, bank], "")?;
     shots.take("e2-three")?;
+    let beside = "put the best one next to a note with the price";
+    show(shots, 105, beside, vec![price], "")?;
+    shots.take("e6-beside")?;
     show(shots, 102, "Undo that", vec![back], "")?;
     shots.take("e3-back")?;
     let left = "One stayed. The page of the tax office is about something else.";
@@ -507,6 +520,7 @@ pub(super) fn deeds(shots: &mut Shots) -> anyhow::Result<()> {
         let came = Came {
             aside: true,
             decide: true,
+            why: Some("This can’t be taken back.".into()),
             asks: Some(Asks {
                 question: "Clear all of your history?".into(),
                 answers: vec!["Go ahead".into(), "Leave it".into()],

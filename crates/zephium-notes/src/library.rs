@@ -12,11 +12,14 @@ use zephium_core::notes::{
 
 use crate::folder::{Contents, Entry, FileMeta, Folder};
 use crate::index::{Index, Row};
-use crate::markdown::{link_key, outline};
+use crate::markdown::{around, link_key, outline};
 use crate::names::{self, path_key, stem_for, stem_of, unique_path, TRASH};
 
 /// Trashed notes are deleted for good after this long, as in Recently Deleted.
 pub const TRASH_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
+/// So many of what was found say where.
+const FOUND: usize = 24;
 
 #[derive(Debug)]
 pub enum Failure {
@@ -156,6 +159,7 @@ fn describe(id: &str, path: &str, contents: &Contents) -> Description {
             editable: complete && decoded.utf8,
             crlf: decoded.crlf,
             bom: decoded.bom,
+            glance: outline.glance,
         },
         text: outline.text,
         links: outline.links,
@@ -362,8 +366,10 @@ impl Library {
             .map(|row| (path_key(&row.path), row))
             .collect();
         let mut fresh: Vec<(Entry, bool)> = Vec::new();
-        // Rebuild direct note links once, preserving identities and receipt history.
-        let reindex = self.index.setting("direct-links")?.is_none();
+        // Read every file once more where this index was made before it kept
+        // links and glances, preserving identities and receipt history.
+        let reindex = self.index.setting("direct-links")?.is_none()
+            || self.index.setting("glances")?.is_none();
         let mut kept: HashSet<String> = HashSet::new();
         for (entry, trashed) in notes
             .into_iter()
@@ -438,6 +444,7 @@ impl Library {
         }
         if reindex {
             self.index.set_setting("direct-links", "1")?;
+            self.index.set_setting("glances", "1")?;
         }
         // Preserve the scan order without searching the entire batch for every file.
         let mut seen = HashSet::new();
@@ -514,6 +521,15 @@ impl Library {
         self.index.taken(&key).unwrap_or(true) || self.folder.exists(path)
     }
 
+    /// The words around what was looked for, where they are not in the name.
+    fn found_in(&self, row: &Row, search: &str) -> Option<String> {
+        let contents = self.folder.read(&row.path).ok()?;
+        let text = outline(&decode(&contents.bytes).markdown).text;
+        // The name says it by itself.
+        let body = text.strip_prefix(row.title.as_str()).unwrap_or(&text);
+        around(body.trim_start(), search)
+    }
+
     fn record(&mut self, row: &Row, changes: &mut Changes) -> Result<NoteResponse> {
         let contents = self.folder.read(&row.path)?;
         let row = if unchanged(row, &contents.meta) && revision(&contents.bytes) == row.revision {
@@ -577,10 +593,18 @@ impl Library {
                 query.after.as_deref(),
                 query.limit,
             )? {
-                Some(page) => NoteResponse::Page {
-                    items: page.rows.iter().map(Row::summary).collect(),
-                    next: page.next,
-                },
+                Some(page) => {
+                    let mut items: Vec<_> = page.rows.iter().map(Row::summary).collect();
+                    if !query.search.trim().is_empty() {
+                        for (row, item) in page.rows.iter().zip(&mut items).take(FOUND) {
+                            item.glance.found = self.found_in(row, &query.search);
+                        }
+                    }
+                    NoteResponse::Page {
+                        items,
+                        next: page.next,
+                    }
+                }
                 None => error(NoteError::Invalid),
             },
             NoteCall::Get { id } => match self.index.get(&id)? {
@@ -666,6 +690,10 @@ impl Library {
                     .iter()
                     .map(Row::summary)
                     .collect(),
+                next: None,
+            },
+            NoteCall::OfTask { task } => NoteResponse::Page {
+                items: self.index.of_task(task)?.iter().map(Row::summary).collect(),
                 next: None,
             },
             // Carried out by the service, which owns the platform hook.

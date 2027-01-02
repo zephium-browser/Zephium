@@ -13,6 +13,7 @@ use gpui::{
 use zephium_ui::parts::{Body, Button, ButtonSize, Name, Opens, Stand, StandMark, Typed as _};
 use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _, Look};
 
+use super::came::Line;
 use super::places::{Act, Need, TaskRow, TaskState};
 use super::work::{self, At, Job};
 use super::Shell;
@@ -30,6 +31,8 @@ struct Standing {
     waits: Vec<Need>,
     ready: Vec<Job>,
     next: Vec<TaskRow>,
+    /// What came of it until now.
+    came: Vec<Line>,
     /// Of the person's own: how many are done, and how many there are.
     done: (usize, usize),
 }
@@ -80,23 +83,25 @@ impl Standing {
             && self.waits.is_empty()
             && self.ready.is_empty()
             && self.next.is_empty()
+            && self.came.is_empty()
     }
 
     /// Who it is about, by name: what the person has to know first.
     fn say(&self) -> Told {
         let mut told = Told::default();
-        let names = |jobs: &'_ [Job], failed: bool| {
-            let jobs = jobs.iter().filter(|job| failed == (job.at == At::Failed));
-            jobs.map(|job| job.title.clone()).collect::<Vec<_>>()
-        };
         let (needs, need) = ("needs an answer from you", "need an answer from you");
         told.say(self.asks.iter().map(AsRef::as_ref), needs, need);
-        let ready = names(&self.ready, false);
-        let ready = ready.iter().map(AsRef::as_ref);
-        told.say(ready, "is ready to look at", "are ready to look at");
-        let failed = names(&self.ready, true);
-        let failed = failed.iter().map(AsRef::as_ref);
-        told.say(failed, "couldn’t be finished", "couldn’t be finished");
+        let failed = self.ready.iter().filter(|job| job.at == At::Failed);
+        let failed: Vec<_> = failed.map(|job| job.title.as_ref()).collect();
+        told.say(
+            failed.into_iter(),
+            "couldn’t be finished",
+            "couldn’t be finished",
+        );
+        // What is there says itself what it came to.
+        if !self.ready.is_empty() || !self.came.is_empty() {
+            return told;
+        }
         if told.words.is_empty() {
             let moves = self.moves.iter().map(|job| job.title.as_ref());
             told.say(moves, "is at work", "are at work");
@@ -117,7 +122,7 @@ impl Standing {
     /// The one thing that is said beside the name, and in fewer words where
     /// those have no room.
     fn short(&self) -> (bool, [String; 2]) {
-        let waits = self.waits.len();
+        let waits = self.waits.len().max(self.asks.len());
         if let ([name], 1) = (&*self.asks, waits) {
             let words = match brief(name) {
                 true => format!("{name} asks you"),
@@ -145,6 +150,11 @@ impl Standing {
         } else {
             let words = if !self.moves.is_empty() {
                 format!("{} at work", self.moves.len())
+            } else if self.done.1 == 0 {
+                match self.came.len() {
+                    1 => "1 answer".into(),
+                    n => format!("{n} answers"),
+                }
             } else if self.done.0 == 0 {
                 format!("{} to do", self.done.1)
             } else {
@@ -176,6 +186,10 @@ fn lines(words: &str, size: Pixels, wide: Pixels) -> f32 {
     (words.chars().count() as f32 / a_line).ceil().max(1.)
 }
 
+fn first_line(says: &str) -> &str {
+    says.lines().next().unwrap_or_default()
+}
+
 impl Shell {
     fn standing(&self) -> Option<Standing> {
         let here = self.workspace()?;
@@ -203,6 +217,13 @@ impl Shell {
         standing.next = own.into_iter().filter(|t| !t.is_over()).cloned().collect();
         let next = &mut standing.next;
         next.sort_by_key(|t| (t.due.is_none(), t.due, t.time.is_none(), t.time.clone()));
+        // What is new is told above.
+        let told = |run| {
+            let mut jobs = standing.ready.iter().chain(&standing.moves);
+            jobs.any(|job| job.id == run)
+        };
+        let came = self.came.lines().iter().filter(|line| !told(line.run));
+        standing.came = came.cloned().collect();
         (!standing.is_empty()).then_some(standing)
     }
 
@@ -223,18 +244,24 @@ impl Shell {
         if waits {
             around += size::dot() + space::s6();
         }
-        let (short, across) = forms.into_iter().find_map(|words| {
+        let said = SharedString::from(forms[0].clone());
+        let fits = forms.into_iter().find_map(|words| {
             let words = SharedString::from(words);
             let across = Name::seen(&words, text::small(), Pixels::MAX, cx).1 + around;
-            (across <= share(room, name)).then_some((words, across))
-        })?;
+            (across <= share(room, name)).then_some((Some(words), across))
+        });
+        // Where even the shortest has no room, the dot says that somebody
+        // waits, and how they do is read on it.
+        let alone = || waits.then(|| (None, around - space::s6()));
+        let (short, across) = fits.or_else(alone)?;
         let look = cx.look();
         let (high, body) = self.standing_body(&standing, &look, cx);
+        let shell = cx.weak_entity();
         let pill = move |open: bool, press: zephium_ui::parts::Handler| {
             div()
                 .id("standing")
                 .role(gpui::Role::Button)
-                .aria_label(short.clone())
+                .aria_label(said.clone())
                 .aria_expanded(open)
                 .tab_index(0)
                 .focus_visible(|el| el.shadow(look.focus_shadow()))
@@ -252,8 +279,20 @@ impl Shell {
                 .when(waits, |el| el.child(dot(&look)))
                 .step(text::small())
                 .text_color(look.ink.secondary)
-                .child(div().flex_none().whitespace_nowrap().child(short))
-                .on_click(move |_, w, cx| press(w, cx))
+                .map(|el| match short.clone() {
+                    Some(short) => el.child(div().flex_none().whitespace_nowrap().child(short)),
+                    None => el.justify_center().tooltip(move |_, cx| {
+                        zephium_ui::parts::Tooltip::new(said.clone()).view(cx)
+                    }),
+                })
+                .on_click(move |_, w, cx| {
+                    // It leads to the question. Once that is seen, the rest
+                    // of how things stand comes out of it.
+                    let went = shell.update(cx, |s, cx| waits && s.go_to_asking(w, cx));
+                    if !went.unwrap_or_default() {
+                        press(w, cx)
+                    }
+                })
         };
         let opens = Opens::new(
             "standing-opens",
@@ -295,27 +334,46 @@ impl Shell {
         }
         let (failed, ready): (Vec<_>, Vec<_>) =
             (standing.ready.iter()).partition(|job| job.at == At::Failed);
-        let [ready, failed] = [ready, failed].map(|jobs| {
-            let jobs = jobs.into_iter().take(LINES);
-            jobs.map(|job| self.standing_job(job, look, cx))
-                .collect::<Vec<_>>()
-        });
+        let ready: Vec<_> = ready.into_iter().map(Line::of).collect();
+        let failed = failed.into_iter().take(LINES);
+        let failed: Vec<_> = failed.map(|job| self.standing_job(job, look, cx)).collect();
         let moves = standing.moves.iter().take(LINES);
         let moves: Vec<_> = moves.map(|job| self.standing_job(job, look, cx)).collect();
         let next = standing.next.iter().take(LINES);
         let next: Vec<_> = next.map(|t| self.standing_task(t, look, cx)).collect();
+        let row = size::control_m();
+        let says = |line: &Line| {
+            let says = first_line(&line.says);
+            let said = lines(says, text::body().size, inner).min(2.);
+            let asked = f32::from(u8::from(!line.asked.is_empty()));
+            text::body().line * said + text::small().line * asked + space::s6() * 2.
+        };
+        let mut say = |lines: &[Line]| {
+            let lines = lines.iter().take(LINES);
+            let high = lines.clone().map(says);
+            let high = high.fold(Pixels::ZERO, |all, high| all + high);
+            let rows = lines.map(|line| self.standing_came(line, look, cx));
+            (high, rows.collect::<Vec<_>>())
+        };
+        let (ready, came) = (say(&ready), say(&standing.came));
+        let of = |rows: Vec<AnyElement>| (row * rows.len() as f32, rows);
         let lists = [
             ("Ready to look at", ready),
-            ("Couldn’t be finished", failed),
-            ("At work", moves),
-            ("Next for you", next),
+            ("Couldn’t be finished", of(failed)),
+            ("At work", of(moves)),
+            ("Next for you", of(next)),
+            ("So far", came),
         ];
-        for (name, rows) in lists {
+        for (name, (tall, rows)) in lists {
             if rows.is_empty() {
                 continue;
             }
-            high += space::s12() + text::small().line + space::s4();
-            high += size::control_m() * rows.len() as f32;
+            // The first thing in it has the room of the panel's edge alone.
+            let apart = match parts.is_empty() {
+                true => Pixels::ZERO,
+                false => space::s12(),
+            };
+            high += apart + text::small().line + space::s4() + tall;
             let head = div()
                 .step(text::small())
                 .text_color(look.ink.tertiary)
@@ -325,7 +383,7 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .pt(space::s12())
+                    .pt(apart)
                     .child(head)
                     .children(rows)
                     .into_any_element(),
@@ -402,6 +460,49 @@ impl Shell {
             .tab_index(0)
             .focus_visible(|el| el.shadow(look.focus_shadow()))
             .on_click(cx.listener(move |s, _, w, cx| s.open_work(id, w, cx)))
+            .into_any_element()
+    }
+
+    /// What one of its answers says. It leads there.
+    fn standing_came(&self, line: &Line, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let run = line.run;
+        let says = first_line(&line.says).to_owned();
+        let said = format!("{}, {says}", line.asked);
+        div()
+            .mx(-space::s8())
+            .px(space::s8())
+            .py(space::s6())
+            .rounded(radius::row())
+            .cursor_pointer()
+            .hover(|el| el.bg(look.fill.quiet))
+            .child(
+                div()
+                    .step(text::body())
+                    .text_color(look.ink.primary)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(says),
+            )
+            .children(
+                Some(line.asked.clone())
+                    .filter(|asked| !asked.is_empty())
+                    .map(|asked| {
+                        div()
+                            .one_line()
+                            .step(text::small())
+                            .text_color(look.ink.tertiary)
+                            .child(asked)
+                    }),
+            )
+            .id(SharedString::from(format!("standing-came-{run}")))
+            .role(gpui::Role::Button)
+            .aria_label(said)
+            .tab_index(0)
+            .focus_visible(|el| el.shadow(look.focus_shadow()))
+            .on_click(cx.listener(move |s, _, w, cx| match s.run_card(run) {
+                Some(_) => s.lead_to(run, w, cx),
+                None => s.open_work(run, w, cx),
+            }))
             .into_any_element()
     }
 

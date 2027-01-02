@@ -26,6 +26,8 @@ pub struct Piece {
     pub url: Option<Url>,
     pub title: String,
     pub site: String,
+    /// A few of its words, where it is something to read.
+    pub said: Option<String>,
     /// What is known of it where it is a video.
     pub clip: Option<Arc<crate::Clip>>,
     /// As small as it stands beside the others, with the size of the whole.
@@ -45,11 +47,34 @@ impl Piece {
             url: Some(clip.url.clone()),
             title: clip.title.clone(),
             site: clip.site.clone(),
+            said: None,
             clip: Some(Arc::new(clip.clone())),
             picture: clip.picture.clone(),
             full: None,
             wide: None,
             tint: None,
+        }
+    }
+
+    /// Something that happened, a thing that is sold or a place to go, with
+    /// what is asked first of such a one.
+    pub fn of_page(page: &crate::Page) -> Self {
+        let told = page.price.clone().into_iter().chain(page.rated());
+        let told: Vec<String> = told.collect();
+        let clip = crate::Clip {
+            id: page.id.clone(),
+            url: page.url.clone(),
+            title: page.title.clone(),
+            by: told.join(" · "),
+            site: page.site.clone(),
+            icon: page.icon.clone(),
+            when: page.when.clone().or_else(|| page.open.clone()),
+            length: None,
+            picture: page.picture.clone(),
+        };
+        Self {
+            said: page.text.clone(),
+            ..Self::of_clip(&clip)
         }
     }
 
@@ -62,6 +87,7 @@ impl Piece {
             site: host.trim_start_matches("www.").to_owned(),
             title: title.unwrap_or_else(|| shot.name.clone()),
             url,
+            said: None,
             clip: None,
             picture: Some(shot.picture.clone()),
             full: None,
@@ -139,6 +165,7 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
             url: Some(public(&raw.url)?),
             title: words(&raw.title, 300),
             site: words(&raw.site, 100),
+            said: None,
             clip: None,
             picture: (picture.scheme() == "https").then_some(Picture {
                 url: picture,
@@ -163,6 +190,10 @@ pub(crate) fn pieces(html: &str) -> Vec<Piece> {
 /// What all of its pictures are asked for by. A name that something else has
 /// too would bring the pictures of that.
 pub fn pictures_of(request: &Request, sort: crate::form::Sort) -> String {
+    // Whoever says so already says it well.
+    if crate::wants(&request.query).is_some() {
+        return request.query.clone();
+    }
     match sort {
         crate::form::Sort::App => format!("{} app", request.query),
         crate::form::Sort::Game => format!("{} game", request.query),

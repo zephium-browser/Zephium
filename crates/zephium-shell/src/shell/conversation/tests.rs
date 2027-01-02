@@ -281,6 +281,7 @@ fn a_short_answer_keeps_the_mark_of_its_page() -> anyhow::Result<()> {
         next: None,
         said: None,
         stands: None,
+        made: None,
         road: None,
     };
     assert_eq!(view.own_words(1), Some("resolution: 33 MP"));
@@ -355,7 +356,8 @@ fn the_chat_leaves_the_canvas_as_it_was() -> anyhow::Result<()> {
             assert_eq!(at_hand(s), (false, Some(drawn)));
 
             // Their answer goes to it, and not to what stands on the canvas.
-            s.reply_to(said, "The sea".into(), w, cx);
+            let answer = s.reply_now(said, "The sea".into());
+            s.reply_to(said, answer, w, cx);
             assert_eq!(at_hand(s), (true, Some(said)));
             assert!(s.connected.agent.start.is_some());
         })
@@ -470,8 +472,9 @@ fn three_go_on_side_by_side() -> anyhow::Result<()> {
 /// it was.
 #[test]
 fn what_the_agent_does_is_done_in_this_window() -> anyhow::Result<()> {
-    use super::super::places::Panel;
+    use super::super::places::{settings::themes, Panel};
     use zephium_host::cards::runs::own::{Is, Shelf, Thing};
+    use zephium_ui::recipe::Light;
     run(|b| {
         let thing = |is| Thing {
             is: Some(is),
@@ -493,13 +496,19 @@ fn what_the_agent_does_is_done_in_this_window() -> anyhow::Result<()> {
                 .brings_up(thing(Is::Page("https://a.de".into())), w, cx)
                 .is_err());
         })?;
-        let set = |b: &mut Bench, value: &'static str| {
+        let set = |b: &mut Bench, value: &'static str, expected: Light| {
             let was = b.update(|s, _, cx| s.sets("look.dark", value, cx).map(|(_, was)| was))?;
-            b.settle(|_| true, |_| true)?;
+            b.settle(
+                |_| true,
+                |s| {
+                    let space = Some(s.store.scope().0.space);
+                    themes::appearance(&s.store.state.settings.value, space) == expected
+                },
+            )?;
             anyhow::Ok(was)
         };
-        set(b, "dark")?.unwrap();
-        assert_eq!(set(b, "light")?, Ok(Some("dark".into())));
+        set(b, "dark", Light::Dark)?.unwrap();
+        assert_eq!(set(b, "light", Light::Light)?, Ok(Some("dark".into())));
         b.read(|s| {
             let all = s.settings_for_agents();
             let on = |id: &str| {
@@ -529,7 +538,7 @@ fn the_day_stays_while_one_talks() -> anyhow::Result<()> {
             |s| s.store.state.runs.entries.contains_key(&run.run),
         )?;
         b.update(|s, _, cx| {
-            assert!(s.shows_day() && s.only_day(cx), "it is no empty day");
+            assert!(s.only_day(cx), "it is no empty day");
             let state = Arc::make_mut(&mut s.store.state);
             let runs = Arc::make_mut(&mut state.runs);
             let row = runs.entries.get_mut(&run.run).map(Arc::make_mut);
@@ -554,7 +563,7 @@ fn the_day_stays_while_one_talks() -> anyhow::Result<()> {
             };
             Arc::make_mut(&mut canvas.run_cards).insert(id, card.clone());
             canvas.cards = vec![Arc::new(card)].into();
-            assert!(s.shows_day() && s.only_day(cx), "the talk took it");
+            assert!(s.only_day(cx), "the talk took it");
         })
     })
 }

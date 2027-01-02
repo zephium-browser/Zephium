@@ -143,9 +143,15 @@ impl Edit<'_> {
         let again = t.state == TaskState::Done
             && state == TaskState::Running
             && t.context.owner == Owner::Agent;
+        // An agent that was asked for more has another result. Where the
+        // plan stands was settled by the first.
+        let more = t.state == TaskState::Done
+            && state == TaskState::Done
+            && result.is_some()
+            && matches!(t.context.owner, Owner::Agent | Owner::OutsideAgent(_));
         require(
             t.run
-                && (again || !t.state.closed())
+                && (again || more || !t.state.closed())
                 && !matches!(state, TaskState::Inbox | TaskState::Ready),
         )?;
         let w = t.context.workspace.ok_or(DbError::InvalidQuery)?;
@@ -153,6 +159,8 @@ impl Edit<'_> {
         require(
             result.is_none()
                 || state == TaskState::Done
+                // Why it stopped by itself.
+                || state == TaskState::Waiting && t.context.owner == Owner::Agent
                 || matches!(t.context.owner, Owner::Workflow(_)),
         )?;
         if let Some(board) = &result {
@@ -168,6 +176,8 @@ impl Edit<'_> {
                 )?;
             }
             require(text(&board.summary, 8192) && board.pieces.len() <= 64)?;
+            require(board.shows.len() <= 4 && board.shows.iter().all(|at| text(&at.url, 2048)))?;
+            require(board.came.as_ref().is_none_or(Came::valid))?;
         }
         if let Owner::Workflow(workflow) = t.context.owner {
             let previous = detail(db, self.scope.space, workflow)?;
@@ -296,7 +306,9 @@ impl Edit<'_> {
                 [id.to_string()],
             )?;
         }
-        self.follow(id, state, result.as_ref().map(|b| b.summary.as_str()))?;
+        if !more {
+            self.follow(id, state, result.as_ref().map(|b| b.summary.as_str()))?;
+        }
         self.touch(w)
     }
 }

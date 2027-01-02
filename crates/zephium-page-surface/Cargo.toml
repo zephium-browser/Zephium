@@ -5,7 +5,7 @@ edition = "2024"
 license.workspace = true
 
 [features]
-measure = []
+measure = ["zephium-engine/measure"]
 check-app = ["zephium-engine/check-app"]
 measure-overlay = []
 # Presentation receipts read GPUI's frame counters, which cost the profiler.
@@ -41,9 +41,12 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_SystemServices",
     "Win32_System_Variant",

@@ -203,6 +203,9 @@ fn check_recipes(source: &str) -> Result<(), String> {
         "if(protectedField(active)||active.selectionEnd>active.selectionStart)return\"N\";",
         "if(encoded===\"Q1:outline\")returnoutline();",
         "encoded.startsWith(\"Q1:mark:\"))returnmarkQuote(encoded.slice(8));",
+        "if(encoded===\"Q1:markplace\")returnmarkPlace();",
+        // Of where a mark stands only numbers are said.
+        "return\"A:\"+stringify([innerWidth,innerHeight,box.left,box.top,box.right,box.bottom].map((n)=>Math.max(0,Math.round(n))));",
         "try{quote=parse(encoded);}",
         "if(protectedField(active))return\"N\";",
         "MAX_NODES=48",
@@ -227,10 +230,29 @@ fn check_recipes(source: &str) -> Result<(), String> {
             return Err(format!("the recipes lost {required}"));
         }
     }
+    // Quotes marked together, what is under the hand while a person speaks,
+    // and our own ring around one thing.
+    for required in [
+        r#"if(encoded.startsWith("Q1:quotes:"))returnmarkQuotes(encoded.slice(10));"#,
+        r#"if(encoded.startsWith("Q1:under:"))returnunder(encoded.slice(9));"#,
+        r#"if(encoded.startsWith("Q1:ring:"))returnring(encoded.slice(8));"#,
+        r#"if(encoded.startsWith("Q1:unring:"))returnunring(Number(encoded.slice(10)));"#,
+        r#"if(!Array.isArray(quotes)||quotes.length>3||quotes.some((quote)=>typeofquote!=="string"||quote.length>MAX_QUOTE))return"E";"#,
+        // Of the quotes only their places in the list are said.
+        r#"if(range){ranges.push(range);found.push(at+1);}"#,
+        r#"return"M:"+found.join(",");"#,
+        r#"if(!request||typeofrequest.s!=="string"||request.s.length>2048||(request.n!==1&&request.n!==2))return"E";"#,
+        r#"at.every((n)=>typeofn==="number"&&n>=0&&n<=1))point=[at[0]*innerWidth,at[1]*innerHeight];"#,
+    ] {
+        if !compact.contains(required) {
+            return Err(format!("the recipes lost {required}"));
+        }
+    }
+    check_under(&compact)?;
     if !compact.contains(r#"if(encoded==="Q1:captions")returncaptions();"#)
         || compact.contains(".mode=")
         || !compact.contains(r#"if(encoded==="Q1:kind")returnpageKind();"#)
-        || compact.matches("\"Q1:").count() != 17
+        || compact.matches("\"Q1:").count() != 22
     {
         return Err("the recipes gained an invocation".to_owned());
     }
@@ -241,6 +263,43 @@ fn check_recipes(source: &str) -> Result<(), String> {
         if source.contains(forbidden) {
             return Err(format!("the recipes acquired {forbidden}"));
         }
+    }
+    Ok(())
+}
+
+/// What is under the hand is looked at without a press of the person's, so
+/// what a field or an editable part holds is never read, and a protected one
+/// gives nothing.
+fn check_under(compact: &str) -> Result<(), String> {
+    let under = compact
+        .split_once("functionunder(encoded){")
+        .and_then(|(_, rest)| rest.split_once("//----Theperson'spick"))
+        .map(|(under, _)| under)
+        .ok_or("the recipes lost what is under the hand")?;
+    for required in [
+        // All that is asked of a field: its label, its names, its hint.
+        r#"if(field){kind="field";target=field;secret=protectedField(field);constlabelled=field.labels&&field.labels[0];name=(labelled&&squeeze(visibleText(labelled,false),MAX_LABEL))||named(field)||squeeze(attribute(field,"placeholder"),MAX_LABEL)||"Field";//Whatafieldholdsisneverread.}elseif(button||link){"#,
+        r#"(target.tagName==="INPUT"?squeeze(target.value,MAX_LABEL):"")"#,
+        r#"if(secret){name="Protectedfield";text="";}"#,
+    ] {
+        if !under.contains(required) {
+            return Err(format!("what is under the hand lost {required}"));
+        }
+    }
+    // The one value is a button's own word, and words are read only without
+    // what somebody is writing.
+    if under.matches(".value").count() != 1
+        || under.matches("visibleText(").count() != under.matches(",false)").count()
+        || under.contains("textContent")
+        || under.contains("innerText")
+        || under.contains("selectionStart")
+        || !compact.contains(r#"functionvisibleText(root,drafts=true){constwritten=(element)=>element.isContentEditable||element.matches(WRITTEN);if(!drafts&&(root.isContentEditable||root.closest(WRITTEN)))return"";"#)
+        || !compact.contains(r#"constWRITTEN="[role~=textboxi],[role~=searchboxi],[role~=comboboxi],[aria-multiline=truei]";"#)
+        || !compact.contains(r#"[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=combobox],[aria-multiline=true]";"#)
+        || !compact.contains(r#"if(SKIP.has(node.tagName)||node.tagName==="OPTION"||(drafts?node.isContentEditable&&protectedField(node):written(node))||hidden(node))returnNodeFilter.FILTER_REJECT;"#)
+        || !compact.contains(r#"constSKIP=newSet(["SCRIPT","STYLE","NOSCRIPT","TEMPLATE","TEXTAREA","INPUT","SELECT","OPTION","#)
+    {
+        return Err("what is under the hand reads what somebody is writing".to_owned());
     }
     Ok(())
 }
@@ -309,6 +368,8 @@ fn check_recipe_grammar(source: &str) -> Result<(), String> {
         "constOUTLINE:&str=\"Q1:outline\";",
         "constSPOT:&str=\"Q1:spot\";",
         "Kind::Spot=>MAX_SPOT_WIRE_BYTES,",
+        "constMARK_PLACE:&str=\"Q1:markplace\";",
+        "Kind::MarkPlace=>64,",
         "constMARK_PREFIX:&str=\"Q1:mark:\";",
         "letjson=serde_json::to_string(quote).ok()?;",
         "encoded:format!(\"{MARK_PREFIX}{json}\"),",
@@ -328,12 +389,37 @@ fn check_recipe_grammar(source: &str) -> Result<(), String> {
     if !compact.contains("constTOUCHED:&str=\"Q1:touched\";") {
         return Err("the recipe grammar lost the person's-input recipe".to_owned());
     }
+    for required in [
+        "constQUOTES_PREFIX:&str=\"Q1:quotes:\";",
+        "constUNDER_PREFIX:&str=\"Q1:under:\";",
+        "constRING_PREFIX:&str=\"Q1:ring:\";",
+        "constUNRING_PREFIX:&str=\"Q1:unring:\";",
+        "constMAX_QUOTES:usize=3;",
+        "constMAX_UNDER_TEXT_CHARS:usize=600;",
+        "constMAX_UNDER_WIRE_BYTES:usize=8*1_024;",
+        "letfine=!quotes.is_empty()&&quotes.len()<=MAX_QUOTES&&quotes.iter().all(|quote|Self::mark(quote).is_some());if!fine{returnNone;}Some(Self{kind:Kind::Marks{placing:true},encoded:format!(\"{QUOTES_PREFIX}{}\",serde_json::to_string(&quotes).ok()?),})",
+        "ifat.is_some_and(|at|!at.iter().all(|n|(0.0..=1.0).contains(n))){returnNone;}Some(Self{kind:Kind::Under,encoded:format!(\"{UNDER_PREFIX}{}\",serde_json::to_string(&at).ok()?),})",
+        "ifselector.is_empty()||selector.len()>MAX_PICK_SELECTOR_BYTES||!(1..=2).contains(&n){returnNone;}letjson=serde_json::json!({\"s\":selector,\"n\":n,\"r\":reduce_motion});Some(Self{kind:Kind::Ring,encoded:format!(\"{RING_PREFIX}{json}\"),})",
+        "Self{kind:Kind::Short,encoded:format!(\"{UNRING_PREFIX}{}\",n.unwrap_or(0)),}",
+        "Kind::Marks{..}=>MAX_MARKS_WIRE_BYTES,",
+        "Kind::Under=>MAX_UNDER_WIRE_BYTES,",
+        "Kind::Ring=>1,",
+        // Only numbers among those asked for come back of the quotes.
+        ".filter_map(|n|n.parse().ok()).filter(|n|(1..=asked).contains(&usize::from(*n)))",
+        // A protected field is emptied here as well, whatever the page says.
+        "letprotected=object.get(\"p\")?.as_bool()?;",
+        "label:ifprotected{\"Protectedfield\".into()}else{words(\"l\",MAX_PICK_LABEL_CHARS)?},text:ifprotected{String::new()}else{words(\"t\",MAX_UNDER_TEXT_CHARS)?},",
+    ] {
+        if !compact.contains(required) {
+            return Err(format!("the recipe grammar lost {required}"));
+        }
+    }
     if !compact.contains(r#"Self{kind:Kind::Captions,encoded:"Q1:captions".to_owned(),}"#)
         || !compact.contains("Kind::Captions=>128*1024+2,")
         || !compact.contains(r#"Self{kind:Kind::Category,encoded:"Q1:kind".to_owned(),}"#)
         || !compact.contains("Kind::Category=>10,")
         || !compact.contains("Kind::Category=>crate::page_reader::PageKind::parse(text)")
-        || compact.matches("Self{kind:Kind::").count() != 17
+        || compact.matches("Self{kind:Kind::").count() != 22
     {
         return Err("the recipe grammar gained an invocation".to_owned());
     }
@@ -525,9 +611,20 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
         "fnpicks_from(&self,id:ItemId,epoch:u64)->Result<String,PageReadFailure>{self.target_where(id,epoch,pickable)}",
         "fnpick_recipe(&mutself,id:ItemId,epoch:u64,recipe:PageRecipe,done:RecipeDone){ifself.picks_from(id,epoch).is_err(){returndone(None);}self.recipe_in(id,epoch,recipe,done)}",
         "ifcommitted.presentation_id().into_raw()!=epoch{returnErr(PageReadFailure::PageChanged);}",
+        // Quotes are looked for in what the page says: reading.
+        "letSome(recipe)=PageRecipe::quotes(quotes)else{returndone(Vec::new());};self.page_recipe(id,epoch,recipe,",
+        // What the hand is on, and our ring around it: pointing.
+        "letSome(recipe)=PageRecipe::under(at)else{returndone(None);};self.pick_recipe(id,epoch,recipe,Box::new(move|answer|done(answer.as_deref().and_then(pointed))),);",
+        "letSome(recipe)=PageRecipe::ring(selector,n,reduce_motion)else{returndone(false);};self.pick_recipe(id,epoch,recipe,Box::new(move|answer|done(answer.as_deref()==Some(\"1\"))),);",
+        "self.pick_recipe(id,epoch,PageRecipe::unring(n),Box::new(|_|{}));",
     ] {
         if !host.contains(required) {
             return Err(format!("the reader host lost {required}"));
+        }
+    }
+    for recipe in ["quotes", "under", "ring", "unring"] {
+        if host.matches(&format!("PageRecipe::{recipe}(")).count() != 1 {
+            return Err(format!("the reader host gained a use of {recipe}"));
         }
     }
     // The definition and each reviewed use: a new one widens who is let in.
@@ -535,7 +632,7 @@ fn check_host(host: &str, construction: &str, engine: &str) -> Result<(), String
         ("target_where(", 3),
         ("pickable", 3),
         ("picks_from(", 3),
-        ("pick_recipe(", 6),
+        ("pick_recipe(", 9),
         ("recipe_in(", 3),
     ] {
         if host.matches(name).count() != uses {
@@ -943,6 +1040,95 @@ mod tests {
                 "{loosened}"
             );
         }
+    }
+
+    #[test]
+    fn marking_ringing_and_looking_under_the_hand_stay_as_reviewed() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let [host, construction, engine, recipes, grammar] =
+            [HOST, CONSTRUCTION, ENGINE, RECIPES, RECIPE].map(|p| read(&repository, p).unwrap());
+        let refused =
+            |source: &str, check: &dyn Fn(&str) -> Result<(), String>, all: &[[&str; 2]]| {
+                check(source).expect("as reviewed");
+                for [held, loosened] in all {
+                    let changed = source.replacen(held, loosened, 1);
+                    assert_ne!(changed, source, "{held}");
+                    assert!(check(&changed).is_err(), "{held} -> {loosened}");
+                }
+            };
+        // Quotes under the rule for pointing, and the hand around both rules.
+        let quotes = "return done(Vec::new());\n        };\n        self.page_recipe(";
+        let under = "PageRecipe::under(at) else {\n            return done(None);\n        };\n        self.pick_recipe(";
+        refused(
+            &host,
+            &|host| check_host(host, &construction, &engine),
+            &[
+                [quotes, &quotes.replace("page_recipe", "pick_recipe")],
+                [under, &under.replace("pick_recipe", "recipe_in")],
+                [".and_then(pointed)", ".and_then(|a| raw(a))"],
+            ],
+        );
+        // Another use, with the counts of the rules kept.
+        let twice = host.replacen(
+            "PageRecipe::pick_cancel()",
+            "PageRecipe::under(None).unwrap()",
+            1,
+        );
+        assert!(check_host(&twice, &construction, &engine).is_err());
+        let label = "squeeze(visibleText(labelled, false), MAX_LABEL)";
+        refused(
+            &recipes,
+            &check_recipes,
+            &[
+                [label, "squeeze(field.value, MAX_LABEL)"],
+                [label, "squeeze(labelled.textContent, MAX_LABEL)"],
+                [
+                    "// What a field holds is never read.",
+                    "text = visibleText(field, false);",
+                ],
+                [
+                    "text = visibleText(target, false);",
+                    "text = visibleText(target);",
+                ],
+                [
+                    "if (!drafts && (root.isContentEditable || root.closest(WRITTEN))) return \"\";",
+                    "",
+                ],
+                [": written(node))", ": false)"],
+                [",[role~=combobox i]", ""],
+                ["element.isContentEditable || element.matches(WRITTEN)", "element.isContentEditable"],
+                [
+                    "if (secret) { name = \"Protected field\"; text = \"\"; }",
+                    "",
+                ],
+                ["quotes.length > 3", "quotes.length > 30"],
+                [
+                    "if (encoded.startsWith(\"Q1:unring:\"))",
+                    "if (encoded.startsWith(\"Q1:words:\")) return visibleText(doc.body);\n    if (encoded.startsWith(\"Q1:unring:\"))",
+                ],
+            ],
+        );
+        refused(
+            &grammar,
+            &check_recipe_grammar,
+            &[
+                ["MAX_QUOTES: usize = 3", "MAX_QUOTES: usize = 30"],
+                ["(0.0..=1.0).contains(n)", "n.is_finite()"],
+                ["!(1..=2).contains(&n)", "n == 0"],
+                [
+                    "MAX_UNDER_WIRE_BYTES: usize = 8 * 1_024",
+                    "MAX_UNDER_WIRE_BYTES: usize = 80 * 1_024",
+                ],
+                [
+                    "text: if protected {\n            String::new()",
+                    "text: if protected {\n            words(\"t\", 9)?",
+                ],
+                [
+                    "    pub(crate) fn unring(",
+                    "    pub(crate) fn words() -> Self {\n        Self { kind: Kind::Pick, encoded: String::new() }\n    }\n\n    pub(crate) fn unring(",
+                ],
+            ],
+        );
     }
 
     #[test]

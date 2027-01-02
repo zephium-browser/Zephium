@@ -17,16 +17,23 @@ mod platform;
 #[path = "windows/mod.rs"]
 mod platform;
 
+mod dragged;
+pub use dragged::{Drag, Dragged, What};
 mod press;
 pub use press::last_press;
 #[cfg(feature = "reveal")]
 mod reveal;
 pub use platform::configure_frame;
+#[cfg(target_os = "macos")]
+pub use platform::pass_wheel;
 #[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
 pub use platform::trace_press;
 #[cfg(all(windows, feature = "measure-overlay"))]
 pub use platform::OverlayState;
 pub use platform::Tap;
+pub use platform::{catch_drags, Catch};
+#[cfg(all(target_os = "macos", debug_assertions, feature = "check-app"))]
+pub use platform::{pulled, Fingers, Hand, Pulled};
 #[cfg(windows)]
 pub use platform::{EdgeSlide, FindFocus, MaterialCard, MaterialLayer};
 #[cfg(target_os = "macos")]
@@ -35,6 +42,8 @@ pub use platform::{Hung, Piece, Veil};
 pub use reveal::{Presented, Reveal};
 #[cfg(all(windows, debug_assertions, feature = "check-app"))]
 pub use zephium_engine::erasure_check;
+#[cfg(all(windows, debug_assertions, feature = "check-app"))]
+pub use zephium_engine::workflow::{check_reads, closed_reads};
 #[cfg(all(debug_assertions, feature = "check-app"))]
 pub use zephium_engine::{
     check_extension_profile, page_reader::PageReadFailure, workflow::check_fixture,
@@ -302,6 +311,11 @@ impl Surface {
                 && c.y < at.y + at.height
                 && at.y < c.y + c.height
         })
+    }
+
+    /// It is on screen, or was told to leave it and could not yet.
+    pub fn is_out(&self) -> bool {
+        self.shown || self.active.is_some()
     }
 
     /// The layout the page has now, if it is on screen.
@@ -583,13 +597,14 @@ impl PageSurface for Surface {
 }
 
 impl Surface {
-    /// Whether a pinch over the page zooms the page. On the canvas it is the
-    /// canvas's. Elsewhere a page is never handed one.
-    pub fn pinch_zooms(&self, zooms: bool) {
+    /// Whether the page has the pinch and the wheel for itself. On the canvas
+    /// that hears of them first. Elsewhere a page is never handed a pinch, and
+    /// what it is sent of the wheel goes by the window anyway.
+    pub fn alone(&self, alone: bool) {
         #[cfg(target_os = "macos")]
-        self.native.pinch_zooms(zooms);
+        self.native.alone(alone);
         #[cfg(windows)]
-        let _ = zooms;
+        let _ = alone;
     }
 
     /// A press where the person pressed a picture of this page, at shares of
@@ -663,6 +678,52 @@ impl Surface {
         #[cfg(windows)]
         let (x, y) = (x - p.bounds.x, y - p.bounds.y);
         self.native.press(x, y)
+    }
+
+    /// The point of the window at shares of the page's width and height.
+    #[cfg(target_os = "macos")]
+    pub fn point_of(&self, x: f64, y: f64) -> Result<gpui::Point<gpui::Pixels>> {
+        let p = self
+            .placement
+            .ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+        ensure!(self.shown, "the page is not shown");
+        let (x, y) = (
+            p.bounds.x + x * p.bounds.width,
+            p.bounds.y + y * p.bounds.height,
+        );
+        Ok(gpui::point(gpui::px(x as f32), gpui::px(y as f32)))
+    }
+
+    /// The page goes on although nobody can see its window.
+    #[cfg(target_os = "macos")]
+    pub fn awake(&self) -> Result<()> {
+        self.native.awake()
+    }
+
+    /// Its window says from now on that it is the one they type in.
+    #[cfg(target_os = "macos")]
+    pub fn feel_front(&self) -> Result<()> {
+        self.native.feel_front()
+    }
+
+    /// What a hand does in the page or on its way out of it. Send it outside
+    /// any borrow of the pages.
+    #[cfg(target_os = "macos")]
+    pub fn hand(
+        &self,
+        hand: platform::Hand,
+        at: gpui::Point<gpui::Pixels>,
+    ) -> Result<platform::Sent> {
+        self.native.hand(hand, at)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn wheel(
+        &self,
+        fingers: platform::Fingers,
+        at: gpui::Point<gpui::Pixels>,
+    ) -> Result<platform::Turned> {
+        self.native.wheel(fingers, at)
     }
 
     pub fn native_keyboard(&self) -> bool {

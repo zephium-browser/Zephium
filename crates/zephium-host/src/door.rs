@@ -40,6 +40,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
     let c = &frame.canvas;
     let has = |id: &CardId| c.bindings.cards.contains_key(id);
     let active = |id: &WorkspaceId| frame.places.active.iter().any(|w| w.id == *id);
+    let past = |id: &WorkspaceId| frame.places.days.iter().any(|day| day.workspace == *id);
     let in_scope = match ask {
         Ask::Planner(rev, edit) => {
             *rev <= frame.revision
@@ -63,8 +64,11 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                 && cards.iter().all(has)
         }
         Ask::SidebarScroll(_) => true,
-        Ask::DropText(text, bounds) => {
-            !text.trim().is_empty() && text.len() <= 65536 && bounds.valid()
+        Ask::DropText(text, bounds, from) => {
+            !text.trim().is_empty()
+                && text.len() <= 65536
+                && bounds.valid()
+                && from.as_ref().is_none_or(has)
         }
         Ask::Visible(ids) => ids.len() <= 128 && ids.iter().all(has),
         Ask::ReorderRows(ids, after) => {
@@ -109,6 +113,7 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Set(_)
         | Ask::ResetSiteZoom(_)
         | Ask::Site(_)
+        | Ask::Look(_)
         | Ask::Extension(_)
         | Ask::Download(_)
         | Ask::CheckUpdates => true,
@@ -130,8 +135,17 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
                     .iter()
                     .all(|id| frame.attention.workflows.contains_key(id))
         }
+        // The talk may have moved on to another workspace since.
+        Ask::Run(RunAsk::Keep(said)) => said.scope.profile == c.scope.profile,
         Ask::Run(RunAsk::Answer(card, url, _)) => {
             c.bindings.pages.contains(card) && page_reader::public_target(url)
+        }
+        // What a run asked them can be answered from wherever they are.
+        Ask::Run(RunAsk::Reply(k, reply))
+            if (frame.attention.asked.get(&k.run))
+                .is_some_and(|(key, asks)| key == k && reply.to.as_ref() == Some(asks)) =>
+        {
+            true
         }
         Ask::Run(cmd) => cmd.key().is_none_or(|k| {
             k.scope() == c.scope
@@ -211,13 +225,15 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         }
         Ask::Enter(w) => {
             active(w)
+                || past(w)
                 || frame
                     .attention
                     .tasks
                     .values()
                     .any(|(_, ws)| ws.as_ref().is_some_and(|(id, _)| id == w))
         }
-        Ask::Peek(w) | Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
+        Ask::Peek(w) => active(w) || past(w),
+        Ask::Reorder { workspace: w, .. } | Ask::RemoveWorkspace(w) => active(w),
         Ask::RestoreWorkspace(w) => frame.places.removed_workspace == Some(*w),
         Ask::OrderSpace(id, to) => *id == frame.places.space && *to < frame.places.spaces.len(),
         Ask::RemoveSpace(id) => {
@@ -232,7 +248,17 @@ pub(crate) fn window(id: WindowId, frame: &Frame, ask: &Ask, clear: Option<Field
         Ask::Document(_, _, replace) => {
             replace.is_none_or(|id| frame.canvas.documents.contains_key(&id))
         }
-        Ask::Remember(_) | Ask::Undo | Ask::External(_) | Ask::NewSpace(_) | Ask::Media(..) => true,
+        Ask::Paper(words) => words.len() <= zephium_core::product::MAX_CANVAS_NOTE,
+        Ask::Remember(_)
+        | Ask::Undo
+        | Ask::Redo
+        | Ask::GoBackTo(_)
+        | Ask::AsItWas(_)
+        | Ask::Used(_)
+        | Ask::TakeBackRun(_)
+        | Ask::External(_)
+        | Ask::NewSpace(_) => true,
+        Ask::Media(.., from) => from.as_ref().is_none_or(has),
     };
     window_scope(id, frame.window, in_scope)
 }
@@ -266,6 +292,15 @@ impl Fixture {
     }
     pub async fn snapshot(&self, scope: Scope) -> Result<Snapshot, Error> {
         self.0.snapshot(scope).await
+    }
+    /// What a page looked like when they were on it.
+    pub async fn seen(&self, url: String, at: i64, picture: Vec<u8>) -> Result<(), Error> {
+        self.0.keep_picture(url, at, picture).await.map(|_| ())
+    }
+    /// Asks an agent whose answer is known, and waits for it.
+    #[cfg(all(debug_assertions, feature = "life-check"))]
+    pub async fn asks(&self, scope: Scope, asked: crate::life::Question) -> anyhow::Result<()> {
+        crate::life::ask(&self.0, scope, asked).await
     }
     pub async fn propose(
         &self,

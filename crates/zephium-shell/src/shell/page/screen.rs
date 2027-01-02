@@ -308,10 +308,13 @@ impl Shell {
         let says = self.render_way_out(id, window, cx);
         let (says, covers) = says.unzip();
         let voice = self
-            .island
+            .capsule
             .voice
             .is_some()
-            .then(|| self.render_island(window.viewport_size(), window, cx))
+            .then(|| {
+                let whole = window.viewport_size();
+                self.render_capsule(whole, (gpui::px(0.), whole.width), &mut None, window, cx)
+            })
             .flatten();
         let (voice, voice_bounds) = voice.unzip();
         let mut covers = covers.into_iter().chain(voice_bounds).collect::<Vec<_>>();
@@ -334,7 +337,7 @@ impl Shell {
         });
         let notice = if self.board.borrow().interruptions.contains_key(&id) {
             let size = window.viewport_size();
-            self.render_notices(size.width.into(), size.height.into(), cx)
+            self.render_notices(size.width.into(), size.height.into(), None, cx)
                 .map(|(el, bounds)| {
                     covers.push(bounds);
                     el

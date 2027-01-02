@@ -17,6 +17,7 @@ mod found;
 mod look;
 mod names;
 mod pages;
+mod show;
 #[cfg(test)]
 mod tests;
 mod visit;
@@ -144,6 +145,12 @@ pub trait Web: Send + Sync {
     async fn search(&self, key: Key, card: &Card) -> workspace::Result<zephium_search::Subject>;
     /// A public page's words, without the person's session.
     async fn words(&self, key: Key, url: String) -> workspace::Result<workspace::Found>;
+    /// Looks in open sources for what the parts it puts up show.
+    async fn know(
+        &self,
+        key: Key,
+        wants: Vec<workspace::blocks::Want>,
+    ) -> Vec<workspace::blocks::Got>;
     /// Brings a page it opened into view, without holding up the work.
     fn show(&self, key: Key, card: CardId);
     /// What a page shows on screen, and what can be pressed there.
@@ -615,6 +622,7 @@ impl ActionHost for WorkspaceControl {
                 Action::Search(p) => self.search(place, p).await,
                 Action::Open(p) => self.open(place, p).await,
                 Action::Use(p) => self.press(place, p).await,
+                Action::Show(p) => self.show(place, p).await,
                 Action::Put(p) => self.put(place, p).await,
                 Action::Arrange(p) => self.arrange(place, p).await,
                 Action::Plan(_) => self.plan(place).await,

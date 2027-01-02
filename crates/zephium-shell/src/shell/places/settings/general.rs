@@ -10,6 +10,7 @@ impl Shell {
     ) -> Vec<Part> {
         vec![
             Part::new("", self.start_rows(window, cx)),
+            Part::new("Toolbar and launcher", self.use_rows(cx)),
             Part::new("Pages", self.page_rows(window, cx)),
             Part::new("Downloads", self.saving_rows(cx)),
             Part::new("Launcher", self.launcher_rows(cx)),
@@ -26,11 +27,11 @@ impl Shell {
         let mine = default.is_some_and(|d| d.is_default);
         let can = default.is_some_and(|d| d.can_request);
         let row = SettingRow::new("default-browser", "Default browser").about(if mine {
-            "Links in your other apps open in Zephium."
+            "Links from other apps open here."
         } else if can {
-            "Links in your other apps open in another browser."
+            "Links from other apps open in another browser."
         } else {
-            "Zephium can be your default browser once it is installed."
+            "Install Zephium first."
         });
         let row = if mine {
             row.control(Badge::new("Yes", Tone::Good).dot())
@@ -49,19 +50,14 @@ impl Shell {
         let login = system.login;
         if login.supported {
             let shell = cx.weak_entity();
-            let mut row = SettingRow::new("at-login", "Open when you log in").about(
-                if login.needs_approval {
-                    "Allow Zephium in the system’s login items first."
-                } else {
-                    "Zephium opens by itself when you log in to this computer."
-                },
-            );
+            let mut row = SettingRow::new("at-login", "Open when you log in");
             row = if login.needs_approval {
-                row.control(
-                    Button::new("login-allow", "Open system settings").on_press(|_, _| {
-                        zephium_host::login_item::login_item_open_settings(|| true);
-                    }),
-                )
+                row.about("First allow Zephium in your login items.")
+                    .control(
+                        Button::new("login-allow", "Open system settings").on_press(|_, _| {
+                            zephium_host::login_item::login_item_open_settings(|| true);
+                        }),
+                    )
             } else {
                 row.control(
                     Switch::new("login-switch", "Open when you log in", login.enabled).on_change(
@@ -81,6 +77,31 @@ impl Shell {
         rows
     }
 
+    /// What stands in the toolbar, in Home and in the launcher. What is put
+    /// away keeps everything that is in it.
+    fn use_rows(&self, cx: &Context<Self>) -> Vec<Row> {
+        [
+            (
+                P::Tasks,
+                "Tasks",
+                "Turning it off deletes nothing. Reminders still ring.",
+            ),
+            (P::Notes, "Notes", "Notes on a canvas stay where they are."),
+            (
+                P::Time,
+                "Time",
+                "The calendar, focus and where the day went.",
+            ),
+        ]
+        .into_iter()
+        .map(|(what, name, about)| {
+            let row = self.switch(what, name, self.is_on(what, true), about, cx);
+            let words = format!("{name} use show hide turn off put away parts toolbar launcher");
+            (words, row)
+        })
+        .collect()
+    }
+
     fn page_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Row> {
         let mut rows = Vec::new();
         let zoom = match self.value(P::Zoom) {
@@ -98,7 +119,7 @@ impl Shell {
             self.choice(
                 P::Zoom,
                 "Page size",
-                "How large every page opens. A site you zoomed keeps its own size.".into(),
+                "Zoom for sites you haven’t changed.".into(),
                 zooms
                     .iter()
                     .map(|z| (format!("{z}%").into(), V::Number(*z)))
@@ -115,7 +136,7 @@ impl Shell {
                 P::SwitchOpen,
                 "Switch to an open page",
                 self.is_on(P::SwitchOpen, false),
-                "Opening an address again brings you to the page you have.",
+                "Go to the open page instead of opening it twice.",
                 cx,
             ),
         ));
@@ -126,7 +147,7 @@ impl Shell {
                 P::Pip,
                 "Picture in picture",
                 pip,
-                "A playing video stays in a small window when you leave its page.",
+                "Keep videos playing in a small window when you leave.",
                 cx,
             ),
         ));
@@ -153,7 +174,7 @@ impl Shell {
                 P::Sleep,
                 "Let unused pages sleep",
                 sleep,
-                "Sleeping pages reload when you return to them.",
+                "Saves memory and battery. A sleeping page reloads when you return.",
                 cx,
             ),
         ));
@@ -191,7 +212,7 @@ impl Shell {
             .or_else(|| crate::media::site(&format!("https://{words}")))
             .filter(|s| s.contains('.'));
         if site.is_none() {
-            self.notice("Write a site like example.com.", cx);
+            self.notice("Enter a site like example.com.", cx);
         }
         site
     }
@@ -231,7 +252,7 @@ impl Shell {
                 }))
         });
         let row = SettingRow::new("awake", "Sites that never sleep")
-            .about("For a site that has to keep working behind the others, like a call or music.")
+            .about("For calls, music and other sites that run in the background.")
             .control(TextField::new(&input, "Add a site", size::kept() * 1.7));
         if sites.is_empty() {
             return row.into_any_element();

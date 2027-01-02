@@ -13,6 +13,7 @@ use zephium_core::{
     ports::store::{HistoryVisit, ImportedVisit, Store},
     product::*,
 };
+pub use zephium_store::CameBack;
 use zephium_store::{SqliteStore, VisitEdit, VisitSpan};
 
 /// What is looked for: words, one site, some days, or all of these together.
@@ -36,12 +37,16 @@ pub struct HistoryPage {
     pub loaded: bool,
     /// How many visits there were between each of these moments and the next.
     pub days: (Vec<i64>, Vec<u32>),
+    /// What they opened on several days since then, without having kept it.
+    pub came_back: (i64, Arc<[CameBack]>),
 }
 #[derive(Clone)]
 pub enum HistoryAsk {
     Find(Find),
     /// How full some days were, by where each begins and the last ends.
     Days(Vec<i64>),
+    /// What was opened again and again since this moment.
+    CameBack(i64),
     /// The next visits after those read so far.
     More,
     /// Every visit of one page between two moments, Unix seconds, end
@@ -202,6 +207,10 @@ impl History {
                         days: (moments, Vec::new()),
                         ..old.clone()
                     }),
+                    Work::Ask(HistoryAsk::CameBack(since)) => Ok(HistoryPage {
+                        came_back: (since, Arc::default()),
+                        ..old.clone()
+                    }),
                     Work::Ask(HistoryAsk::More | HistoryAsk::Close) => Ok(old.clone()),
                     _ => Err("Private pages don’t keep history."),
                 };
@@ -299,6 +308,13 @@ impl History {
                     again = Some(PAGE);
                 }
                 Work::Ask(HistoryAsk::Days(moments)) => page.days = (moments, Vec::new()),
+                Work::Ask(HistoryAsk::CameBack(since)) => {
+                    let mut found = store.came_back(id, since).ok_or(READ)?;
+                    // A search is no place to come back to.
+                    found.retain(|page| !zephium_core::search::is_search_url(&page.url));
+                    page.came_back = (since, found.into());
+                    return Ok(page);
+                }
                 Work::Ask(HistoryAsk::More) => {
                     let (true, Some(last)) = (page.loaded && page.more, page.visits.oldest())
                     else {
@@ -312,9 +328,13 @@ impl History {
                 Work::Ask(HistoryAsk::Close) => {
                     taken.clear();
                     closed.clear();
-                    return Ok(HistoryPage::default());
+                    return Ok(HistoryPage {
+                        came_back: page.came_back,
+                        ..Default::default()
+                    });
                 }
                 Work::Ask(HistoryAsk::Clear) => {
+                    page.came_back = Default::default();
                     taken.clear();
                     page.kept = 0;
                     forget(Forgotten::All)?;

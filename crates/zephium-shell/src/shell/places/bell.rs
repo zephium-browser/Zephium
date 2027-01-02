@@ -36,7 +36,7 @@ pub(in crate::shell) struct Arrived(Vec<(ProfileId, SharedString, i64)>);
 
 impl gpui::Global for Arrived {}
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -373,6 +373,7 @@ impl Shell {
             };
             news.push((*at, need));
         }
+        news.extend(self.system_need(cx));
         news.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
         news.into_iter().map(|(_, need)| need).collect()
     }
@@ -468,18 +469,9 @@ impl Shell {
         }
     }
 
-    fn told(&self, need: Need, shown: bool, cx: &Context<Self>) -> AnyElement {
+    /// Who or what it is about, as a mark before its words.
+    pub(in crate::shell) fn need_lead(&self, need: &Need, cx: &gpui::App) -> AnyElement {
         let look = cx.look();
-        let key = need.key.clone();
-        let id = |part: &str| SharedString::from(format!("{key}-{part}"));
-        let press = |what: Act| {
-            act(cx, move |this, window, cx| {
-                if what.goes() {
-                    this.leave_bell(window, cx);
-                }
-                this.need_act(&what, window, cx)
-            })
-        };
         let icon = if let Some(Act::Notification(serial, _)) = &need.opens {
             self.page_notices
                 .iter()
@@ -496,7 +488,7 @@ impl Shell {
             let doer = self.doer_face(&self.doer(&item.assignment.doer, item.task));
             work::mark(&doer, work::At::Asks, size::icon_m(), &look)
         });
-        let lead = match need.by {
+        match need.by {
             _ if asks.is_some() => gpui::div().children(asks).into_any_element(),
             None if icon.is_some() => gpui::div()
                 .size(size::icon_m())
@@ -517,7 +509,21 @@ impl Shell {
                     .color(ink)
                     .into_any_element()
             }
+        }
+    }
+
+    pub(in crate::shell) fn told(&self, need: Need, shown: bool, cx: &Context<Self>) -> AnyElement {
+        let key = need.key.clone();
+        let id = |part: &str| SharedString::from(format!("{key}-{part}"));
+        let press = |what: Act| {
+            act(cx, move |this, window, cx| {
+                if what.goes() {
+                    this.leave_bell(window, cx);
+                }
+                this.need_act(&what, window, cx)
+            })
         };
+        let lead = self.need_lead(&need, cx);
         let mut row = TellRow::new(need.key.clone(), need.asks)
             .lead(lead)
             .means(if need.plan.is_some() {
@@ -669,6 +675,7 @@ impl Shell {
             self.tools.bell.list.take();
             if out {
                 self.quiet_bell(cx);
+                self.system_told(false, cx);
             }
         }
         gpui::App::notify(cx, self.side.layer.entity_id());

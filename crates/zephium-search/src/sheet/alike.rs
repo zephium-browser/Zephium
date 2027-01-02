@@ -162,6 +162,73 @@ pub(crate) fn asks(query: &str) -> Option<Asks> {
     }
 }
 
+const IMAGES: &[&str] = &[
+    "images",
+    "pictures",
+    "photos",
+    "pics",
+    "wallpapers",
+    "bilder",
+    "fotos",
+    "imágenes",
+    "imagens",
+    "immagini",
+    "afbeeldingen",
+    "zdjęcia",
+    "obrazy",
+    "картинки",
+    "фото",
+    "зображення",
+];
+const VIDEOS: &[&str] = &[
+    "videos",
+    "vidéos",
+    "vídeos",
+    "filmy",
+    "filmiki",
+    "видео",
+    "відео",
+];
+
+/// Of what kind all there is of a thing is asked for: "obsidian images",
+/// "videos of Lisbon". One picture is no such thing: a "docker image".
+pub fn wants(query: &str) -> Option<crate::form::Grow> {
+    use crate::form::Grow;
+    let all = tokens(query);
+    let (first, last) = (all.first()?, all.last()?);
+    // Such a word alone names nothing.
+    if all.len() < 2 {
+        return None;
+    }
+    let is = |of: &[&str]| {
+        let of = |word: &str| of.contains(&word);
+        let leads = of(first) && matches!(&*all[1], "of" | "von" | "de" | "di" | "van");
+        of(last) || leads && all.len() > 2
+    };
+    match (is(IMAGES), is(VIDEOS)) {
+        (true, _) => Some(Grow::Images),
+        (_, true) => Some(Grow::Videos),
+        _ => None,
+    }
+}
+
+#[test]
+fn all_of_a_kind_is_asked_for_in_so_many_words() {
+    use crate::form::Grow;
+    for (query, wanted) in [
+        ("obsidian images", Some(Grow::Images)),
+        ("Pictures of Lisbon", Some(Grow::Images)),
+        ("obsidian zdjęcia", Some(Grow::Images)),
+        ("lisbon tram videos", Some(Grow::Videos)),
+        ("images", None),
+        ("docker image", None),
+        ("how to compress images in rust", None),
+        ("obsidian", None),
+    ] {
+        assert_eq!(wants(query), wanted, "{query}");
+    }
+}
+
 /// A name without the word for its kind: "Inception movie" is Inception.
 pub(super) fn bare(name: &str) -> String {
     const KIND: &[&str] = &[
@@ -283,22 +350,25 @@ pub(super) fn pictured(query: &str) -> bool {
         })
 }
 
+/// What a search is about, the same for every way to ask it. Empty where the
+/// words do not say.
+pub fn about(query: &str) -> String {
+    let mut words = thing(query);
+    for word in &mut words {
+        // "kettles" and "kettle".
+        if word.chars().count() > 4 && word.ends_with('s') && !word.ends_with("ss") {
+            word.pop();
+        }
+    }
+    words.sort();
+    words.dedup();
+    words.join(" ")
+}
+
 /// Whether two searches are about one thing.
 pub fn alike(a: &str, b: &str) -> bool {
-    let whole = |query: &str| {
-        let mut words = thing(query);
-        for word in &mut words {
-            // "kettles" and "kettle".
-            if word.chars().count() > 4 && word.ends_with('s') && !word.ends_with("ss") {
-                word.pop();
-            }
-        }
-        words.sort();
-        words.dedup();
-        words
-    };
-    let a = whole(a);
-    !a.is_empty() && a == whole(b)
+    let a = about(a);
+    !a.is_empty() && a == about(b)
 }
 
 /// What a search asks beyond what another one about the same thing did:

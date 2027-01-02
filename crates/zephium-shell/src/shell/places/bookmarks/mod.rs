@@ -58,6 +58,8 @@ enum Line {
     /// So many of the pages and collections, from this one on: one in a
     /// list, as many as there is room for on the wall.
     Row(usize, usize),
+    /// The same for collections, and whether the place for another is the last.
+    Folders(usize, usize, bool),
     Empty(&'static str),
     Elsewhere,
 }
@@ -80,9 +82,9 @@ pub(in crate::shell) struct Kept {
     just: Option<i64>,
     /// The page in front that was asked about.
     here: Option<String>,
-    /// In the middle, as a list instead of the wall.
-    listed: bool,
     across: usize,
+    /// The same for collections.
+    stands: usize,
     checking: Option<gpui::Task<()>>,
     /// The one to be brought into sight once it is there.
     reveal: Option<i64>,
@@ -140,7 +142,15 @@ impl Shell {
 
     /// How many stand beside each other.
     pub(super) fn kept_across(&self) -> usize {
-        self.everyday.kept.across.max(1)
+        let kept = &self.everyday.kept;
+        let at = self
+            .listed(Of::Bookmarks)
+            .at
+            .and_then(|at| kept.nodes.get(at));
+        match at.is_some_and(BookmarkNode::is_folder) {
+            true => kept.stands.max(1),
+            false => kept.across.max(1),
+        }
     }
 
     fn keep(&mut self, ask: BookmarkAsk, cx: &mut Context<Self>) {
@@ -171,7 +181,6 @@ impl Shell {
         let kept = &mut self.everyday.kept;
         *kept = Kept {
             stand: kept.stand,
-            listed: kept.listed,
             just: kept.just,
             checking: kept.checking.take(),
             front: kept.front,
@@ -238,6 +247,18 @@ impl Shell {
         }
     }
 
+    /// The one of that page, where it is kept, goes as it does by a press.
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn kept_page(&self, url: &str) -> Option<BookmarkNode> {
+        let mut all = self.kept_list()?.rows.iter();
+        all.find(|node| node.url.as_deref() == Some(url)).cloned()
+    }
+
+    #[cfg(all(debug_assertions, feature = "check-app"))]
+    pub(in crate::shell) fn let_kept_go(&mut self, node: BookmarkNode, cx: &mut Context<Self>) {
+        self.remove_kept(node, cx);
+    }
+
     pub(super) fn remove_bookmark(&mut self, row: usize, cx: &mut Context<Self>) {
         if let Some(node) = self.everyday.kept.nodes.get(row).cloned() {
             self.remove_kept(node, cx);
@@ -255,7 +276,7 @@ impl Shell {
                     }
                     let gone = this.kept_list().map(|v| v.gone.to_vec());
                     let forget = this.store.link.forget_pictures(gone.unwrap_or_default());
-                    cx.background_executor().spawn(forget).detach();
+                    cx.spawn(async move |_, _| forget.await).detach();
                     let undo: Run = Rc::new(|this: &mut Shell, _, cx| {
                         this.unsay(cx);
                         this.keep(BookmarkAsk::Restore, cx);
@@ -711,7 +732,7 @@ impl Shell {
     }
 
     /// Puts what was read into lines, `across` beside each other.
-    fn lay_bookmarks(&mut self, find: &str, across: usize, side: bool) {
+    fn lay_bookmarks(&mut self, find: &str, (across, stands): (usize, usize), side: bool) {
         let Some(view) = self.everyday.view.clone() else {
             return;
         };
@@ -722,7 +743,7 @@ impl Shell {
         let made = key((
             std::sync::Arc::as_ptr(&view.bookmarks) as usize,
             (stand, find, &site),
-            (across, side, here),
+            (across, stands, side, here),
         ));
         // What was there stands until the answer is here.
         if self.everyday.kept.made == Some(made) || !read {
@@ -746,6 +767,25 @@ impl Shell {
                 from += count;
             }
         };
+        // Without room for two they are rows like the rest.
+        let shelves = |lines: &mut Vec<Line>,
+                       nodes: &mut Vec<BookmarkNode>,
+                       some: &[BookmarkNode],
+                       more: bool| {
+            if stands == 1 && !side {
+                return add(lines, nodes, some);
+            }
+            // The way to one more fills up a line and never begins one.
+            let more = more && (some.is_empty() || !some.len().is_multiple_of(stands));
+            let from = nodes.len();
+            nodes.extend_from_slice(some);
+            let all = some.len() + usize::from(more);
+            for at in (0..all).step_by(stands) {
+                let count = stands.min(some.len() - at.min(some.len()));
+                let last = more && at + stands >= all;
+                lines.push(Line::Folders(from + at.min(some.len()), count, last));
+            }
+        };
         if !find.is_empty() {
             let words = find.to_lowercase();
             let named: Vec<_> = list
@@ -756,7 +796,7 @@ impl Shell {
                 .collect();
             if !named.is_empty() {
                 lines.push(Line::Part(Part::Collections, 0));
-                add(&mut lines, &mut nodes, &named);
+                shelves(&mut lines, &mut nodes, &named, false);
             }
             let found: Vec<_> = list
                 .rows
@@ -787,10 +827,7 @@ impl Shell {
             }
             if !list.recent.is_empty() || !list.collections.is_empty() {
                 lines.push(Line::Part(Part::Collections, list.collections.len()));
-                if list.collections.is_empty() {
-                    lines.push(Line::Empty("Put pages together that belong together."));
-                }
-                add(&mut lines, &mut nodes, &list.collections);
+                shelves(&mut lines, &mut nodes, &list.collections, true);
             }
             if !list.recent.is_empty() {
                 lines.push(Line::Part(Part::Recent, 0));
@@ -806,7 +843,7 @@ impl Shell {
             let (folders, pages): (Vec<_>, Vec<_>) =
                 list.rows.iter().cloned().partition(|n| n.is_folder());
             // Collections and pages don't share a line of the wall.
-            add(&mut lines, &mut nodes, &folders);
+            shelves(&mut lines, &mut nodes, &folders, false);
             add(&mut lines, &mut nodes, &pages);
             if nodes.is_empty() {
                 lines.push(Line::Empty(match stand {
@@ -818,14 +855,14 @@ impl Shell {
         }
         let mut line_of = vec![0; nodes.len()];
         for (n, line) in lines.iter().enumerate() {
-            if let Line::Row(from, count) = line {
+            if let Line::Row(from, count) | Line::Folders(from, count, _) = line {
                 line_of[*from..from + count].fill(n);
             }
         }
         let keys = lines.iter().map(|line| match line {
-            Line::Row(from, count) => {
+            Line::Row(from, count) | Line::Folders(from, count, _) => {
                 let ids: Vec<_> = nodes[*from..from + count].iter().map(|n| n.id).collect();
-                key(ids)
+                key((ids, matches!(line, Line::Folders(.., true))))
             }
             line => key(line),
         });
@@ -836,7 +873,7 @@ impl Shell {
         let brought = kept.reveal.take();
         let next = brought.or(was);
         let at = next.and_then(|id| nodes.iter().position(|n| n.id == id));
-        kept.across = across;
+        (kept.across, kept.stands) = (across, stands);
         kept.made = Some(made);
         (kept.nodes, kept.lines, kept.line_of) = (nodes, lines, line_of);
         let line = at.map(|at| kept.line_of[at]);

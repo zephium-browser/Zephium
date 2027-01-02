@@ -15,14 +15,12 @@ use crate::material::edge_layer;
 use crate::parts::card::pane_edge;
 use crate::parts::Typed;
 use crate::sign::{Glyph, Sign};
-use crate::tokens::{radius, size, space, text, ActiveLook, Step};
+use crate::tokens::{radius, size, space, text, Step};
 
 /// Columns of a table.
 const COLUMNS: usize = 4;
 /// More than this is a text, however wide it is.
 const SHORT: usize = 400;
-/// And this fills the piece from its top to its foot.
-const LONG: usize = 1200;
 
 pub enum PieceLook {
     /// The words, and what stood on each side of them where they are from.
@@ -123,7 +121,7 @@ fn code_step(lines: &[SharedString]) -> Step {
 
 /// A picture whole, no larger than the room and than it is itself.
 fn framed(picture: Arc<RenderImage>, sides: [u32; 2], room: [Pixels; 2], cx: &App) -> Div {
-    let look = cx.look();
+    let look = super::glass(cx);
     let [wide, high] = sides.map(|side| side.max(1) as f32);
     // As fine as the screen: a picture of it has two points to one here.
     let part = (room[0] / gpui::px(wide / 2.))
@@ -148,7 +146,7 @@ fn framed(picture: Arc<RenderImage>, sides: [u32; 2], room: [Pixels; 2], cx: &Ap
 }
 
 fn words(parts: [SharedString; 3], cx: &App) -> Div {
-    let look = cx.look();
+    let look = super::glass(cx);
     let step = fit(&format!("{}{}{}", parts[0], parts[1], parts[2]).into(), cx);
     let (from, to) = (parts[0].len(), parts[0].len() + parts[1].len());
     let right = from_right(&parts[1]);
@@ -211,7 +209,7 @@ fn names(line: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 fn table(rows: Vec<Vec<SharedString>>, cx: &App) -> Div {
-    let look = cx.look();
+    let look = super::glass(cx);
     let many = rows.iter().map(Vec::len).max().unwrap_or(1).min(COLUMNS);
     let row = |(n, row): (usize, Vec<SharedString>)| {
         let mut cells = row.into_iter();
@@ -244,30 +242,6 @@ fn table(rows: Vec<Vec<SharedString>>, cx: &App) -> Div {
 }
 
 impl PieceLook {
-    /// How tall the plate is that holds all of it, for what is read.
-    pub(super) fn height(&self, cx: &App) -> Option<Pixels> {
-        let set = |words: &SharedString, step: Option<Step>| {
-            if words.chars().nth(LONG).is_some() {
-                return size::launcher_piece();
-            }
-            let step = step.unwrap_or_else(|| fit(words, cx));
-            step.line * lines(words, step, cx).unwrap_or(1) as f32
-        };
-        let own = match self {
-            Self::Words(parts) => set(&parts.concat().into(), None),
-            Self::Note(words) => set(words, Some(text::reading())),
-            Self::Code(words) => {
-                let lines = code(words);
-                code_step(&lines).line * lines.len() as f32
-            }
-            Self::Table(rows) => text::reading().line * rows.len() as f32,
-            Self::Files(files) => file_height() * files.len() as f32,
-            Self::Secret => text::reading().line,
-            Self::Colour(_) | Self::Picture(..) => return None,
-        };
-        Some(own + inset() * 2.)
-    }
-
     /// It is a picture of nearly the form of the plate, which it fills then.
     pub(super) fn covers(&self) -> bool {
         let Self::Picture(Some(_), sides) = self else {
@@ -278,7 +252,7 @@ impl PieceLook {
     }
 
     pub(super) fn shown(self, scroll: &ScrollHandle, cx: &App) -> AnyElement {
-        let look = cx.look();
+        let look = super::glass(cx);
         // What is read begins at the top, what is looked at lies in the middle.
         let reads = matches!(
             self,

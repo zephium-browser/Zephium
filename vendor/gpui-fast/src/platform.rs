@@ -412,7 +412,8 @@ pub trait Platform: 'static {
     /// of the OS-wide setting. Pass `None` to clear the override and follow the system
     /// again. The override is reflected by [`Platform::window_appearance`].
     ///
-    /// Currently only implemented on macOS, where it sets `NSApplication.appearance` so
+    /// On Windows this sets the frame, backdrop and native menu appearance.
+    /// On macOS it sets `NSApplication.appearance` so
     /// the native window chrome (the window border and titlebar) of every window matches
     /// a dark app theme even when the system is in light mode (or vice versa). A no-op on
     /// other platforms.
@@ -1260,6 +1261,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn visibility(&self) -> WindowVisibility;
     fn is_hovered(&self) -> bool;
     fn background_appearance(&self) -> WindowBackgroundAppearance;
+
+    /// The current topmost composition target, if the window reserved a lower one.
+    #[cfg(windows)]
+    fn underlay_generation(&self) -> Option<u64> {
+        None
+    }
     fn set_title(&mut self, title: &str);
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
@@ -1384,6 +1391,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn schedule_frame(&self) {}
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+    #[cfg(all(windows, feature = "test-support"))]
+    fn measure_renderer(&self, _record: &mut dyn FnMut(&'static str, usize)) {}
     fn is_subpixel_rendering_supported(&self) -> bool;
 
     // macOS specific methods
@@ -1944,6 +1953,11 @@ pub struct AtlasState<Backend> {
 }
 
 impl<Backend> AtlasState<Backend> {
+    #[cfg(all(windows, feature = "test-support"))]
+    pub fn measured_tiles(&self) -> impl Iterator<Item = (&AtlasKey, &AtlasTile)> {
+        self.tiles_by_key.iter()
+    }
+
     pub fn new(backend: Backend) -> Self {
         Self {
             tiles_by_key: FxHashMap::default(),
@@ -2878,6 +2892,10 @@ pub struct WindowOptions {
 
     /// Whether to render the window using the Display P3 color space on macOS.
     pub use_display_p3: bool,
+
+    /// Reserve the lower composition target for the caller and leave the HWND clear.
+    #[cfg(windows)]
+    pub windows_underlay: bool,
 }
 
 /// The variables that can be configured when creating a new window
@@ -2891,6 +2909,9 @@ pub struct WindowOptions {
 )]
 #[allow(missing_docs)]
 pub struct WindowParams {
+    #[cfg(windows)]
+    pub windows_underlay: bool,
+
     /// Whether the window opens windowed, maximized or fullscreen, and its
     /// bounds when windowed or restored.
     pub window_bounds: WindowBounds,
@@ -3013,6 +3034,8 @@ impl Default for WindowOptions {
             window_decorations: None,
             tabbing_identifier: None,
             use_display_p3: false,
+            #[cfg(windows)]
+            windows_underlay: false,
         }
     }
 }

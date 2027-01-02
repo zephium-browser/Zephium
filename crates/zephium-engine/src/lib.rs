@@ -51,6 +51,26 @@ pub fn stop_previews() {
 }
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use host::{stage_screen_bounds, PagePicture, ResultsFrame, ResultsRegion};
+
+#[cfg(all(windows, debug_assertions, feature = "measure"))]
+pub struct MeasuredSleep {
+    #[cfg(feature = "check-app")]
+    pub trace: Vec<(u64, u64, &'static str, &'static str)>,
+    #[cfg(feature = "check-app")]
+    pub capture: Option<(&'static str, u64)>,
+    pub state: &'static str,
+    pub suspended: Option<bool>,
+    pub retry_seconds: Option<u64>,
+    pub visible: Option<bool>,
+    pub visible_before_try: Option<bool>,
+    pub last_try: Option<bool>,
+    pub last_show: Option<&'static str>,
+}
+
+#[cfg(windows)]
+pub use platform::windows::preview::defer_controller_placement;
+#[cfg(all(windows, debug_assertions, feature = "measure", feature = "check-app"))]
+pub use platform::windows::preview::measure_controller_write;
 #[cfg(target_os = "windows")]
 pub use wry::WebView2CompositionHost;
 
@@ -59,6 +79,17 @@ pub use wry::WebView2CompositionHost;
 pub trait PageVisual: WebView2CompositionHost {
     /// Only input that began after the first successful load (system ticks).
     fn take_pdf_press(&self, loaded_at: Option<u64>) -> bool;
+    /// The last thing pressed in this page, handed out once.
+    fn take_press(&self) -> Option<PagePress>;
+}
+
+/// A finished click or tap, or Return or Space, that came from a device and
+/// was given to this page. System milliseconds. Nothing a page says makes one.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagePress {
+    pub began: u64,
+    pub ended: u64,
 }
 
 mod document;
@@ -96,7 +127,8 @@ pub use platform::macos::still::Still;
 #[cfg(target_os = "windows")]
 pub use platform::windows::{
     bridge_caption_keys, forget_window_caption_offset, record_middle_click,
-    set_window_caption_offset, watch_middle_clicks, VoiceChord, WindowlessRelease,
+    set_window_caption_offset, watch_middle_clicks, CompositionQueue, VoiceChord,
+    WindowlessRelease,
 };
 #[cfg(all(feature = "agentic-browser", any(target_os = "windows", test)))]
 mod work_site_session;
@@ -2523,6 +2555,83 @@ impl WebviewEngine {
         }
     }
 
+    /// What is at `at` (fractions of the view's width and height) in `tab`'s
+    /// document at `epoch`, or, given none, where the pointer last was there.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_under(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        at: Option<[f32; 2]>,
+        done: impl FnOnce(Option<page_reader::PagePointed>) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_under(tab, epoch, at, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch, at);
+            done(None);
+        }
+    }
+
+    /// Marks up to three quotes of the document at once; `done` gets those
+    /// found, counted from 1.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_mark_quotes(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        quotes: Vec<String>,
+        done: impl FnOnce(Vec<u8>) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_mark_quotes(tab, epoch, &quotes, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch, quotes);
+            done(Vec::new());
+        }
+    }
+
+    /// Draws our ring, numbered 1 or 2, around what `selector` finds.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_ring(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        selector: String,
+        n: u8,
+        reduce_motion: bool,
+        done: impl FnOnce(bool) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| {
+                host.page_ring(tab, epoch, &selector, n, reduce_motion, Box::new(done))
+            });
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch, selector, n, reduce_motion);
+            done(false);
+        }
+    }
+
+    /// Takes ring `n` away; none takes both.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_unring(&self, tab: ItemId, n: Option<u8>) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_unring(tab, n));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = (tab, n);
+    }
+
     /// Scrolls to and marks, of the places where the words of `spot` stand,
     /// the one with its surroundings. `spot` is as [`Self::page_spot`] gives
     /// it; `done` says whether one was found.
@@ -2542,6 +2651,27 @@ impl WebviewEngine {
         {
             let _ = (tab, epoch, spot);
             done(false);
+        }
+    }
+
+    /// Where the words marked last by [`Self::page_mark_spot`] stand in view:
+    /// how wide and high that is, and the left, top, right and bottom of them.
+    /// None while something lies over them.
+    #[cfg(feature = "agentic-browser")]
+    pub fn page_mark_place(
+        &self,
+        tab: ItemId,
+        epoch: u64,
+        done: impl FnOnce(Option<[u32; 6]>) + Send + 'static,
+    ) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let _ = self.run(move || {
+            host::try_with(move |host| host.page_mark_place(tab, epoch, Box::new(done)));
+        });
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (tab, epoch);
+            done(None);
         }
     }
 
@@ -2942,8 +3072,7 @@ impl WebviewEngine {
         );
     }
 
-    /// Only the app check needs pixels in place of a live native view.
-    #[cfg(all(debug_assertions, feature = "check-app"))]
+    /// All a page shows, as sharp as its window.
     pub fn capture_screen_page(&self, target: TabPreviewTarget, done: TabPreviewCompletion) {
         self.answer_on_host(
             done,
@@ -3236,6 +3365,49 @@ pub fn page_mute_supported() -> bool {
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         false
+    }
+}
+
+impl WebviewEngine {
+    /// A canvas placement may be replaced before its native layout runs.
+    pub fn set_page_dormancy(&self, mut ids: Vec<ItemId>, placed: Vec<ItemId>, request: u64) {
+        let hidden = ids.len();
+        ids.extend(placed);
+        // `set_dormant` replaces the host's desired set. Once any profile is
+        // retired, even an empty or filtered replacement could resume one of
+        // its surviving controllers after a teardown failure, so suppress the
+        // global transition for the rest of this engine process.
+        let gate = lock_retirement_gate(&self.retirement);
+        let Some(item_tokens) = (!gate.has_retired_profiles())
+            .then(|| gate.active_item_tokens(&ids))
+            .flatten()
+        else {
+            return;
+        };
+        drop(gate);
+        let queued_retirement = self.retirement.clone();
+        self.run(move || {
+            let gate = lock_retirement_gate(&queued_retirement);
+            if !gate.has_retired_profiles() && gate.allows_item_tokens(&item_tokens) {
+                drop(gate);
+                // The shell continually recomputes this desired resource
+                // state; losing one sample cannot authorize or acknowledge a
+                // user mutation and the next maintenance pass retries it.
+                host::best_effort_with(move |h| {
+                    if item_tokens
+                        .iter()
+                        .all(|(_, token)| token.load(Ordering::Acquire))
+                    {
+                        let placed = ids.split_off(hidden);
+                        #[cfg(windows)]
+                        h.keep_placed_asleep(&mut ids, placed);
+                        #[cfg(not(windows))]
+                        drop(placed);
+                        h.set_dormant(ids, request);
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -3576,36 +3748,7 @@ impl Engine for WebviewEngine {
     }
 
     fn set_dormant(&self, ids: Vec<ItemId>, request: u64) {
-        // `set_dormant` replaces the host's desired set. Once any profile is
-        // retired, even an empty or filtered replacement could resume one of
-        // its surviving controllers after a teardown failure, so suppress the
-        // global transition for the rest of this engine process.
-        let gate = lock_retirement_gate(&self.retirement);
-        let Some(item_tokens) = (!gate.has_retired_profiles())
-            .then(|| gate.active_item_tokens(&ids))
-            .flatten()
-        else {
-            return;
-        };
-        drop(gate);
-        let queued_retirement = self.retirement.clone();
-        self.run(move || {
-            let gate = lock_retirement_gate(&queued_retirement);
-            if !gate.has_retired_profiles() && gate.allows_item_tokens(&item_tokens) {
-                drop(gate);
-                // The shell continually recomputes this desired resource
-                // state; losing one sample cannot authorize or acknowledge a
-                // user mutation and the next maintenance pass retries it.
-                host::best_effort_with(move |h| {
-                    if item_tokens
-                        .iter()
-                        .all(|(_, token)| token.load(Ordering::Acquire))
-                    {
-                        h.set_dormant(ids, request);
-                    }
-                });
-            }
-        });
+        self.set_page_dormancy(ids, Vec::new(), request);
     }
 
     fn set_extension_browser_surface(&self, surface: ExtensionBrowserSurface) -> NativeDispatch {
@@ -3918,17 +4061,17 @@ impl Engine for WebviewEngine {
         &self,
         item: ItemId,
         request: u32,
-        allow: bool,
+        answer: zephium_core::permissions::DownloadAnswer,
     ) -> NativeDispatch {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             self.run_for_active_item(item, move |host| {
-                host.answer_download_permission(item, request, allow)
+                host.answer_download_permission(item, request, answer)
             })
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            let _ = (item, request, allow);
+            let _ = (item, request, answer);
             NativeDispatch::Unsupported
         }
     }
@@ -4858,9 +5001,18 @@ impl WebviewEngine {
 /// waits share the process deadline. Cleanup and download receipts are app work.
 pub enum ShutdownMilestone {
     Processes,
+    #[cfg(windows)]
+    Waiting {
+        step: &'static str,
+        left: usize,
+    },
     Handles,
-    Exited { clean: bool },
-    Cleaned { clean: bool },
+    Exited {
+        clean: bool,
+    },
+    Cleaned {
+        clean: bool,
+    },
 }
 
 impl WebviewEngine {

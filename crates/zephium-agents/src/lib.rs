@@ -1,12 +1,16 @@
+mod able;
 mod activity;
+pub use able::{able, Able};
 pub mod changes;
 pub use activity::{grouped, Activity, ActivityLine};
 pub mod bounds;
 pub use zephium_agentic::contains_recognized_secret;
 mod locate;
 mod login;
+pub use login::sign_in_command;
+mod pictures;
 mod process;
-pub use locate::{installed, AcpProgram, NativeConfig};
+pub use locate::{build, installed, only_in, AcpProgram, NativeConfig};
 #[cfg(target_os = "macos")]
 pub use process::{
     groups::{install as install_process_groups, shutdown_helpers},
@@ -24,6 +28,7 @@ mod diagnostics;
 mod found;
 pub use diagnostics::SessionStep;
 mod discovery;
+mod folder;
 mod history;
 mod host;
 pub mod model;
@@ -89,9 +94,17 @@ pub struct SessionDiagnostics {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Launch {
-    New { prompt: Option<TurnInput> },
+    New {
+        prompt: Option<TurnInput>,
+    },
     Continue(NativeId),
     Fork(NativeId),
+    /// A new session with the talk as far as `point`, which the program named
+    /// in `Known::Point`. The old one stays as it is.
+    ForkAt {
+        native: NativeId,
+        point: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

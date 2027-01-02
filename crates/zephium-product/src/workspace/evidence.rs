@@ -77,12 +77,48 @@ impl Terms {
         self.1.contains(&name.replace('-', ""))
     }
 
+    /// Whether a page that came with a search is about it at all. One that
+    /// shares nothing but a year or a price with it is about something else.
+    pub(super) fn meets(&self, title: &str, text: &str) -> bool {
+        let tells = |i: &usize| {
+            let word = &self.0[*i];
+            !word.bytes().all(|b| b.is_ascii_digit()) && !asks_price(word)
+        };
+        self.0.len() < 4
+            || self.within(title).iter().any(tells)
+            || self.within(text).iter().filter(|i| tells(i)).count() > 2
+    }
+
     fn within(&self, text: &str) -> Vec<usize> {
         let words: HashSet<String> = split(text).map(|w| stem(&w)).collect();
         (0..self.0.len())
             .filter(|i| words.contains(&self.0[*i]))
             .collect()
     }
+}
+
+/// Whether a title is of this kind of thing, whatever form its words have:
+/// "Podstawka z szufladą do pralek" is a "Podstawa pod pralkę".
+pub(super) fn names(title: &str, what: &str) -> bool {
+    let alike = |a: &str, b: &str| {
+        let long = a.chars().count().max(b.chars().count());
+        let same = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
+        same == long || same > 3 && same * 2 > long
+    };
+    let title: Vec<String> = split(title).collect();
+    let words: Vec<String> = split(what).filter(|w| w.chars().count() > 3).collect();
+    let there = words.iter().filter(|w| title.iter().any(|t| alike(w, t)));
+    let there = there.count();
+    there > 0 && there + usize::from(words.len() > 2) >= words.len()
+}
+
+#[test]
+fn a_title_names_a_kind_of_thing_in_any_form() {
+    let title = "Podstawka z szufladą do pralek i suszarek";
+    assert!(names(title, "Podstawa pod pralkę"));
+    assert!(names("Tenancy deposit rules 2026", "Deposit rules"));
+    assert!(!names("Pralki ładowane od góry", "Podstawa pod pralkę"));
+    assert!(!names("Anything", "At it"));
 }
 
 /// Whether it says what something costs, in whichever money.

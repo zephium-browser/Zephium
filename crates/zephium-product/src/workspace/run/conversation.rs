@@ -7,10 +7,16 @@ pub(super) struct Conversation {
     pub messages: Vec<WorkModelMessage>,
     pub pending: Vec<Reply>,
     pub first: usize,
+    /// Where those begin that came in for the turn that is written now.
+    #[serde(default)]
+    pub fresh: usize,
     pub since: usize,
     corrections: usize,
     pub cards: Vec<CardId>,
     pub skills: Vec<String>,
+    /// Those of them that are theirs and have to be opened to be read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<String>,
     #[serde(default)]
     pub unnamed: bool,
     #[serde(default)]
@@ -24,6 +30,9 @@ pub(super) struct Conversation {
     /// It was sent once for what its table still lacks.
     #[serde(default)]
     pub filling: bool,
+    /// It was told once what they asked for and it does not have.
+    #[serde(default)]
+    pub whole: bool,
     /// It was told once to answer before it offers a way there.
     #[serde(default)]
     pub early: bool,
@@ -177,6 +186,12 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                 .flatten()
                 .filter_map(|s| s["name"].as_str().map(str::to_owned))
                 .collect();
+            if self.state.request.builds() {
+                let all = outline["skills"].as_array().into_iter().flatten();
+                let closed = all.filter(|s| s["guide"].is_null());
+                let names = closed.filter_map(|s| s["name"].as_str());
+                chat.closed = names.map(str::to_owned).collect();
+            }
             chat.memories = outline["knowledge"]
                 .as_array()
                 .into_iter()
@@ -258,6 +273,11 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
                     }
                     parts.push(Text(boundary.evidence(entry.to_string())));
                 }
+            }
+            // The page's own words and selector, so read as the page is.
+            if let Some(picked) = &self.state.request.picked {
+                let picked = json!({ "picked_piece": picked });
+                parts.push(Text(boundary.evidence(picked.to_string())));
             }
             // Without its address a page of before can be spoken of and not opened.
             let seen = self.state.earlier.seen.iter();
@@ -431,12 +451,17 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
             .iter()
             .skip(first)
             .any(|s| s.page.is_some());
+        let enough = match self.builds() {
+            true => self.enough().unwrap_or_else(|| self.what_now()),
+            false => self.enough().unwrap_or_else(|| ENOUGH.into()),
+        };
         let chat = &mut self.state.chat;
+        chat.fresh = first;
         if !results.is_empty() {
             chat.messages.push(ToolResults(results));
             // Pages are long. What an answer looks like is far behind them.
             if read && !self.state.request.beside {
-                chat.messages.push(User(vec![Text(ENOUGH.into())]));
+                chat.messages.push(User(vec![Text(enough)]));
             }
         }
         for words in self.state.corrections.iter().skip(chat.corrections) {
@@ -469,6 +494,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
         chat.messages.push(WorkModelMessage::User(parts));
         (chat.renews, chat.conclude) = (true, false);
         (chat.thin, chat.filling, chat.early) = (false, false, false);
+        chat.whole = false;
         self.state.answer.turns();
         Ok(())
     }

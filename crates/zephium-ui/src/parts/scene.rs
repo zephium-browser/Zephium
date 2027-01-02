@@ -280,7 +280,7 @@ impl RenderOnce for PictureTile {
         let look = cx.look();
         let touch = Touch::new(&self.id, Held::default(), window, cx);
         let warm = touch.warm(window, cx);
-        let side = size::control_l() + space::s16() + space::s6();
+        let side = size::control_l() + space::s16();
         let round = radius::groove();
         let help = Tooltip::new(self.name.clone());
         let el = div()

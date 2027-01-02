@@ -3,8 +3,9 @@ use crate::shell::sessions::SessionIntent;
 use zephium_canvas::model::{Camera, Point};
 use zephium_host::cards::outside::protocol::{ConfigChange, ModeId, Place, Provider, State};
 
-/// Coding agents, played by a script in place of the real ones. This side is
-/// the person: starts them, watches, answers, steers and reads.
+/// Coding agents, played by a script in place of the real ones, which cannot
+/// be reached from here: `ZEPHIUM_CHECK_AGENTS` names the folder it lies in.
+/// This side is the person: starts them, watches, answers, steers and reads.
 impl<H: Capture> Check<'_, H> {
     async fn sees(
         &self,

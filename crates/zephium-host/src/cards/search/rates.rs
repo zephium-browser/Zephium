@@ -116,6 +116,23 @@ impl Search {
     }
 }
 
+impl Search {
+    /// What one of a money is worth in the one the person pays with, and how
+    /// that is written. Nobody is told which: the rates of a day come as one.
+    pub(in crate::cards) async fn worth(&self, money: &str) -> Option<(f64, String)> {
+        const MANY: f64 = 1000.;
+        let home = zephium_search::Home::get()?;
+        let asks = zephium_search::foreign(&format!("1000 {money}"), &home.currency)?;
+        let answer = self.currency(|| true, &asks);
+        let answer = tokio::time::timeout(Duration::from_secs(4), answer).await;
+        let Some(InstantAnswer::Currency { number, .. }) = answer.ok()? else {
+            return None;
+        };
+        let unit = home.signs.into_iter().next().unwrap_or(home.currency);
+        Some((number.parse::<f64>().ok()? / MANY, unit))
+    }
+}
+
 impl WorkspaceSearch {
     /// Run on the window's worker. Drop the future on edit. Only a
     /// complete conversion may cause a refresh, never a partial prefix.

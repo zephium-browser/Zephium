@@ -6,6 +6,7 @@ import time
 
 import check_quit
 import check_windows
+import start_app
 
 QUIT = ("nothing", "one", "twelve", "loading", "download", "early")
 STEPS = {
@@ -63,8 +64,20 @@ def fixtures(site, world):
                     <script>
                     let count = 0;
                     async function ask() {
-                      if (!count && await Notification.requestPermission() !== 'granted') {
-                        document.title = 'Refused'; return;
+                      if (!count) {
+                        const state = [document.hasFocus(), navigator.userActivation.isActive,
+                                       !document.hidden, document.readyState === 'complete'].map(Number).join('');
+                        try {
+                          const request = Notification.requestPermission();
+                          document.title = 'Request ' + state;
+                          const answer = await request;
+                          if (answer !== 'granted') {
+                            document.title = (answer === 'denied' ? 'Denied ' : 'Default ') + state;
+                            return;
+                          }
+                        } catch {
+                          document.title = 'Exception ' + state; return;
+                        }
                       }
                       const n = ++count;
                       if (n === 1) {
@@ -122,7 +135,7 @@ def reopen(binary, out, env, root, paused=False):
     import threading
     import quit_windows
 
-    command = [binary, "--temporary", "--check-app"]
+    command = start_app.command(binary, "--temporary", "--check-app")
     address = f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/window"
     wake = threading.Event()
     lock = root / ".store-lock"
@@ -311,7 +324,7 @@ def erase_launch(binary, env, world, fault=None):
         return {hwnd for hwnd, _, name, shown in quit_windows.window_rows(app.pid)
                 if shown and name == "GpuiFast::Window"}
 
-    with quit_windows.tree([binary, "--temporary", "--check-app"], env) as (app, active):
+    with quit_windows.tree(start_app.command(binary, "--temporary", "--check-app"), env) as (app, active):
         reader = threading.Thread(target=read, args=(app.stdout,), daemon=True)
         reader.start()
         deadline = clock() + 150
@@ -469,7 +482,7 @@ def ready(binary, env, world):
     import threading
     import quit_windows
 
-    command = [binary, "--temporary", "--check-app"]
+    command = start_app.command(binary, "--temporary", "--check-app")
     address = f"http://127.0.0.1:{env['ZEPHIUM_CHECK_PORT']}/link"
     expected = ["resident-page", "resident-open", "resident-quit"]
     for part in ("ready", "ready-off"):
@@ -492,7 +505,7 @@ def ready(binary, env, world):
                         return False
                     print("PASS resident alone", what, flush=True)
                     if what == "resident-open":
-                        with quit_windows.tree([binary, "--temporary", address], env) as (peer, _):
+                        with quit_windows.tree(start_app.command(binary, "--temporary", address), env) as (peer, _):
                             peer.communicate(timeout=6)
                             if peer.returncode != 0:
                                 return False
@@ -534,9 +547,15 @@ def ready(binary, env, world):
 def run(binary, out, part, environment, site):
     erasing = part.startswith("erase-") and part[6:] in ERASURE
     reopening = part in ("reopen", "paused")
-    if not erasing and part not in (*QUIT, *STEPS, "ready") and not reopening:
+    if not erasing and part not in (*QUIT, *STEPS, "ready", "pages") and not reopening:
         raise SystemExit("Unknown native check")
-    with tempfile.TemporaryDirectory(prefix="zn-") as temp:
+    if part == "pages":
+        import check_pages
+        pages = check_pages.Site()
+        directory = pages.directory()
+    else:
+        directory = tempfile.TemporaryDirectory(prefix="zn-")
+    with directory as temp:
         folder = Path(temp).resolve()
         token = secrets.token_hex(16)
         world = check_windows.World(folder, "quiet" + secrets.token_hex(12), token)
@@ -544,11 +563,15 @@ def run(binary, out, part, environment, site):
         quitting = part in QUIT or reopening
         kind = "download" if reopening else part
         local = site if quitting else fixtures(site, world)
+        if part == "pages":
+            local = pages.handler(site, world)
         if reopening:
             local = reopen_site(site)
         with environment(out, quit_kind=kind if quitting else None, site_type=local) as env:
             env.update(ZEPHIUM_BUNDLE_CHECK=token, TMPDIR=f"{folder}/", TMP=temp, TEMP=temp,
                        ZEPHIUM_CHECK_MARK=world.mark)
+            if part == "pages":
+                return check_pages.run(binary, env, pages)
             if erasing:
                 return erase(binary, env, world, part[6:])
             if part == "ready":
@@ -558,7 +581,7 @@ def run(binary, out, part, environment, site):
             if quitting:
                 import quit_windows
                 began = time.monotonic()
-                with quit_windows.tree([binary, "--temporary", "--check-app"], env) as (app, active):
+                with quit_windows.tree(start_app.command(binary, "--temporary", "--check-app"), env) as (app, active):
                     # Check before joining the pipe reader or looking at SQLite.
                     survivors = []
                     result = check_quit.supervise(app, world.root, part, 5, started=began,

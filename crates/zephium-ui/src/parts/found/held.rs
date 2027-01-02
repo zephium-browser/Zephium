@@ -1,14 +1,11 @@
-//! Two things held against each other, one row for each thing that is known
-//! of both. Only where more is better a bar says how much of it there is, as
+//! Things held against each other, one row for each thing that is known of
+//! them. Only where more is better a bar says how much of it there is, as
 //! a bar is read as a judgement.
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{div, App, Div, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window};
 
-use super::sheet::{ground, Shelf, PAD};
-use super::{fit, high, lines, say, site_mark, Scale, Whose};
+use super::{fit, high, lines, say, Scale};
 use crate::parts::answer::rule;
-use crate::parts::Typed as _;
 use crate::tokens::{line, text, ActiveLook, Look, Step};
 
 /// The room over the words of a row, and under them.
@@ -95,89 +92,5 @@ impl RenderOnce for HeldName {
             .border_color(rule(&look))
             .pt(s.at(if self.over { ROOM } else { ROOM + level }))
             .child(say(name, step, 2, look.ink.tertiary, s).max_w(s.at(self.wide)))
-    }
-}
-
-/// What is known of one of the two.
-#[derive(Clone, IntoElement)]
-pub struct Held {
-    pub value: SharedString,
-    /// It is a figure, which is read first.
-    pub amount: bool,
-    /// How much of the best there can be. Nothing where more is not better.
-    pub share: Option<f32>,
-    /// The other one is the same.
-    pub same: bool,
-    /// The page that says so, where there is one.
-    pub whose: Option<Whose>,
-    /// How wide it stands there.
-    pub wide: f32,
-    pub shelf: Shelf,
-    pub scale: Scale,
-}
-
-impl Held {
-    const LINES: usize = 3;
-    const SIGN: f32 = 14.;
-    const APART: f32 = 8.;
-
-    fn step(&self) -> Step {
-        match self.amount {
-            true => text::heading(),
-            false => text::reading(),
-        }
-    }
-
-    fn room(&self) -> f32 {
-        let mark = self.whose.as_ref().map_or(0., |_| Self::SIGN + Self::APART);
-        self.wide - mark
-    }
-
-    pub fn height(&self, cx: &App) -> f32 {
-        let words = lines(&self.value, self.step(), self.room(), Self::LINES, cx);
-        let bar = self.share.map_or(0., |_| NEAR + BAR);
-        2. * ROOM + high(self.step(), words) + bar
-    }
-}
-
-impl RenderOnce for Held {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let look = cx.look();
-        let s = self.scale;
-        let step = self.step();
-        let value = fit(&self.value, step, self.room(), Self::LINES, cx);
-        let near = self.shelf.over || self.shelf.open || self.shelf.focused;
-        let ink = match self.same {
-            true => look.ink.tertiary,
-            false => look.ink.primary,
-        };
-        let mark = self.whose.map(|whose| {
-            let above = f32::from(step.line) / 2. - Self::SIGN / 2.;
-            let mark = site_mark(whose.icon, Self::SIGN, &look, s);
-            div().flex_none().mt(s.at(above)).child(mark)
-        });
-        let behind = div()
-            .absolute()
-            .left(s.at(-PAD))
-            .right(s.at(-PAD))
-            .top(s.at(2.))
-            .bottom(s.at(2.));
-        div()
-            .size_full()
-            .relative()
-            .when(near, |el| {
-                el.child(behind.child(ground(self.shelf, &look, s)))
-            })
-            .child(cell(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(s.at(Self::APART))
-                    .child(say(value, step, Self::LINES, ink, s).figures())
-                    .children(mark),
-                self.share,
-                &look,
-                s,
-            ))
     }
 }

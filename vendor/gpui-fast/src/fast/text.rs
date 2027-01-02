@@ -765,6 +765,17 @@ pub(crate) struct LineShaping {
 }
 
 impl LineShaping {
+    #[cfg(all(windows, feature = "profiler", feature = "test-support"))]
+    pub(crate) fn recent_lines(&self) -> usize {
+        let recent = self.recent.lock();
+        recent
+            .current
+            .values()
+            .chain(recent.old.values())
+            .map(|lines| lines.len())
+            .sum()
+    }
+
     /// How many lines have been shaped, and how long that took, since the last
     /// [`LineShaping::reset`]. A line answered from the cache is not counted,
     /// so this is the text work the cache failed to save.

@@ -67,18 +67,45 @@ impl Shell {
     }
 
     pub(super) fn adds(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let item = |id: &'static str, name: &'static str, sign, pick: fn() -> Pick| {
-            MenuItem::new(id, name)
-                .sign(sign)
-                .on_press(self.on_shell(cx, move |this, window, cx| this.pick(pick(), window, cx)))
+        type Add = fn(&mut Shell, &mut gpui::Window, &mut Context<Shell>);
+        let item = |id: &'static str, name: &'static str, sign, add: Add| {
+            let item = MenuItem::new(id, name).sign(sign);
+            item.on_press(self.on_shell(cx, add))
         };
-        let mut items = vec![item("island-note", "A note", Sign::Note, || {
-            Pick::Note(String::new())
-        })];
+        let written = vec![
+            item("island-note", "Note", Sign::Note, |s, _, _| {
+                s.new_note(String::new())
+            }),
+            item("island-document", "Document", Sign::File, |s, _, _| {
+                s.new_document()
+            }),
+            item("island-table", "Table", Sign::Table, |s, _, _| {
+                s.new_table()
+            }),
+            item("island-task", "Task", Sign::Task, Shell::add_task_here),
+        ];
+        let brought = vec![
+            item(
+                "island-page",
+                "Page or link",
+                Sign::Page,
+                |s, window, cx| s.new_field(window, cx),
+            ),
+            item(
+                "island-file",
+                "Picture or PDF",
+                Sign::Picture,
+                |s, window, cx| s.choose_file(window, cx),
+            ),
+        ];
+        let mut menu = Menu::new("island-add-menu", size::menu_choices())
+            .group(written)
+            .group(brought);
         if !self.store.link.private {
-            items.push(item("island-workflow", "A workflow", Sign::Record, || {
-                Pick::Record
-            }));
+            let record = item("island-workflow", "Workflow", Sign::Record, |s, w, cx| {
+                s.pick(Pick::Record, w, cx)
+            });
+            menu = menu.group(vec![record]);
         }
         Opens::new(
             "island-adds",
@@ -88,20 +115,9 @@ impl Shell {
                     .when(!open, |b| b.help("Add to the canvas").help_above())
                     .on_press(move |window, cx| key(window, cx))
             },
-            Body::Menu(Menu::new("island-add-menu", size::menu_choices()).group(items)),
+            Body::Menu(menu),
         )
         .anchor(Anchor::BottomLeft)
-    }
-
-    /// The field, ready to ask an agent.
-    pub(super) fn asks(&self, cx: &mut Context<Self>) -> Button {
-        Button::icon("island-agent", Sign::Agent, "Ask an agent")
-            .help_above()
-            .on_press(self.on_shell(cx, |this, window, cx| {
-                this.new_field(window, cx);
-                this.field.agent = Some(true);
-                this.suggest(cx);
-            }))
     }
 
     /// The coding agents of this computer, joined to one. It opens the choice
@@ -154,7 +170,10 @@ impl Shell {
 
     /// How near the canvas is, and the ways to see more or less of it.
     pub(super) fn nearness(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let percent = self.projection.percent.clone();
+        let (percent, whole) = (
+            self.projection.percent.clone(),
+            self.whole.read(cx).open.clone(),
+        );
         let shell = cx.weak_entity();
         let item =
             |id: &'static str, name: &'static str, act: fn(&mut Shell, &mut Context<Shell>)| {
@@ -169,6 +188,9 @@ impl Shell {
             item("farther", "Farther", |this, cx| this.zoom_by(0.8, cx))
                 .keys(self.shortcut("zoom.out")),
             item("natural", "100%", |this, cx| {
+                if this.whole.read(cx).is_open() {
+                    return this.leave_covers(this.whole.read(cx).seen(), cx);
+                }
                 this.canvas.update(cx, |canvas, cx| {
                     canvas.glide(Camera::new(canvas.camera().center, 1.), cx)
                 })
@@ -176,9 +198,22 @@ impl Shell {
             item("whole", "Everything", |this, cx| this.show_all(cx))
                 .keys(self.shortcut("zoom.reset")),
         ]);
+        let menu = match self.store.link.private {
+            true => menu,
+            false => menu.group(vec![item("earlier", "As it was before", |this, _| {
+                this.look_back(None)
+            })]),
+        };
         Opens::new(
             "zoom-opens",
-            move |open, key| ZoomTrigger(Zoom { percent, open, key }),
+            move |open, key| {
+                ZoomTrigger(Zoom {
+                    percent,
+                    whole,
+                    open,
+                    key,
+                })
+            },
             Body::Menu(menu),
         )
         .anchor(Anchor::BottomRight)
@@ -198,6 +233,7 @@ impl gpui::RenderOnce for ZoomTrigger {
         let kept = window.use_keyed_state("zoom-kept", cx, |_, cx| {
             cx.new(|_| Zoom {
                 percent: now.percent.clone(),
+                whole: now.whole.clone(),
                 open: now.open,
                 key: now.key.clone(),
             })
@@ -221,6 +257,7 @@ impl gpui::RenderOnce for ZoomTrigger {
 
 struct Zoom {
     percent: gpui::Entity<u16>,
+    whole: gpui::Entity<bool>,
     open: bool,
     key: zephium_ui::parts::Handler,
 }
@@ -228,6 +265,10 @@ struct Zoom {
 impl gpui::Render for Zoom {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let key = self.key.clone();
+        let near = match *self.whole.read(cx) {
+            true => "All".to_owned(),
+            false => format!("{}%", self.percent.read(cx)),
+        };
         div()
             .size_full()
             .flex()
@@ -235,7 +276,7 @@ impl gpui::Render for Zoom {
             .justify_end()
             .pr(space::s2())
             .child(
-                MenuButton::new("zoom", format!("{}%", self.percent.read(cx)))
+                MenuButton::new("zoom", near)
                     .size(ButtonSize::Small)
                     .kind(ButtonKind::Bare)
                     .help("Zoom")

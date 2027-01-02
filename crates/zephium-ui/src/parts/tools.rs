@@ -260,7 +260,7 @@ pub fn ground(sheet: Sheet) -> impl IntoElement {
         |_, _, _| (),
         move |_, _, window, cx| {
             let look = cx.look();
-            // The Windows backdrop already supplies its own tint.
+            // The window already covers the acrylic under the sidebar.
             if !cfg!(windows) || look.sidebar_cover == 1. {
                 sheet.fill(look.fill.card, window);
             }

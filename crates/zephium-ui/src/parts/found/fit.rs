@@ -14,7 +14,7 @@ use crate::tokens::Step;
 /// A sentence that fills less of the place than this leaves too much out.
 const ENOUGH: f32 = 1. / 3.;
 /// Zoomed out, letters stand a little wider than they were measured.
-const SPARE: f32 = 0.985;
+pub(super) const SPARE: f32 = 0.985;
 const KEPT: usize = 512;
 
 type Key = (u64, u32, u32, usize, bool);
@@ -82,7 +82,8 @@ fn fitted(
             out.into()
         }
     };
-    let out = broken(out, step, wide, most, cx);
+    // As it was measured, or a last word that just fits would be cut later.
+    let out = broken(out, step, wide * SPARE, most, cx);
     FITTED.with_borrow_mut(|all| {
         if all.len() >= KEPT {
             all.clear();
@@ -93,12 +94,26 @@ fn fitted(
 }
 
 /// Its lines end where they do at the natural size. However near or far it is
-/// seen from, and on the way there, no word changes its line.
+/// seen from, and on the way there, no word changes its line. None is left
+/// alone on the last one where the others can move up to it.
 fn broken(words: SharedString, step: Step, wide: f32, most: usize, cx: &App) -> SharedString {
     if most == 1 {
         return words;
     }
-    let begins = shaped(&words, step, wide, cx);
+    let begins = |wide: f32| shaped(&words, step, wide, cx);
+    let alone = |begins: &Vec<usize>| {
+        let last = begins.last().map(|at| words[*at..].trim());
+        last.is_some_and(|line| !line.contains(' '))
+    };
+    let mut begins_at = begins(wide);
+    if alone(&begins_at) {
+        let narrower = (1..=6).map(|n| begins(wide * (1. - 0.05 * n as f32)));
+        let mut narrower = narrower.take_while(|b| b.len() == begins_at.len());
+        if let Some(better) = narrower.find(|b| !alone(b)) {
+            begins_at = better;
+        }
+    }
+    let begins = begins_at;
     let mut out = String::with_capacity(words.len() + begins.len());
     let mut from = 0;
     for at in begins {
@@ -116,8 +131,8 @@ fn broken(words: SharedString, step: Step, wide: f32, most: usize, cx: &App) -> 
 }
 
 const GOES_ON: char = '…';
-const LOOSE: [char; 13] = [
-    ' ', ',', ';', ':', '-', '–', '—', '(', '·', '•', '&', '.', '|',
+const LOOSE: [char; 14] = [
+    GOES_ON, ' ', ',', ';', ':', '-', '–', '—', '(', '·', '•', '&', '.', '|',
 ];
 
 /// One word less. False when only one is left.

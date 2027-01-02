@@ -52,9 +52,29 @@ struct Layer {
     has_native_view: bool,
 }
 
+/// The two sides of a window swap, including a rejected frame.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnderlayPhase {
+    /// Drawing has finished and the swap chain is about to present.
+    Before,
+    /// The swap chain accepted the frame.
+    Presented,
+    /// Keep the previous frame's underlay.
+    Failed,
+}
+
+#[cfg(windows)]
+pub(crate) struct UnderlayUpdate {
+    pub generation: u64,
+    pub apply: Box<dyn Fn(UnderlayPhase)>,
+}
+
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
+    #[cfg(windows)]
+    pub(crate) underlay: std::cell::Cell<Option<UnderlayUpdate>>,
     pub(crate) paint_operations: Vec<PaintOperation>,
     pub(crate) primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<usize>,
@@ -79,7 +99,20 @@ pub struct Scene {
 
 #[expect(missing_docs)]
 impl Scene {
+    /// A skipped or rejected frame can be presented again.
+    #[cfg(windows)]
+    pub fn update_underlay(&self, phase: UnderlayPhase) {
+        if let Some(update) = self.underlay.take() {
+            (update.apply)(phase);
+            if phase != UnderlayPhase::Presented {
+                self.underlay.set(Some(update));
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
+        #[cfg(windows)]
+        self.underlay.set(None);
         crate::fast::rounded_clip::clear(self);
         self.paint_operations.clear();
         self.primitive_bounds.clear();
@@ -1228,6 +1261,9 @@ pub struct PaintNativeView {
     /// The color to show where the view has not caught up with these bounds,
     /// or a transparent color for none.
     pub background: Hsla,
+    /// Without this the view is only placed, and whoever painted before it
+    /// opened what is to be seen of it.
+    pub erases: bool,
 }
 
 impl From<PaintNativeView> for Primitive {
@@ -1421,6 +1457,7 @@ mod tests {
             bounds: square(0.),
             content_mask: ContentMask { bounds: square(0.) },
             background: Hsla::default(),
+            erases: true,
         });
         scene.insert_primitive(quad(0.));
         // A quad beside the view shares nothing with it, so it isn't held back.
@@ -1441,6 +1478,7 @@ mod tests {
             bounds: square(x),
             content_mask: ContentMask { bounds: square(x) },
             background: Hsla::default(),
+            erases: true,
         };
         let first_hitbox = HitboxId::placeholder();
         let second_hitbox = first_hitbox.next();

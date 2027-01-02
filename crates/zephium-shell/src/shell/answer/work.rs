@@ -34,7 +34,13 @@ impl AnswerLayer {
                 RunState::Stopped,
                 "Stopped before the answer was ready".into(),
             ),
-            Some(Now::Failed { .. }) => (RunState::Failed, "No answer came of it".into()),
+            Some(Now::Failed { .. }) => {
+                let says = match self.of_blocks.is_some() {
+                    true => "Not all of it came",
+                    false => crate::shell::work::FAILED,
+                };
+                (RunState::Failed, says.into())
+            }
             _ => return None,
         };
         Some(State {
@@ -79,6 +85,7 @@ impl AnswerLayer {
                     site: source.site.clone(),
                     icon: source.icon.clone(),
                     picture: source.picture.clone(),
+                    at_line: false,
                     fate: Fate::Read,
                     found: plan
                         .found

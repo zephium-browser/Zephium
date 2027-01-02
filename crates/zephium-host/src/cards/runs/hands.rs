@@ -19,7 +19,7 @@ use zephium_core::bookmarks::{BookmarkNode, BookmarkReply, BookmarkRequest};
 use zephium_core::notes::{NoteCall, NoteQuery, NoteResponse, NoteSummary};
 use zephium_core::ports::store::{HistoryVisit, Store as _};
 use zephium_core::product::{Date, FieldEntry, FieldTarget, TaskSummary, WorkspaceId};
-use zephium_core::time::TimeQuery;
+use zephium_core::time::{TimeQuery, MAX_REPORT_BUCKETS};
 use zephium_core::work::context::truncate;
 use zephium_product::{Book as Notes, Clock};
 use zephium_store::VisitSpan;
@@ -41,6 +41,7 @@ pub(crate) struct Hands {
     history: HistoryLine,
     bookmarks: (Line<BookmarkAsk>, Feed<crate::bookmarks::BookmarkList>),
     downloads: Feed<crate::downloads::Downloads>,
+    looks: Line<crate::looks::LookAsk>,
     runs: std::sync::Weak<Book>,
     /// What was done lately and can be taken back, the last at the end, and
     /// how many receipts say so.
@@ -52,11 +53,12 @@ impl Hands {
         Self {
             desk: Desk::default(),
             profile: profile.id(),
-            product: profile.product().clone(),
+            product: profile.product().by(zephium_core::product::Author::Chat),
             store: profile.store.clone(),
             history: profile.history.line(),
             bookmarks: (profile.bookmarks.line(), profile.bookmarks.feed()),
             downloads: profile.downloads.feed(),
+            looks: profile.looks.line(),
             runs: Arc::downgrade(&profile.runs),
             done: Mutex::default(),
         }
@@ -70,10 +72,18 @@ impl Hands {
     pub async fn look(&self, key: Key, look: Look) -> Result<Vec<Shown>> {
         let mut shown = vec![];
         for is in &look.read {
-            shown.push(self.whole(key, is).await?);
+            let whole = self.whole(key, is).await;
+            shown.push(whole.unwrap_or_else(|_| unread(is.clone(), false)));
         }
         for shelf in &look.at {
-            let (rows, all) = self.shelf(key, *shelf, &look).await?;
+            // One that cannot be read hides none of the others.
+            let missing = |_| {
+                (
+                    vec![plain("It can’t be read right now".into(), String::new())],
+                    1,
+                )
+            };
+            let (rows, all) = self.shelf(key, *shelf, &look).await.unwrap_or_else(missing);
             shown.push(Shown {
                 shelf: Some(*shelf),
                 rows,
@@ -278,7 +288,7 @@ impl Hands {
     }
 
     async fn time(&self, key: Key, days: Option<u16>) -> Result<(Vec<Thing>, usize)> {
-        let days = days.unwrap_or(1).clamp(1, 90);
+        let days = days.unwrap_or(1).clamp(1, MAX_REPORT_BUCKETS as u16);
         let now = jiff::Zoned::now();
         let local = now.timestamp().as_second() + i64::from(now.offset().seconds());
         let report = Clock::Report(
@@ -515,6 +525,21 @@ impl Hands {
             View::Task(task) => Ok(*task),
             _ => Err(Error::Missing),
         }
+    }
+}
+
+/// One that has nothing to read, or can't be read now, hides none of the
+/// others.
+pub(super) fn unread(is: Is, others: bool) -> Shown {
+    let why = match is {
+        Is::Workspace(_) => "Read its pages, each by its id",
+        _ => "It can’t be read right now",
+    };
+    Shown {
+        others,
+        all: 1,
+        rows: vec![thing(is, String::new(), why.into())],
+        ..Shown::default()
     }
 }
 

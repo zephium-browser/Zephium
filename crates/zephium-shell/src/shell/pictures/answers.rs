@@ -35,6 +35,8 @@ pub(super) struct Kept {
     /// What they asked, and what they said on the way.
     theirs: String,
     asks: Option<Asks>,
+    /// The pictures and maps of its blocks.
+    stock: Option<super::blocks::Stock>,
 }
 
 /// How many of its blocks there are while it is written.
@@ -44,6 +46,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     let read = |name: &str| std::fs::read(dir.join(name));
     let blocks: Vec<Block> = serde_json::from_slice(&read("answer.json")?)?;
     let pages: Vec<Source> = serde_json::from_slice(&read("pages.json")?)?;
+    fetched(dir, &pages);
     let mut hits = Vec::new();
     let mut looks = Vec::new();
     let mut sources = Vec::new();
@@ -63,7 +66,11 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         let icon = url
             .as_deref()
             .and_then(media::site)
-            .and_then(|host| s.board.borrow().icons.bundled(&host));
+            .and_then(|host| s.board.borrow().icons.bundled(&host))
+            .or_else(|| {
+                let bytes = read(&format!("{}.mark", i + 1)).ok()?;
+                media::decode(&bytes, 64).map(Arc::new)
+            });
         let picture = read(&format!("{}.img", i + 1))
             .ok()
             .and_then(|bytes| media::decode(&bytes, 960))
@@ -71,13 +78,18 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         if let (Some(url), Some(picture)) = (&url, &picture) {
             looks.push((url.clone(), picture.clone()));
         }
+        // The page as it was at the line that was taken from it.
+        let line = read(&format!("{}.line", i + 1)).ok();
+        let line = line.and_then(|bytes| media::decode(&bytes, 960));
+        let at_line = line.is_some();
         if let Some(url) = &url {
             hits.push(Hit {
                 url: url.clone(),
                 title: title.clone(),
                 site: site.clone(),
                 icon: icon.clone(),
-                picture: picture.clone(),
+                picture: line.map(Arc::new).or_else(|| picture.clone()),
+                at_line,
                 fate: Fate::Read,
                 ..Default::default()
             });
@@ -90,7 +102,8 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             url: url.map(Into::into),
             live: false,
             entered: page.entered,
-            picture: None,
+            // Not all of them are kept at once, and nobody reads one again here.
+            picture,
         });
     }
     let mut threads = Vec::new();
@@ -136,6 +149,23 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             .ok()
             .and_then(|line| String::from_utf8(line).ok())
     };
+    let told: serde_json::Value = match read("made.json") {
+        Ok(made) => serde_json::from_slice(&made)?,
+        Err(_) => serde_json::Value::Null,
+    };
+    let made = super::blocks::made_of("a run", &told)?;
+    let got = serde_json::from_value(told["got"].clone()).unwrap_or_default();
+    let made = answer::Blocks {
+        made,
+        got,
+        planned: vec![],
+        order: serde_json::from_value(told["order"].clone()).unwrap_or_default(),
+        open: told["open"].as_str().unwrap_or_default().to_owned().into(),
+    };
+    let made = (!made.made.is_empty()).then(|| Arc::new(made));
+    let stock = made
+        .as_ref()
+        .map(|made| super::blocks::Stock::of("a run", &made.got, &told));
     let mut layout = Layout::of(&blocks, &pages, &theirs);
     let asks = line("asks.txt").and_then(|asks| {
         let mut lines = asks.lines().map(ToOwned::to_owned);
@@ -149,6 +179,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
     layout.told = told.zip(line("said.txt").map(|said| said.trim().to_owned()));
     Ok(Kept {
         asks,
+        stock,
         name: dir
             .file_name()
             .unwrap_or_default()
@@ -162,6 +193,7 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
             said: None,
             next: None,
             stands: answer::stands_as(layout),
+            made,
             road,
         },
         threads,
@@ -171,6 +203,76 @@ pub(super) fn kept(dir: &Path, s: &Shell) -> anyhow::Result<Kept> {
         pages,
         theirs,
     })
+}
+
+/// What was announced and what of it stood there at first, or halfway.
+fn stage(dir: &Path, state: &str) -> anyhow::Result<Option<answer::Blocks>> {
+    if !matches!(state, "early" | "half" | "broke") {
+        return Ok(None);
+    }
+    let all: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(dir.join("stages.json"))?)?;
+    let some = |v: &serde_json::Value| v["made"].as_array().is_some_and(|m| !m.is_empty());
+    let at = match state {
+        "early" => all.first(),
+        _ => all.iter().find(|v| some(v)),
+    };
+    let Some(at) = at else { return Ok(None) };
+    Ok(Some(answer::Blocks {
+        made: serde_json::from_value(at["made"].clone())?,
+        got: serde_json::from_value(at["got"].clone())?,
+        planned: serde_json::from_value(at["planned"].clone())?,
+        order: serde_json::from_value(at["order"].clone()).unwrap_or_default(),
+        open: SharedString::default(),
+    }))
+}
+
+/// What the pages look like and the marks of their sites, read once as the
+/// product reads them where `ZEPHIUM_FETCH` is set, and kept beside the rest.
+fn fetched(dir: &Path, pages: &[Source]) {
+    if std::env::var_os("ZEPHIUM_FETCH").is_none() {
+        return;
+    }
+    let runs = tokio::runtime::Handle::current();
+    for (i, page) in pages.iter().enumerate() {
+        let url = page.page.as_ref();
+        let Some(url) = url.and_then(|(url, _)| url::Url::parse(url).ok()) else {
+            continue;
+        };
+        let (look, mark) = (format!("{}.img", i + 1), format!("{}.mark", i + 1));
+        let (has_look, has_mark) = (dir.join(&look).exists(), dir.join(&mark).exists());
+        if has_mark {
+            continue;
+        }
+        let read = runs.block_on(async {
+            let reader = zephium_host::cards::public_pictures().await;
+            let wait = std::time::Duration::from_secs(9);
+            let shown = async {
+                if has_look {
+                    return None;
+                }
+                let picture = reader.of_page(&url).await.ok()?;
+                Some(reader.fetch(&picture).await.ok()?.image().bytes.to_vec())
+            };
+            let icon = zephium_search::Picture {
+                url: url.join("/favicon.ico").ok()?,
+                width: None,
+                height: None,
+                shape: None,
+            };
+            let icon = async { Some(reader.fetch(&icon).await.ok()?.image().bytes.to_vec()) };
+            let look = tokio::time::timeout(wait, shown).await.ok().flatten();
+            let icon = tokio::time::timeout(wait, icon).await.ok().flatten();
+            Some((look, icon))
+        });
+        let (shown, icon) = read.unwrap_or_default();
+        let sizes = [&shown, &icon].map(|b| b.as_ref().map_or(0, Vec::len));
+        println!("page {}: {sizes:?} bytes", i + 1);
+        let _ = std::fs::write(dir.join(mark), icon.unwrap_or_default());
+        if let Some(shown) = shown {
+            let _ = std::fs::write(dir.join(look), shown);
+        }
+    }
 }
 
 /// What stands in each of them, worked out as the product does.
@@ -274,6 +376,8 @@ fn offered(road: &RoadView) -> RoadView {
 /// How far a run has come.
 #[derive(Clone, Copy, PartialEq)]
 enum At {
+    /// It knows what to look for, and has opened nothing yet.
+    Begins,
     /// It reads, and has nothing to say yet.
     Reading,
     /// It asks before it opens a site as the person.
@@ -297,11 +401,10 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         // Every other one is still being read.
         for hit in hits.iter_mut().skip(1).step_by(2) {
             hit.fate = Fate::Reading;
+            hit.found = SharedString::default();
         }
     }
-    let read = hits.iter().find(|h| h.fate == Fate::Reading);
-    let read = format!("Reading {}", read.map_or("the pages", |h| h.site.as_ref()));
-    if matches!(at, At::Asking | At::Asks) {
+    if matches!(at, At::Asking | At::Asks | At::Begins) {
         hits.clear();
     }
     let question = QuestionCard {
@@ -316,11 +419,7 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         plan: vec![],
         done: matches!(at, At::Done | At::Works),
     };
-    let doing: SharedString = match at {
-        At::Writing => "Writing the answer".into(),
-        At::Asking => "Waiting for you".into(),
-        _ => read.into(),
-    };
+    let doing: SharedString = answer::short(&kept.view.asked, 40).into();
     let now = match at {
         At::Done | At::Works => Now::Done("The answer is on the canvas".into()),
         At::Failed => Now::Failed {
@@ -373,15 +472,30 @@ fn put(s: &mut Shell, kept: &mut Kept, at: At, w: &mut Window, cx: &mut Context<
         }),
         cx,
     );
-    let said = matches!(at, At::Done | At::Works | At::Writing | At::Cut);
+    // It broke off with some of it standing there.
+    let broke = at == At::Failed && view.made.is_some() && kept.blocks.is_empty();
+    if broke {
+        view.stands = None;
+    }
+    let said = broke || matches!(at, At::Done | At::Works | At::Writing | At::Cut);
     s.show_answer(said.then_some(view), cx);
     if !said {
         // As the product does with a question's first pages.
         s.face_question(Point::new(0., 0.), cx);
     }
-    let looks = kept.looks.clone();
-    s.answer_layer.update(cx, |l, _| l.show_looks(looks));
+    give(s, kept, cx);
     s.quiet(cx);
+}
+
+/// Its pictures. Nobody fetches them again here once they were out of sight.
+fn give(s: &mut Shell, kept: &Kept, cx: &mut gpui::Context<Shell>) {
+    let looks = kept.looks.clone();
+    s.answer_layer.update(cx, |l, cx| {
+        l.show_looks(looks);
+        if let Some((view, stock)) = l.made_view().zip(kept.stock.as_ref()) {
+            view.update(cx, |view, cx| stock.give(view, cx));
+        }
+    });
 }
 
 /// The same beside an open page, in the narrow panel.
@@ -545,6 +659,42 @@ fn goes_on(shots: &mut Shots, kept: &mut Kept, next: &mut Kept) -> anyhow::Resul
     shots.take(&format!("{name}-on-all"))
 }
 
+fn hand(shots: &mut Shots, at: &str) -> anyhow::Result<()> {
+    use gpui::{point, px, MouseButton, PlatformInput};
+    let at_press = at.trim_end_matches('!');
+    let (x, y) = at_press.split_once(',').unwrap_or_default();
+    let position = point(px(x.parse()?), px(y.parse()?));
+    let button = MouseButton::Left;
+    let moves = PlatformInput::MouseMove(gpui::MouseMoveEvent {
+        position,
+        ..Default::default()
+    });
+    let down = PlatformInput::MouseDown(gpui::MouseDownEvent {
+        button,
+        position,
+        click_count: 1,
+        ..Default::default()
+    });
+    let up = PlatformInput::MouseUp(gpui::MouseUpEvent {
+        button,
+        position,
+        click_count: 1,
+        ..Default::default()
+    });
+    let does = match at.ends_with('!') {
+        true => vec![moves, down, up],
+        false => vec![moves],
+    };
+    for event in does {
+        let window = shots.bench.window;
+        shots.bench.cx.update_window(window, |_, w, cx| {
+            w.dispatch_event(event, cx);
+        })?;
+        shots.rest()?;
+    }
+    Ok(())
+}
+
 pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
     let dir = PathBuf::from(std::env::var("ZEPHIUM_ANSWERS").unwrap_or_default());
     let only = std::env::var("ZEPHIUM_ANSWER").unwrap_or_default();
@@ -560,12 +710,21 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
     dirs.sort();
     for dir in dirs {
         let mut kept = shots.bench.read(|s| kept(&dir, s))?;
+        if let Some(made) = stage(&dir, state)? {
+            kept.view.made = Some(Arc::new(made));
+            kept.view.blocks.clear();
+            kept.blocks.clear();
+        }
         let states = [
+            (At::Begins, "begins"),
             (At::Reading, "reading"),
             (At::Asking, "asking"),
             (At::Asks, "asks"),
             (At::Writing, "writing"),
+            (At::Writing, "early"),
+            (At::Writing, "half"),
             (At::Failed, "failed"),
+            (At::Failed, "broke"),
             (At::Stopped, "stopped"),
             (At::Cut, "cut"),
             (At::Works, "works"),
@@ -584,9 +743,13 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
                 .update(|s, w, cx| put(s, &mut kept, at, w, cx))?;
             shots.bench.settle(|_| true, |_| true)?;
             shots.rest()?;
-            if at != At::Asks {
-                shots.bench.update(|s, _, cx| s.face_answer(cx))?;
-            }
+            // The side has folded away by now where the window is narrow.
+            shots.bench.update(|s, _, cx| match at {
+                At::Asks | At::Begins => s.face_question(Point::new(0., 0.), cx),
+                _ => s.face_answer(cx),
+            })?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| give(s, &kept, cx))?;
             // The agent's place is opened beside it, as a person does.
             if std::env::var_os("ZEPHIUM_ASIDE").is_some() {
                 shots.rest()?;
@@ -598,6 +761,49 @@ pub(super) fn answers(shots: &mut Shots) -> anyhow::Result<()> {
                 })?;
             }
             shots.take(&name)?;
+        }
+        if state == "all" {
+            shots
+                .bench
+                .update(|s, w, cx| put(s, &mut kept, At::Done, w, cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| s.show_all(cx))?;
+            shots.rest()?;
+            shots.take(&format!("{}-all", kept.name))?;
+        }
+        // As somebody sees it who goes on to its end.
+        if state == "end" {
+            shots
+                .bench
+                .update(|s, w, cx| put(s, &mut kept, At::Done, w, cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| {
+                let (free, end) = (s.area().free, s.answer_bounds(cx));
+                s.canvas.update(cx, |canvas, cx| {
+                    let now = canvas.camera();
+                    let shown = now.project(end.unwrap_or_default(), s.area().view);
+                    let by = (shown.end().x - free.end().x + 24.) / now.zoom();
+                    let to = Camera::new(now.center + Point::new(by, 0.), now.zoom());
+                    canvas.glide(to, cx);
+                });
+            })?;
+            shots.rest()?;
+            shots.take(&format!("{}-end", kept.name))?;
+        }
+        // With the pointer at "x,y" of the window, pressed there with "x,y!".
+        if state == "hand" {
+            shots
+                .bench
+                .update(|s, w, cx| put(s, &mut kept, At::Done, w, cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| s.face_answer(cx))?;
+            shots.rest()?;
+            shots.bench.update(|s, _, cx| give(s, &kept, cx))?;
+            shots.rest()?;
+            hand(shots, &std::env::var("ZEPHIUM_HAND").unwrap_or_default())?;
+            shots.take(&format!("{}-hand", kept.name))?;
         }
         if state == "comes" {
             comes(shots, &mut kept)?;

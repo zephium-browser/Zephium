@@ -8,7 +8,7 @@ use w::hands::{Do, Is, Look, Shelf, Step};
 
 /// What is said one after the other has a `/` in between, and a `+` before it
 /// where the one before is still being worked on.
-const DAY: [&str; 52] = [
+const DAY: [&str; 68] = [
     "close everything about the trip",
     "open the github pull request",
     "what did I promise Maya",
@@ -61,6 +61,23 @@ const DAY: [&str; 52] = [
     "open wikipedia.org and put a note next to it that says read about lisbon",
     "note that Ana lands at nine",
     "how long is the nile / + and the amazon",
+    // A week of questions that were not made for it.
+    "how long does cooked rice keep in the fridge",
+    "do I need a visa for japan with a polish passport",
+    "iphone 17 or pixel 10? it's for photos of my kids who never stand still",
+    "heat pump or gas boiler for a house from the seventies in poland, which is cheaper to run",
+    "I need a quiet dishwasher, 45 cm wide, under 2000 zł",
+    "running shoes for flat feet, I'm only starting",
+    "two days in gdańsk in january without a car, we like good food and walking",
+    "I can run 3 km. make me a plan to get to 10",
+    "what do I have open for the trip and what is still missing",
+    "which of these brownies and the pull request can I finish today",
+    "make the text on pages bigger",
+    "move the present for maya to saturday morning and tell me what is left today",
+    "bookmark the pull request / no wait, take that back",
+    "will apple stock go up next year, should I buy now",
+    "why did napoleon sell alaska to america",
+    "what does the pull request I have open still need",
 ];
 
 const PAGES: [(&str, &str, &str); 6] = [
@@ -335,6 +352,7 @@ impl Day {
             entry: m.entry.clone(),
             client: meter.clone(),
             page: None,
+            same_house: m.same_house,
         };
         let lead = LeadModel {
             page: self
@@ -353,6 +371,9 @@ impl Day {
         let service = product.runs(Arc::new(host));
         let last = self.last.borrow().clone();
         let request = Request {
+            spoken: false,
+            does: false,
+            picked: None,
             words: words.into(),
             typed: true,
             selected: last.iter().map(|(_, said)| said.clone()).collect(),

@@ -15,7 +15,8 @@ use crate::owner;
 mod library;
 mod services;
 pub use crate::settings::SettingChange;
-pub use zephium_product::workspace::SkillInfo;
+pub use library::PAGE_WIDE;
+pub use zephium_product::{workspace::SkillInfo, SkillEdit};
 #[derive(Default)]
 pub struct Prompts {
     pub revision: u64,
@@ -28,7 +29,8 @@ pub use zephium_webext_macos::SystemNotice;
 mod toast;
 pub(crate) use pages::AppViews;
 pub use pages::{
-    Child, MainThread, PageEvent, PageHandle, PageState, PagesView, PictureBytes, Pointed,
+    AtLine, Child, MainThread, PageEvent, PageHandle, PagePointed, PagePointedKind, PageState,
+    PagesView, PictureBytes, Pointed,
 };
 pub use runs::{RunAsk, RunsView};
 #[cfg(windows)]
@@ -58,6 +60,7 @@ pub struct Feeds {
     pub levels: Feed<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub lists: Feed<Option<crate::sites::Lists>>,
     pub sites: Feed<owner::State<crate::sites::SiteState>>,
+    pub looks: Feed<owner::State<crate::looks::LookState>>,
     pub extensions: Feed<owner::State<crate::extensions::Extensions>>,
     pub downloads: Feed<owner::State<crate::downloads::Downloads>>,
     pub credentials: Feed<crate::credentials::Credentials>,
@@ -87,6 +90,8 @@ pub struct Places {
     pub space: SpaceId,
     pub spaces: Vec<Space>,
     pub active: Vec<WorkspaceRow>,
+    /// The days before today, the newest first.
+    pub days: Arc<[zephium_core::product::PastDay]>,
     pub visits: Arc<BTreeMap<WorkspaceId, i64>>,
     pub removed_space: Option<(SpaceId, Revision, String)>,
     pub removed_workspace: Option<WorkspaceId>,
@@ -128,6 +133,8 @@ pub struct ShownWorkspace {
 #[derive(Clone, PartialEq, Eq)]
 pub struct WorkspaceRow {
     pub site: Option<String>,
+    pub page: Option<String>,
+    pub found: Option<CardId>,
     /// What its first pages are called.
     pub pages: Vec<Arc<str>>,
     pub opened_ms: Option<i64>,
@@ -142,6 +149,8 @@ impl From<&Workspace> for WorkspaceRow {
     fn from(w: &Workspace) -> Self {
         Self {
             site: w.site.clone(),
+            page: w.page.clone(),
+            found: w.found,
             pages: w.pages.clone(),
             opened_ms: w.opened_ms,
             id: w.id,
@@ -160,6 +169,14 @@ pub struct Attention {
     pub tasks: IndexMap<ResourceId, (Task, Option<(WorkspaceId, String)>)>,
     pub spaces: IndexMap<ResourceId, (SpaceId, String)>,
     pub outcomes: IndexMap<ResourceId, RunOutcome>,
+    /// The same of those that were looked at, as far back as is shown.
+    pub past: IndexMap<ResourceId, RunOutcome>,
+    /// What runs anywhere in this profile wait for the person to say.
+    pub asked: IndexMap<ResourceId, (runs::Key, runs::Asks)>,
+    /// What coding agents wait for, in a line. It is allowed where they work.
+    pub wants: IndexMap<ResourceId, String>,
+    /// Runs that stopped by themselves, and why.
+    pub failed: IndexMap<ResourceId, String>,
     pub facts: IndexMap<ResourceId, (Knowledge, Option<WorkspaceId>)>,
     pub workflows: IndexMap<ResourceId, Workflow>,
     /// What agents would like to remember or watch, waiting for the person.
@@ -185,6 +202,8 @@ pub struct CanvasView {
     app_views: Arc<BTreeMap<CardId, Card>>,
     visible: Option<Arc<std::collections::BTreeSet<CardId>>>,
     pub groups: Arc<Vec<Group>>,
+    /// When somebody was last at a row, as it was when this opened.
+    pub used: Arc<BTreeMap<zephium_core::product::GroupId, i64>>,
     pub connections: Arc<Vec<(CardId, CardId)>>,
     pub positions: Arc<BTreeMap<CardId, (ItemId, PagePosition)>>,
     pub addresses: Arc<BTreeMap<CardId, String>>,
@@ -200,6 +219,10 @@ pub struct CanvasView {
     pub searches: Arc<BTreeMap<CardId, Arc<zephium_search::Subject>>>,
 }
 impl CanvasView {
+    /// Whether this card went to another workspace from here.
+    pub fn went(&self, card: CardId) -> bool {
+        self.moved.contains_key(&card)
+    }
     pub fn search(&self, card: CardId) -> Option<crate::cards::SearchView<'_>> {
         Some(crate::cards::SearchView {
             card,
@@ -248,6 +271,8 @@ pub enum Ask {
     Set(SettingChange),
     ResetSiteZoom(zephium_core::zoom::SavedLevel),
     Site(crate::sites::SiteAsk),
+    /// How a site looks to them.
+    Look(crate::looks::LookAsk),
     Extension(crate::extensions::ExtensionAsk),
     Download(crate::downloads::DownloadAsk),
     CheckUpdates,
@@ -275,11 +300,14 @@ pub enum Ask {
     Compare([CardId; 2], bool),
     /// Issued cards whose full content the window currently needs.
     Visible(Vec<CardId>),
-    DropText(String, Bounds),
+    /// Words or an address let go there, and the page they were taken out of.
+    DropText(String, Bounds, Option<CardId>),
     Note {
         note: Option<ResourceId>,
         text: ropey::Rope,
     },
+    /// A new note as large as a page.
+    Paper(String),
     AddTask {
         answer: CardId,
         title: String,
@@ -294,8 +322,9 @@ pub enum Ask {
     Draft(FieldPlace, String),
     Position(ItemId, String, PagePosition),
     Place(Vec<(CardId, Bounds)>),
-    /// A note takes the room its words need, which is no step to undo.
-    Grow(CardId, u16),
+    /// A note takes the room its words need, and a coding agent the one it
+    /// was given. Neither is a place somebody chose, or a step to undo.
+    Grow(CardId, (u16, u16)),
     /// Pages of other workspaces move into the open one, which takes this
     /// name if it has none.
     TakeIn(Vec<(WorkspaceId, CardId)>, String),
@@ -303,6 +332,16 @@ pub enum Ask {
     Reopen(CardId, Revision),
     Remove(Vec<CardId>),
     Undo,
+    /// Does again what was taken back last.
+    Redo,
+    /// The canvas becomes what it was at this time.
+    GoBackTo(i64),
+    /// How this canvas was then, or when they left it last. Nothing changes.
+    AsItWas(Option<i64>),
+    /// Somebody opened the row this card is in, so it stays open.
+    Used(CardId),
+    /// Takes back what this run did here.
+    TakeBackRun(ResourceId),
     /// Takes back one closing of these cards, whatever happened since.
     BringBack(Vec<CardId>),
     Visit(CardId, Revision),
@@ -318,7 +357,7 @@ pub enum Ask {
     RemoveSpace(SpaceId),
     RestoreSpace(SpaceId, Revision),
     NewSpace(String),
-    Media(String, Vec<u8>, (i32, i32)),
+    Media(String, Vec<u8>, (i32, i32), Option<CardId>),
     Document(std::path::PathBuf, (i32, i32), Option<CardId>),
     External(crate::launch::Target),
     Peek(WorkspaceId),
@@ -389,6 +428,7 @@ pub struct Done {
     pub card: Option<CardId>,
     pub workspace: Option<WorkspaceId>,
     pub preview: Option<Box<Canvas>>,
+    pub earlier: Option<Box<zephium_core::product::Earlier>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -443,6 +483,7 @@ pub struct Frame {
     pub levels: Arc<owner::State<Vec<zephium_core::zoom::SavedLevel>>>,
     pub lists: Arc<Option<crate::sites::Lists>>,
     pub sites: Arc<owner::State<crate::sites::SiteState>>,
+    pub looks: Arc<owner::State<crate::looks::LookState>>,
     pub extensions: Arc<owner::State<crate::extensions::Extensions>>,
     pub downloads: Arc<owner::State<crate::downloads::Downloads>>,
     pub credentials: Arc<crate::credentials::Credentials>,
@@ -474,10 +515,15 @@ impl Drop for Slot {
 pub struct Window {
     sealed: bool,
     export_store: std::sync::Weak<zephium_store::SqliteStore>,
+    aside: library::Aside,
     downloaded: std::sync::Weak<crate::downloads::Library>,
     slot: u8,
     credentials: std::sync::Weak<crate::credentials::CredentialOwner>,
     passwords: owner::Line<crate::passwords::PasswordAsk>,
+    looks: (
+        owner::Line<crate::looks::LookAsk>,
+        owner::Feed<crate::looks::LookState>,
+    ),
     system: crate::passwords::System,
     runs: Arc<runs::Book>,
     searches: std::sync::Weak<crate::cards::Searches>,
@@ -753,7 +799,9 @@ impl Window {
                     | Ask::Position(..)
                     | Ask::Draft(..)
                     | Ask::Download(_)
+                    | Ask::Look(_)
                     | Ask::Note { .. }
+                    | Ask::Paper(_)
                     | Ask::DropText(..)
                     | Ask::ReorderRows(..)
                     | Ask::RenameRow(..)
@@ -762,6 +810,7 @@ impl Window {
                     | Ask::Grow(..)
                     | Ask::Remove(_)
                     | Ask::Undo
+                    | Ask::Redo
                     | Ask::BringBack(_)
                     | Ask::Enter(_)
                     | Ask::Today(_)
@@ -988,7 +1037,7 @@ impl Window {
     }
     pub fn edit_skills(
         &self,
-        add: Option<(String, String, String)>,
+        edit: Option<SkillEdit>,
     ) -> impl Future<Output = Result<Vec<SkillInfo>>> + Send + 'static + use<> {
         let service = self.service.clone();
         let scope = self.issued.canvas.scope;
@@ -997,7 +1046,7 @@ impl Window {
             if !allowed {
                 return Err(Error::Missing);
             }
-            service.skills(scope, add).await
+            service.skills(scope, edit).await
         }
     }
 
@@ -1005,9 +1054,10 @@ impl Window {
     pub fn outcome_picture(
         &self,
         run: ResourceId,
-    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static {
+    ) -> impl Future<Output = Result<Vec<u8>>> + Send + 'static + use<> {
         let attention = &self.issued.attention;
-        let picture = attention.outcomes.get(&run).and_then(|row| row.picture);
+        let came = attention.outcomes.get(&run).or(attention.past.get(&run));
+        let picture = came.and_then(|row| row.picture);
         let space = attention.spaces.get(&run).map(|row| row.0);
         let allowed =
             crate::door::window_scope(self.queue.id, self.issued.window, picture.is_some());
@@ -1050,13 +1100,21 @@ impl Window {
         id: CardId,
     ) -> impl Future<Output = Result<Content>> + Send + 'static + use<> {
         let canvas = &self.issued.canvas;
+        let card = canvas.card(id).or_else(|| canvas.run_cards.get(&id));
+        let run = card.and_then(|c| match c.kind {
+            CardKind::AgentSession(run) | CardKind::Answer(run) => Some(run),
+            _ => None,
+        });
         let resource = canvas.card(id).and_then(|c| match c.kind {
             CardKind::Note(id) | CardKind::Image(id) => Some(id),
             CardKind::Piece(_) => canvas.pieces.get(&id).map(|p| p.picture),
             _ => None,
         });
-        let allowed =
-            crate::door::window_scope(self.queue.id, self.issued.window, resource.is_some());
+        let allowed = crate::door::window_scope(
+            self.queue.id,
+            self.issued.window,
+            resource.or(run).is_some(),
+        );
         let text = resource.and_then(|id| self.unsaved_text(id));
         let file = !self.private
             && canvas
@@ -1069,6 +1127,13 @@ impl Window {
         async move {
             if !allowed {
                 return Err(Error::Missing);
+            }
+            if let Some(run) = run {
+                let read = service.read(scope, Query::RunSays(run)).await?;
+                let View::RunSays(says) = read else {
+                    return Err(Error::Missing);
+                };
+                return Ok(Content::Run(says));
             }
             if let Some(text) = text {
                 return Ok(Content::Note(text.to_string().into()));
@@ -1111,6 +1176,8 @@ impl Window {
 }
 pub enum Content {
     Note(Arc<str>),
+    /// What a run came to, or what it waits to hear.
+    Run(zephium_core::product::RunSays),
     Media(Arc<[u8]>),
 }
 #[derive(Clone)]

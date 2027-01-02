@@ -41,7 +41,8 @@ impl Shell {
     /// What the field looks for something to compare with.
     pub(in crate::shell) fn compared(&self, cx: &gpui::App) -> Option<gpui::SharedString> {
         let card = self.field.against?;
-        let (name, _) = self.search.read(cx).at_a_glance(card)?;
+        let layer = self.search_of(card, cx)?;
+        let (name, _) = layer.read(cx).at_a_glance()?;
         Some(name)
     }
 
@@ -62,9 +63,8 @@ impl Shell {
 
     /// The answers that can stand beside it, and a search for `words`.
     pub(in crate::shell) fn offer_against(&mut self, words: &str, cx: &gpui::App) -> Vec<Row> {
-        let layer = self.search.read(cx);
         let card = self.field.against;
-        let there = layer.comparable().into_iter();
+        let there = self.comparable(cx).into_iter();
         let asked = words.to_lowercase();
         let found = there
             .filter(|(id, name, _)| Some(*id) != card && name.to_lowercase().contains(&asked))

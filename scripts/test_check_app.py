@@ -18,6 +18,7 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 quit_check = check.check_quit
 import check_native
+import start_app
 
 
 class Native(unittest.TestCase):
@@ -165,6 +166,15 @@ class Log(unittest.TestCase):
             for log, status in ((own + "PASS failed\n" + ends, 0), (own + ends, 1), (own * 2 + "PASS failed\n" + ends, 1)):
                 self.assertEqual(check.report(Path(out), log, 0, {}, None, camera=False), status)
 
+    def test_a_page_nobody_answers_for_is_asked_for_twice_at_most(self):
+        own = ("view-create: WebKit navigation failure stage=provisional domain=NSURLErrorDomain code=-1004\n"
+               "view-create: provisional first-load navigation failed before commit\n")
+        with tempfile.TemporaryDirectory() as out, patch.dict(
+                check.os.environ, {"ZEPHIUM_CHECK_ONLY": "across"}, clear=True), patch("builtins.print"):
+            ends = "".join(f"PASS {step}\n" for step in check.required_steps("across"))
+            for times, status in ((1, 0), (2, 0), (3, 1)):
+                self.assertEqual(check.report(Path(out), own * times + ends, 0, {}, None, camera=False), status)
+
     def test_a_long_line_leaves_the_next_one_whole(self):
         for length in (0, 505, 506, 507, 600, 5000):
             for end in (b"\n", b"\r\n", b""):
@@ -261,7 +271,7 @@ class Quit(unittest.TestCase):
         profiles = []
 
         def fixture(cmd, **kwargs):
-            self.assertEqual(cmd, ["fixture", "--temporary", "--check-app"])
+            self.assertEqual(cmd, start_app.command("fixture", "--temporary", "--check-app"))
             env = kwargs["env"]
             self.assertNotIn("ZEPHIUM_MODEL_ORIGIN", env)
             self.assertNotIn("ZEPHIUM_CHECK_PART", env)
@@ -317,7 +327,7 @@ print("PASS clean quit")
         seen = []
 
         def fixture(cmd, **kwargs):
-            self.assertEqual(cmd, ["fixture", "--temporary", "--check-app"])
+            self.assertEqual(cmd, start_app.command("fixture", "--temporary", "--check-app"))
             env = kwargs["env"]
             token = env["ZEPHIUM_BUNDLE_CHECK"]
             self.assertRegex(token, "^[a-f0-9]{32}$")

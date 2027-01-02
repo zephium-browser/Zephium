@@ -11,6 +11,8 @@ use super::*;
 use crate::model as m;
 use crate::pages::runs;
 use crate::shell::answer;
+use crate::shell::connect::agent::{Whose, With};
+use crate::shell::conversation::ask::How;
 
 pub(in crate::shell) struct Talk {
     pub(in crate::shell) input: Entity<TextareaState>,
@@ -216,7 +218,7 @@ impl Shell {
     /// field.
     pub(in crate::shell) fn submit_talk(
         &mut self,
-        spoken: Option<String>,
+        said: Option<(String, Whose)>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -225,8 +227,11 @@ impl Shell {
         };
         let Some(talk) = &self.front.talk else { return };
         let compare = talk.compare;
-        let typed = spoken.is_none();
-        let words = spoken.unwrap_or_else(|| talk.input.read(cx).value().trim().to_owned());
+        let typed = said.is_none();
+        let (words, whose) = said.unwrap_or_else(|| {
+            let words = talk.input.read(cx).value().trim().to_owned();
+            (words, Whose::Typed)
+        });
         if let Some(condition) = crate::shell::watch::request(&words) {
             if typed {
                 self.sent_here(w, cx);
@@ -283,11 +288,29 @@ impl Shell {
         {
             selected[0].quote = Some(marked.to_string());
         }
+        let meant = std::mem::take(&mut self.voice.meant);
+        if let Some(quote) = meant.quote {
+            selected[0].quote = Some(quote);
+        }
         self.dialogue.update(cx, |d, _| d.go_on());
+        // What a conversation made of their words is not what they asked for
+        // there by a press.
+        let how = self.companion.how.clone().filter(|_| whose != Whose::Put);
+        let picked = match &how {
+            Some(How::Piece { page, is, .. }) if *page == id => Some(is.clone()),
+            _ => meant.picked,
+        };
+        let with = With {
+            selected,
+            whose,
+            aside: true,
+            does: matches!(how, Some(How::Look | How::Do)),
+            picked,
+        };
         if typed {
             self.sent_here(w, cx);
         }
-        self.begin_agent(words, None, (selected, typed, true), w, cx);
+        self.begin_agent(words, None, with, w, cx);
     }
 
     /// Beside a page the note opens in the sidebar, and the page stays.

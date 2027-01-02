@@ -11,7 +11,7 @@ use std::{
     thread::JoinHandle,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2Controller, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
 };
 use windows::Win32::System::Com::IStream;
 use wry::WebViewExtWindows;
@@ -49,6 +49,10 @@ type Completion = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 type LocalCompletion = Box<dyn FnOnce(Option<Vec<u8>>)>;
 
 pub(crate) fn capture_background(view: &wry::WebView, scroll_y: i32, done: Completion) {
+    if !super::preview::ready(&view.controller()) {
+        done(None);
+        return;
+    }
     background(view, [0, scroll_y], [960, 640], 0.5, 80 * 1024, 65, done);
 }
 
@@ -114,7 +118,7 @@ pub(crate) fn capture_results(
         return None;
     }
     ResultsCapture::start(
-        visibility(controller),
+        super::preview::offscreen(&controller),
         Box::new(move |bytes| done(bytes.map(crate::ResultsFrame::Jpeg))),
         |finish| {
             background(
@@ -285,22 +289,21 @@ pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
         }
         Ok(())
     }));
-    let mut visible = windows_core::BOOL::default();
-    if (unsafe { view.controller().IsVisible(&mut visible) }.is_err()
-        || !visible.as_bool()
-        || unsafe {
-            view.webview().CapturePreview(
-                if screen {
-                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG
-                } else {
-                    COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG
-                },
-                &stream,
-                &handler,
-            )
-        }
-        .is_err())
-        && let Some((done, _, _)) = pending.borrow_mut().take()
+    let format = if screen {
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG
+    } else {
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG
+    };
+    if !super::preview::capture(
+        &view.controller(),
+        &view.webview(),
+        format,
+        &stream,
+        handler,
+        Some(std::time::Duration::from_secs(2)),
+        #[cfg(all(debug_assertions, feature = "measure", feature = "check-app"))]
+        if screen { "begin-screen" } else { "begin-tab" },
+    ) && let Some((done, _, _)) = pending.borrow_mut().take()
     {
         done(None);
     }
@@ -309,11 +312,6 @@ pub(crate) fn capture(view: &wry::WebView, screen: bool, done: Completion) {
 /// Lets a page with no place on screen paint until this is dropped. Its
 /// window stays hidden, so nothing appears.
 struct PaintsHidden<F: Fn(bool) -> bool>(F);
-
-fn visibility(controller: ICoreWebView2Controller) -> impl Fn(bool) -> bool {
-    // SAFETY: the controller stays on this apartment. A closed one returns an error.
-    move |visible| unsafe { controller.SetIsVisible(visible) }.is_ok()
-}
 
 impl<F: Fn(bool) -> bool> PaintsHidden<F> {
     fn new(set_visible: F) -> Option<Self> {
@@ -333,6 +331,7 @@ pub(crate) fn capture_piece(
     view: &wry::WebView,
     clip: crate::workflow::Clip,
     background: bool,
+    #[cfg(all(debug_assertions, feature = "measure"))] last_show: &Cell<Option<&'static str>>,
     done: Completion,
 ) {
     use base64::Engine;
@@ -340,13 +339,19 @@ pub(crate) fn capture_piece(
     let params=serde_json::json!({"format":"png","fromSurface":true,"captureBeyondViewport":true,
         "clip":{"x":clip.x+clip.scroll_x,"y":clip.y+clip.scroll_y,"width":clip.width,"height":clip.height,"scale":1}}).to_string();
     let painting = if background {
-        let Some(painting) = PaintsHidden::new(visibility(view.controller())) else {
+        let Some(painting) = PaintsHidden::new(super::preview::offscreen(&view.controller()))
+        else {
             done(None);
             return;
         };
+        #[cfg(all(debug_assertions, feature = "measure"))]
+        last_show.set(Some("workflow-picture"));
         Some(painting)
-    } else {
+    } else if super::preview::ready(&view.controller()) {
         None
+    } else {
+        done(None);
+        return;
     };
     let pending = Rc::new(RefCell::new(Some((done, painting))));
     let callback = pending.clone();

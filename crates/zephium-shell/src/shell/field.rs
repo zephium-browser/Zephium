@@ -7,7 +7,9 @@ mod find;
 mod glance;
 mod local;
 pub(super) mod models;
+pub(super) use models::level;
 mod quick;
+mod room;
 mod sites;
 
 use std::collections::VecDeque;
@@ -17,13 +19,15 @@ use gpui::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyDownEvent, SharedString,
     Subscription, Window,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, TextareaState};
 use zephium_core::product::{FieldPlace, MAX_FIELD_DRAFTS};
 use zephium_ui::movement::{Opening, Spring};
+use zephium_ui::parts::field::under::Glances;
 use zephium_ui::parts::Lead;
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::motion;
 
+use super::connect::agent::{Whose, With};
 use super::search::Mode;
 use super::typing::Lands;
 use super::{Place, SearchAsked, Shell};
@@ -94,8 +98,11 @@ struct Draft {
     reversed: bool,
 }
 
+/// The most lines of a question that are seen at once.
+const LINES: usize = 8;
+
 pub struct FieldState {
-    pub input: Entity<InputState>,
+    pub input: Entity<TextareaState>,
     pub target: Target,
     pub rows: Vec<Row>,
     reader: Option<(
@@ -129,10 +136,21 @@ pub struct FieldState {
     pub folded: bool,
     /// How far the field is open.
     opening: Opening,
+    /// How far the two one can turn to are out under it while it is closed.
+    out: Option<Opening>,
+    /// The pointer is at the field, and whether it has been for long enough
+    /// to mean it.
+    pub(super) near: bool,
+    pub(super) meant: bool,
+    turns: Option<gpui::Task<()>>,
     /// What is under the line: how far it has come, how high it is, what it is
     /// and how much of that is seen.
     under: Opening,
     under_tall: Spring,
+    /// How much higher than one line its words are, as they were laid out, and
+    /// how far it has followed them.
+    grown: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
+    tall: Spring,
     shows: draw::Shows,
     came: Opening,
     /// The window's material over a page it opens on, once there was one.
@@ -161,6 +179,8 @@ pub struct FieldState {
     pub(super) attached: Vec<CardId>,
     /// The place at a glance that the keys or the pointer are on.
     glance: Option<usize>,
+    /// How many of them had room.
+    glances: std::cell::Cell<usize>,
     /// Holds everything in the field, its menus too.
     within: FocusHandle,
     /// Where the words in the input were typed.
@@ -175,7 +195,13 @@ pub struct FieldState {
 
 impl FieldState {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>, subs: &mut Vec<Subscription>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(""));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, LINES)
+                .submit_on_enter(true)
+                .soft_wrap(false)
+                .placeholder("")
+        });
         subs.push(cx.subscribe_in(&input, window, Shell::field_event));
         let models = models::Choice::new(window, cx, subs);
         Self {
@@ -197,8 +223,14 @@ impl FieldState {
             agent: None,
             folded: false,
             opening: Opening::field(),
+            out: None,
+            near: false,
+            meant: false,
+            turns: None,
             under: Opening::field(),
             under_tall: Spring::at(0., motion::open()),
+            grown: Default::default(),
+            tall: Spring::at(0., motion::open()),
             shows: draw::Shows::Nothing,
             came: Opening::new(motion::fold(), motion::fold()).opened(),
             #[cfg(target_os = "macos")]
@@ -217,6 +249,7 @@ impl FieldState {
             models,
             attached: Vec::new(),
             glance: None,
+            glances: std::cell::Cell::new(Glances::MANY),
             within: cx.focus_handle(),
             at: None,
             drafts: VecDeque::new(),
@@ -409,7 +442,7 @@ impl Shell {
 
     pub(super) fn field_event(
         &mut self,
-        _: &Entity<InputState>,
+        _: &Entity<TextareaState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -417,6 +450,7 @@ impl Shell {
         match event {
             InputEvent::Change => {
                 self.field.waits = false;
+                self.one_line(window, cx);
                 self.site_typed(window, cx);
                 self.save_field(cx);
                 self.field.folded = false;
@@ -452,6 +486,20 @@ impl Shell {
                 self.suggest(cx);
             }
         }
+    }
+
+    /// What is searched for or opened is one line, whatever was pasted.
+    fn one_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.field.text(cx);
+        if self.agent_first() || !words.contains('\n') {
+            return;
+        }
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let end = words.len();
+        self.field.input.update(cx, |s, cx| {
+            s.set_value(words, window, cx);
+            s.set_selected_range_with_direction(end..end, false, cx);
+        });
     }
 
     fn save_field(&self, cx: &gpui::App) {
@@ -625,6 +673,45 @@ impl Shell {
         self.wait_in_field(window, cx);
     }
 
+    /// The pointer came to the field or left it. What hangs from it at rest
+    /// comes for one that stays, and not for one that crosses it.
+    pub(super) fn point_field(
+        &mut self,
+        at: Option<gpui::Point<gpui::Pixels>>,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let field = self.field_bounds.dilate(zephium_ui::tokens::space::s8());
+        let near = !pressed && at.is_some_and(|at| field.contains(&at));
+        if near == self.field.near {
+            return;
+        }
+        self.field.near = near;
+        let wait = match near {
+            true => motion::near(),
+            false => motion::cool(),
+        };
+        self.field.turns = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |s, cx| {
+                if s.field.meant != s.field.near {
+                    s.field.meant = s.field.near;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Whether the two one can turn to hang out under the closed field: as an
+    /// invitation where nothing stands yet, else only for who comes to it.
+    fn field_invites(&self, cx: &gpui::App) -> bool {
+        let bare = self.cards().is_empty()
+            && self.working.new.is_none()
+            && self.session_layer.read(cx).works.is_empty()
+            && self.answer_layer.read(cx).is_empty();
+        bare || self.field.meant || self.field.waits
+    }
+
     /// In a workspace with nothing in it the keyboard is in the field, as in
     /// a new tab. A private window begins like that.
     pub(super) fn wait_in_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -681,15 +768,16 @@ impl Shell {
             .filter(|_| self.field.begins.is_none())
             .and_then(|id| self.notes.get(&id))
             .map(|v| v.0.clone())
+            && let Some(lands) = note.update(cx, |note, cx| note.writing(window, cx))
         {
-            return note.update(cx, |note, cx| note.writing(window, cx));
+            return lands;
         }
         // Typing on the canvas starts afresh; a draft there is replaced.
         self.new_field(window, cx);
         let field = self.field.input.clone();
         field.update(cx, |s, cx| s.set_value("", window, cx));
         self.save_field(cx);
-        Lands::Line(field)
+        Lands::Lines(field)
     }
 
     /// Says which suggestion the arrows came to. The keyboard stays in the
@@ -870,6 +958,11 @@ impl Shell {
         self.field.against = None;
         self.turn_target(asks, window, cx);
         self.field.agent = Some(asks);
+        // A question goes on below; an address runs out of sight.
+        self.field
+            .input
+            .update(cx, |s, cx| s.set_soft_wrap(asks, window, cx));
+        self.one_line(window, cx);
         self.field.focus(window, cx);
         self.suggest(cx);
         if !asks {
@@ -909,7 +1002,7 @@ impl Shell {
     }
 
     /// Whether the agent is first: the switch stands on Agent.
-    fn agent_first(&self) -> bool {
+    pub(super) fn agent_first(&self) -> bool {
         self.field.agent == Some(true)
             || matches!(
                 self.field.rows.first(),
@@ -1013,7 +1106,7 @@ impl Shell {
                 self.go_back(window, cx);
             }
             if self.field.against.take().is_some_and(|_| !spoken) {
-                self.search.update(cx, |l, _| l.compare_next());
+                self.compare_next(cx);
             }
             self.begin_search(
                 super::search::Search {
@@ -1149,11 +1242,15 @@ impl Shell {
                     // As the piece shows it.
                     self.field.attached = self.comes_along();
                 }
-                let about = self.attached();
-                self.begin_agent(words, None, (about, true, false), window, cx)
+                let with = With {
+                    selected: self.attached(),
+                    whose: Whose::Typed,
+                    ..Default::default()
+                };
+                self.begin_agent(words, None, with, window, cx)
             }
             (Pick::Beside(id), _) => {
-                self.search.update(cx, |l, cx| l.compare(id, cx));
+                self.compare_with(id, cx);
                 self.focus_canvas(window, cx);
             }
             (Pick::Card(id), _) => {
@@ -1285,6 +1382,20 @@ impl Shell {
         }
     }
 
+    /// An arrow goes along what is under the line, and moves in the words
+    /// only where that is meant.
+    fn field_walk(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(keystroke) = gpui::Keystroke::parse(key) else {
+            return;
+        };
+        let pressed = KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        };
+        self.field_key(&pressed, window, cx);
+    }
+
     pub(super) fn field_key(
         &mut self,
         e: &KeyDownEvent,
@@ -1326,6 +1437,10 @@ impl Shell {
         if words.is_empty() && self.glancing(cx) && self.glance_key(key, window, cx) {
             cx.stop_propagation();
             window.prevent_default();
+            return;
+        }
+        // In several lines these go from one to the next.
+        if matches!(key, "up" | "down") && self.agent_first() && self.field.tall.target() > 0. {
             return;
         }
         match key {

@@ -1,16 +1,40 @@
 use super::*;
 use crate::shell::board::spoken;
 use crate::shell::side::NO_TITLE;
+use std::rc::Rc;
 use std::sync::Arc;
-use zephium_host::contract::{CanvasView, Content};
+use zephium_host::contract::{CanvasView, Content, PAGE_WIDE};
 
 impl Shell {
+    #[cfg(all(windows, debug_assertions, feature = "check-app", feature = "measure"))]
+    pub fn measured_canvas_storage(&self, cx: &gpui::App) -> [(&'static str, usize); 9] {
+        let (cards, snapshots) = self.board.borrow().media.picture_bytes();
+        [
+            ("card_image_bytes", cards),
+            ("snapshot_bytes", snapshots),
+            (
+                "answer_image_bytes",
+                self.answer_layer.read(cx).picture_bytes(),
+            ),
+            ("search_image_bytes", self.search.read(cx).picture_bytes()),
+            ("picture_reads", self.reads.len()),
+            ("picture_captures", self.captures.len()),
+            ("picture_decodes", self.decoding.len()),
+            ("waiting_edits", self.waiting_edits.borrow().len()),
+            (
+                "workspace_previews",
+                self.store.previews.values().flatten().count(),
+            ),
+        ]
+    }
+
     pub(super) fn sync(
         &mut self,
         old: Option<&CanvasView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settle_rows(cx);
         let view = self.store.state.canvas.clone();
         let unlaid = view.cards.iter().filter(|c| !self.laid(c));
         let unlaid: std::collections::HashSet<CardId> = unlaid.map(|c| c.id).collect();
@@ -30,7 +54,6 @@ impl Shell {
         }
         self.prune_notices(cx);
         self.link_search(cx);
-        self.keep_answer_clear(cx);
         let mut removed = Vec::new();
         let mut changed = Vec::new();
         let mut refresh = Vec::new();
@@ -52,6 +75,8 @@ impl Shell {
                     self.captures.remove(&c.id);
                     self.decoding.remove(&c.id);
                     board.reveals.remove(&c.id);
+                    board.stood.remove(&c.id);
+                    board.in_use.take_if(|id| *id == c.id);
                     self.notes.remove(&c.id);
                     board.notes.remove(&c.id);
                     board.crashed.remove(&c.id);
@@ -197,20 +222,23 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn ask_visible(&mut self) {
+    pub(super) fn ask_visible(&mut self, cx: &gpui::App) {
         if self.store.link.sealed() {
             return;
         }
         let v = &self.store.state.canvas;
-        // The current map and its visible history are painted outside the
-        // canvas card list. Run boards have no ordinary placement there.
-        let maps = v
-            .cards
-            .iter()
-            .rev()
-            .filter(|c| matches!(c.kind, CardKind::Search(_)))
-            .take(40)
-            .map(|c| c.id);
+        // The searches the view is at or comes near to. Run boards have no
+        // ordinary placement there.
+        let here = self.canvas.read(cx).camera().center;
+        let off = |c: &m::Card| {
+            let at = c.bounds.rect().center();
+            (at.x - here.x).hypot(at.y - here.y)
+        };
+        let searches = v.cards.iter();
+        let searches = searches.filter(|c| matches!(c.kind, CardKind::Search(_)));
+        let mut searches: Vec<_> = searches.map(|c| (off(c), c.id)).collect();
+        searches.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let maps = searches.into_iter().take(40).map(|(_, id)| id);
         let boards = v
             .run_cards
             .values()
@@ -241,7 +269,7 @@ impl Shell {
         let canvas = self.canvas.read(cx);
         if !canvas.manipulating() && !canvas.travelling() {
             self.details_at_rest = None;
-            self.ask_visible();
+            self.ask_visible(cx);
         } else if self.details_at_rest.is_none() {
             self.details_at_rest =
                 Some(cx.observe(&self.canvas, |s, _, cx| s.details_when_still(cx)));
@@ -315,6 +343,16 @@ impl Shell {
             .max(media::PREVIEW)
     }
 
+    /// What is pressed in a note that lies on the canvas.
+    fn note_wants(&mut self, wants: &note::Wants, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shell::places::books::Desk;
+        match wants {
+            note::Wants::Follow(target) => Desk::follow(self, target, window, cx),
+            note::Wants::Tick(id, done) => Desk::tick(self, *id, *done, cx),
+            note::Wants::Say(words) => self.notice(words, cx),
+        }
+    }
+
     /// The card of a note that is written in keeps up with the words.
     fn grow_note(
         &mut self,
@@ -326,6 +364,10 @@ impl Shell {
         let zoom = self.canvas.read(cx).camera().zoom();
         let old = self.store.state.canvas.clone();
         let Some(card) = old.card(id) else { return };
+        // A document is a page, and stays one.
+        if card.bounds.width == zephium_core::product::DOCUMENT.0 {
+            return;
+        }
         // Longer than this it scrolls, and is read in the notes.
         let most = f32::from(card.bounds.width) * 1.6;
         let height = (f32::from(high) / zoom).ceil().min(most) as u16;
@@ -336,7 +378,56 @@ impl Shell {
             height,
             ..card.bounds
         };
-        let ticket = self.enqueue(m::Ask::Grow(id, height));
+        self.grow_card(id, bounds, window, cx);
+    }
+
+    /// The card of a table is as large as the table. One somebody placed only
+    /// grows, and only where the table had room in it before.
+    fn fit_table(
+        &mut self,
+        id: CardId,
+        needs: &note::table::Needs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const MOST: (f32, f32) = (1120., 760.);
+        let old = self.store.state.canvas.clone();
+        let Some(card) = old.card(id) else { return };
+        let (wide, high) = (f32::from(card.bounds.width), f32::from(card.bounds.height));
+        let least = f32::from(zephium_core::product::NOTE_WIDEST) + 12.;
+        let size = needs.size;
+        let (mut to_wide, mut to_high) = (size.width.clamp(least, MOST.0), size.height.min(MOST.1));
+        if self.put_by_hand(card).is_some() {
+            let was = needs.was;
+            let grows = |had: fn(&gpui::Size<f32>) -> f32, now: f32, to: f32| match was {
+                Some(was) if had(&was) <= now => to.max(now),
+                _ => now,
+            };
+            to_wide = grows(|s| s.width, wide, to_wide);
+            to_high = grows(|s| s.height, high, to_high);
+        }
+        if (to_wide, to_high) == (wide, high) {
+            return;
+        }
+        let bounds = m::Bounds {
+            width: to_wide as u16,
+            height: to_high as u16,
+            ..card.bounds
+        };
+        self.grow_card(id, bounds, window, cx);
+    }
+
+    /// It has this size from now on, wherever it stands.
+    pub(crate) fn grow_card(
+        &mut self,
+        id: CardId,
+        bounds: m::Bounds,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = self.store.state.canvas.clone();
+        let ticket = self.enqueue(m::Ask::Grow(id, (bounds.width, bounds.height)));
+        self.store.grows.insert(id, ticket);
         self.store
             .placing
             .insert((old.workspace.id, id), (ticket, bounds));
@@ -387,10 +478,13 @@ impl Shell {
         let Some(url) = self.store.address(id).map(str::to_owned) else {
             return;
         };
-        let read = self.store.link.page_picture(url.clone());
-        let task = cx.spawn(async move |this, cx| {
+        let read = self.store.link.page_picture(url.clone(), PAGE_WIDE);
+        let read = cx.background_executor().spawn(async move {
             // One kept blank before those were refused shows nothing.
-            let picture = read.await.filter(|picture| !media::blank(picture));
+            read.await.and_then(media::page_sizes)
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let picture = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.reads.remove(&id);
                 let mut board = this.board.borrow_mut();
@@ -399,7 +493,6 @@ impl Shell {
                     && still
                     && board.media.picture(id).is_none()
                 {
-                    let picture = media::Snapshot::small(picture);
                     board.media.set_snapshot(id, picture, &this.visible, cx);
                     // One with a question of its site over it is never kept.
                     board.media.set_clear(id, true);
@@ -449,7 +542,7 @@ impl Shell {
             match read.await {
                 Ok(Content::Note(text)) => Some(Loaded::Note(text)),
                 Ok(Content::Media(bytes)) => media::card_image(&bytes, side).map(Loaded::Picture),
-                Err(_) => None,
+                Ok(Content::Run(_)) | Err(_) => None,
             }
         });
         self.reads.insert(
@@ -494,15 +587,20 @@ impl Shell {
                             let replace = this.notes.get(&id).is_none_or(|(view, _)| {
                                 !this.store.state.pending.entries.iter().any(|entry| {
                                     entry.target == zephium_host::contract::Target::Note(note)
-                                }) && view.read(cx).text(cx) != body.as_ref()
+                                }) && view.read(cx).text().to_string().trim_end() != body.trim_end()
                             });
-                            if replace {
-                                let view = cx.new(|cx| NoteView::new(body, window, cx));
+                            let view = this.notes.get(&id).map(|(view, _)| view.clone());
+                            let took = replace
+                                && view.is_some_and(|view| {
+                                    view.update(cx, |view, cx| view.take(&body, window, cx))
+                                });
+                            if replace && !took {
+                                let board = Rc::downgrade(&this.board);
+                                let view = cx.new(|cx| NoteView::new(body, board, cx));
                                 let sub =
-                                    cx.subscribe(&view, move |this, _, e: &note::Edited, cx| {
+                                    cx.subscribe(&view, move |this, view, e: &note::Edited, cx| {
                                         this.reads.remove(&id);
-                                        let blank =
-                                            e.0.len() < 64 && note::is_blank(&e.0.to_string());
+                                        let blank = view.read(cx).is_empty();
                                         if this.fresh_note == Some(id) && !blank {
                                             this.fresh_note = None;
                                         }
@@ -519,7 +617,23 @@ impl Shell {
                                         this.grow_note(id, e.0, window, cx)
                                     },
                                 );
+                                let wants = cx.subscribe_in(
+                                    &view,
+                                    window,
+                                    |this, _, wants: &note::Wants, window, cx| {
+                                        this.note_wants(wants, window, cx)
+                                    },
+                                );
+                                let fits = cx.subscribe_in(
+                                    &view,
+                                    window,
+                                    move |this, _, needs: &note::table::Needs, window, cx| {
+                                        this.fit_table(id, needs, window, cx)
+                                    },
+                                );
+                                let sub = gpui::Subscription::join(sub, fits);
                                 let sub = gpui::Subscription::join(sub, grown);
+                                let sub = gpui::Subscription::join(sub, wants);
                                 this.board
                                     .borrow_mut()
                                     .notes
