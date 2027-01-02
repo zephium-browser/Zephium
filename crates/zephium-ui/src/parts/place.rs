@@ -12,7 +12,8 @@ use gpui::{
 use gpui_component::input::{Input, InputState};
 
 use super::{
-    Button, ButtonKind, Dot, Handler, Held, Pointer, Segment, Segmented, Tone, Touch, Typed,
+    Button, ButtonKind, Dot, Drawing, Handler, Held, Pointer, Segment, Segmented, Tone, Touch,
+    Typed,
 };
 use crate::material::{edge_layer, focus_ring, Edge, Lit, Reach, Relief};
 use crate::sign::{Glyph, Sign};
@@ -659,6 +660,7 @@ impl RenderOnce for PlaceRow {
 /// could stand here now, each in its own outline.
 #[derive(IntoElement)]
 pub struct Empty {
+    drawing: Option<Drawing>,
     name: SharedString,
     about: SharedString,
     offers: Vec<AnyElement>,
@@ -668,11 +670,17 @@ pub struct Empty {
 impl Empty {
     pub fn new(name: impl Into<SharedString>, about: impl Into<SharedString>) -> Self {
         Self {
+            drawing: None,
             name: name.into(),
             about: about.into(),
             offers: Vec::new(),
             action: None,
         }
+    }
+    /// What is seen here before there is anything.
+    pub fn drawing(mut self, drawing: Drawing) -> Self {
+        self.drawing = Some(drawing);
+        self
     }
     /// What could stand here now.
     pub fn offers(mut self, offers: Vec<AnyElement>) -> Self {
@@ -696,6 +704,13 @@ impl RenderOnce for Empty {
             .px(space::s8())
             .pt(space::s16())
             .step(text::body())
+            .children(self.drawing.map(|drawing| {
+                div()
+                    .max_w_full()
+                    .overflow_hidden()
+                    .pb(space::s12())
+                    .child(drawing)
+            }))
             .child(
                 div()
                     .step(text::label())

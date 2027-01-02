@@ -266,6 +266,7 @@ pub struct Look {
     pub accent: Tint,
     /// What falls from the sky, and nothing else.
     pub water: Tint,
+    pub sky: Tint,
     pub code: CodeInks,
     pub map: MapInks,
     /// The ring around what the keyboard is on.
