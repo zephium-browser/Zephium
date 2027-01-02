@@ -389,8 +389,8 @@ impl SealedPrivateDirectory {
         if let Err(error) = chmod {
             let unchanged = verify_core_boundary(&self.core, DirectoryMode::Sealed)
                 .and_then(|()| self.lease.verify_authority());
-            drop(operation);
             return if unchanged.is_ok() {
+                drop(operation);
                 Err(PrivateFsTransitionError::recoverable(error, self))
             } else {
                 Err(PrivateFsTransitionError::terminal(
@@ -425,7 +425,6 @@ impl SealedPrivateDirectory {
             self.lease.verify_authority()
         })();
         if settlement.is_err() {
-            drop(operation);
             return Err(PrivateFsTransitionError::terminal(
                 terminal_settlement_error(&self.lease),
             ));
@@ -526,8 +525,8 @@ impl SealedPrivateDirectory {
         }
         if sync_private_directory(&self.core.handle).is_err() {
             let unchanged = self.precheck_unlocked();
-            drop(operation);
             return if unchanged.is_ok() {
+                drop(operation);
                 Err(PrivateFsTransitionError::recoverable(
                     PrivateFsError::Io,
                     self,
@@ -1072,8 +1071,8 @@ impl PrivateDirectory {
                 return Err(PrivateFsTransitionError::terminal(error));
             }
             let unchanged = self.verify_boundary_unlocked();
-            drop(operation);
             return if unchanged.is_ok() {
+                drop(operation);
                 Err(PrivateFsTransitionError::recoverable(error, self))
             } else {
                 Err(PrivateFsTransitionError::terminal(
@@ -1101,8 +1100,8 @@ impl PrivateDirectory {
         if let Err(error) = chmod {
             let unchanged = verify_core_boundary(&self.core, DirectoryMode::Writable)
                 .and_then(|()| self.lease.verify_authority());
-            drop(operation);
             return if unchanged.is_ok() {
+                drop(operation);
                 Err(PrivateFsTransitionError::recoverable(error, self))
             } else {
                 Err(PrivateFsTransitionError::terminal(
@@ -1137,7 +1136,6 @@ impl PrivateDirectory {
             self.lease.verify_authority()
         })();
         if settlement.is_err() {
-            drop(operation);
             return Err(PrivateFsTransitionError::terminal(
                 terminal_settlement_error(&self.lease),
             ));
