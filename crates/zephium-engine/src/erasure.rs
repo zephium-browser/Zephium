@@ -48,10 +48,7 @@ fn direct_directory_identity(path: &Path) -> io::Result<PathBuf> {
         if !metadata_is_direct_directory(&metadata) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "engine data path has a redirecting/non-directory ancestor: {}",
-                    ancestor.display()
-                ),
+                "engine data path has a redirecting/non-directory ancestor",
             ));
         }
     }
