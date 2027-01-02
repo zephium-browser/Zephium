@@ -7,27 +7,49 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: security-review
-  cancel-in-progress: true
-
 jobs:
   review:
-    name: Review deadlines
+    name: Review deadlines (${{ matrix.ref }})
+    concurrency:
+      group: security-review-${{ github.event_name == 'schedule' && matrix.ref || github.ref_name }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(github.event_name == 'schedule' && '["main","next"]' || '["manual"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       issues: write
     steps:
+      - name: Choose revision
+        id: revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_REF: ${{ matrix.ref }}
+        run: |
+          ref="$GITHUB_REF_NAME"
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            ref="$REVIEW_REF"
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" --jq .object.sha)"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Reviewing $ref at $sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.revision.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
       - run: cargo build --locked -p xtask
 
       - name: Check engine floors and advisory exceptions
         id: check
+        shell: bash
         run: |
           failed=0
           cargo xtask check-engine-floors --strict 2>&1 | tee -a "${RUNNER_TEMP}/review.log" || failed=1
@@ -36,17 +58,20 @@ jobs:
 
       - name: Open or update the review issue
         if: steps.check.outputs.failed == '1'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TITLE: Engine security review due
+          REVIEW_REF: ${{ steps.revision.outputs.ref }}
+          REVIEW_SHA: ${{ steps.revision.outputs.sha }}
         run: |
+          export TITLE="Engine security review due ($REVIEW_REF)"
+          repo="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
           {
-            echo "The weekly security review found expired deadlines:"
+            echo "The security review failed on ${REVIEW_REF} (${REVIEW_SHA})."
             echo
-            sed -nE 's/^::error title=([^:]*)::/- **\1:** /p' "${RUNNER_TEMP}/review.log"
+            sed -nE 's/^::error title=([^:]*)::/- **\1** /p' "${RUNNER_TEMP}/review.log"
             echo
-            echo "Follow docs/security-maintenance.md, then close this issue."
-            echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "Check the [run log](${repo}/actions/runs/${GITHUB_RUN_ID}) and follow the [maintenance guide](${repo}/blob/${REVIEW_SHA}/docs/security-maintenance.md)."
           } > "${RUNNER_TEMP}/issue.md"
           number="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${TITLE}\" in:title" \
             --json number,title --jq "map(select(.title == env.TITLE)) | first | .number // empty")"

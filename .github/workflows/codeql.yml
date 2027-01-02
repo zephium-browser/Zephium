@@ -19,22 +19,25 @@ permissions:
 
 jobs:
   analyze:
-    name: Analyze (${{ matrix.language }})
+    name: Analyze (${{ matrix.language }}, ${{ matrix.revision.ref }})
+    needs: revision
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       security-events: write
     concurrency:
-      group: codeql-${{ matrix.language }}-${{ github.ref }}
+      group: codeql-${{ matrix.language }}-${{ matrix.revision.ref }}
       cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
         language: [actions, javascript-typescript]
+        revision: ${{ fromJSON(needs.revision.outputs.revisions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ matrix.revision.sha }}
           persist-credentials: false
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -44,9 +47,41 @@ jobs:
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
+          ref: ${{ matrix.revision.ref }}
+          sha: ${{ matrix.revision.sha }}
+
+  revision:
+    name: Choose CodeQL revisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      revisions: ${{ steps.revision.outputs.revisions }}
+    steps:
+      - name: Choose revisions
+        id: revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revisions='[]'
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            for branch in main next; do
+              sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha)"
+              [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+              revisions="$(jq -cn --argjson revisions "$revisions" --arg ref "refs/heads/$branch" --arg sha "$sha" '$revisions + [{ref: $ref, sha: $sha}]')"
+            done
+          else
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+            revisions="$(jq -cn --arg ref "$GITHUB_REF" --arg sha "$GITHUB_SHA" '[{ref: $ref, sha: $sha}]')"
+          fi
+          echo "revisions=$revisions" >> "$GITHUB_OUTPUT"
+          jq -r '.[] | "\(.ref) at \(.sha)"' <<< "$revisions" >> "$GITHUB_STEP_SUMMARY"
 
   rust:
-    name: Analyze (rust, ${{ matrix.os }})
+    name: Analyze (rust, ${{ matrix.os }}, ${{ matrix.revision.ref }})
+    needs: revision
     if: ${{ github.event_name != 'push' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -54,15 +89,17 @@ jobs:
       contents: read
       security-events: write
     concurrency:
-      group: codeql-rust-${{ matrix.os }}-${{ github.ref }}
+      group: codeql-rust-${{ matrix.os }}-${{ matrix.revision.ref }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, windows-2025]
+        revision: ${{ fromJSON(needs.revision.outputs.revisions) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ matrix.revision.sha }}
           persist-credentials: false
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
@@ -72,3 +109,5 @@ jobs:
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:rust/os:${{ matrix.os }}
+          ref: ${{ matrix.revision.ref }}
+          sha: ${{ matrix.revision.sha }}
