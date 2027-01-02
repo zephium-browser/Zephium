@@ -731,7 +731,6 @@ numbers! {
         window: Pixels,
         launcher: Pixels,
         launcher_row: Pixels,
-        field_turn: Pixels,
     } + {
         pub fn inner(outer: Pixels, inset: Pixels) -> Pixels {
             (outer - inset).max(gpui::px(2.))
@@ -821,8 +820,7 @@ numbers! {
         field_narrow: Pixels,
         field_least: Pixels,
         glance_least: Pixels,
-        field_piece: (Pixels, Pixels),
-        field_alone: Pixels,
+        field_row: Pixels,
         field_sources: Pixels,
         glance: Pixels,
         launcher: Pixels,

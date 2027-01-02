@@ -29,19 +29,18 @@ pub fn corner() -> Pixels {
     radius::inner(radius::window(), pad())
 }
 
-/// Where that card lies under the field at rest in `settled`, `high` high: as
-/// wide as the piece it hangs from.
+/// Where that card lies under the field at rest in `settled`, `high` high, and
+/// as wide as it.
 pub fn place(settled: &Hang, high: Pixels) -> Bounds<Pixels> {
-    let (line, from) = (settled.bounds(), settled.piece());
-    // One thing alone on the piece makes it too narrow to line up with.
-    let wide = size::field_piece().0.min(line.size.width);
+    let field = settled.sheet();
+    let wide = field.size.width;
     // Under a short line it takes the room at both sides of it.
     let most = settled.well.size.width - space::s12() * 2.;
     let wide = wide.max((size::field_least() * 1.2).min(most).max(Pixels::ZERO));
     let half = wide / 2. + space::s12();
     let (first, last) = (settled.well.left() + half, settled.well.right() - half);
-    let middle = line.center().x.min(last).max(first);
-    let top = from.map_or(line.bottom(), |piece| piece.bottom()) + space::s8();
+    let middle = field.center().x.min(last).max(first);
+    let top = field.bottom() + space::s8();
     Bounds::new(point((middle - wide / 2.).round(), top), area(wide, high))
 }
 
