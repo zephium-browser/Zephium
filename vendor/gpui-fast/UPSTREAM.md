@@ -101,6 +101,11 @@ paint order decides what covers a page on both platforms.
 
 - Background tag 4 draws a phased dot lattice with antialiasing and fading
   intermediate dots. Metal and D3D11 share the existing background layout.
+- `Window::paint_dots` paints an image as a screen of round dots: one dot for
+  each pixel, its alpha the dot's size. It is a polychrome sprite whose
+  `grayscale` field is 2 (`PaddedBool32::DOTS`), so a window full of dots is
+  one primitive and nothing new has to be batched. Keep the field's raw value
+  in the tile fingerprints and both shaders in step.
 - The background of a run of words (`paint_line_background`) has round corners
   of a fifth of its line, for code within a sentence.
 - Short clamped labels that fit as shaped skip per-character truncation.

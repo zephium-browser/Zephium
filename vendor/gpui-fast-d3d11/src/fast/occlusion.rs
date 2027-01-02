@@ -187,7 +187,8 @@ pub(crate) fn is_occluder(quad: &Quad) -> bool {
 /// Whether `sprite` covers its rectangle as its pixels do: drawn at full
 /// opacity with square corners.
 fn is_image_occluder(sprite: &PolychromeSprite) -> bool {
-    sprite.opacity >= 1.0 && square(&sprite.corner_radii)
+    // Dots leave the ground between them free.
+    sprite.opacity >= 1.0 && square(&sprite.corner_radii) && !sprite.grayscale.is_dots()
 }
 
 /// `bounds` within `mask`, its own edges (not the mask's) moved in by
