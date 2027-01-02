@@ -14,8 +14,8 @@ use zephium_ui::tokens::{line, size, space, text, ActiveLook as _};
 pub(super) use self::hour::Hour;
 use self::print::{Calm, Print, Want};
 use super::{blank, canvas_id, Shell};
-use crate::model::{CanvasBounds as _, CardKind};
-use zephium_canvas::model::{Point, Rect};
+use crate::model::{CanvasBounds as _, CardKind, Origin};
+use zephium_canvas::model::{Camera, Point, Rect};
 use zephium_ui::parts::island::Island;
 
 /// How long it takes to rise and to settle, in seconds.
@@ -28,6 +28,8 @@ const SKIES: u32 = 6;
 #[derive(Default)]
 pub(super) struct Sky {
     asked: Option<Want>,
+    /// The canvas was in front when it was last looked at.
+    here: bool,
     making: Option<gpui::Task<()>>,
     /// The hour pictures are taken at. Without one a test has no sky.
     #[cfg(test)]
@@ -153,7 +155,6 @@ impl Shell {
             // Under another place it waits as it is.
             self.sky.asked
         };
-        let from = want.is_none().then(|| self.sky_lands(cx));
         if want.is_some() && want != self.sky.asked {
             self.make_sky(want, cx);
         }
@@ -161,13 +162,18 @@ impl Shell {
             self.sky.making = None;
         }
         self.sky.asked = want;
-        let leaves = want.is_none() && self.board.borrow().sky.as_ref().is_some_and(|l| !l.goes);
-        if leaves {
-            self.grow_first(cx);
+        let here = self.place == super::Place::Canvas;
+        let was_here = std::mem::replace(&mut self.sky.here, here);
+        let stands = |laid: &Laid| !laid.goes;
+        let leaves = want.is_none() && self.board.borrow().sky.as_ref().is_some_and(stands);
+        // Who comes back from a page finds its card where it is.
+        if leaves && here && was_here {
+            self.land_first(cx);
         }
+        let from = leaves.then(|| self.sky_lands(cx));
         let mut board = self.board.borrow_mut();
         let Some(laid) = &mut board.sky else { return };
-        if let Some(from) = from.filter(|_| !laid.goes) {
+        if let Some(from) = from {
             laid.from = from;
         }
         laid.goes = want.is_none();
@@ -234,14 +240,24 @@ impl Shell {
         cx.notify();
     }
 
-    /// The first page comes out of the field it was asked for in.
-    fn grow_first(&self, cx: &mut Context<Self>) {
+    /// The first page comes out of the field it was asked for in and takes the
+    /// middle of the view. Nothing else lies there yet, so the canvas is
+    /// under it at once, a whole number of its dots away.
+    fn land_first(&self, cx: &mut Context<Self>) {
         let [card] = self.cards() else { return };
-        if !matches!(card.kind, CardKind::Page(_)) {
+        if !matches!(card.kind, CardKind::Page(_)) || card.origin != Origin::Field {
             return;
         }
         let (id, area) = (canvas_id(card.id), self.area().view);
+        let middle = card.bounds.rect().center();
         let camera = self.canvas.read(cx).camera();
+        let step = f32::from(size::grid());
+        let whole = |far: f32| (far / step).round() * step;
+        let center = Point::new(
+            camera.center.x + whole(middle.x - camera.center.x),
+            camera.center.y + whole(middle.y - camera.center.y),
+        );
+        let camera = Camera::new(center, camera.zoom());
         let (zero, zoom) = (camera.screen(Default::default(), area), camera.zoom());
         // A little narrower than the field, so that it comes from behind it.
         let (wide, high) = (
@@ -253,7 +269,10 @@ impl Shell {
             origin: Point::new((left - zero.x) / zoom, (area.origin.y - zero.y) / zoom),
             size: Point::new(wide / zoom, high / zoom),
         };
-        self.canvas.update(cx, |c, cx| c.grow(id, from, cx));
+        self.canvas.update(cx, |c, cx| {
+            c.set_camera(camera, cx);
+            c.grow(id, from, cx);
+        });
     }
 
     /// Where what landed lies, in parts of the canvas.

@@ -291,8 +291,7 @@ impl Scene {
         let halo = (0.34 * (-(lit_side - 0.05).max(0.) / 0.045).exp()
             + 0.13 * (-(away / 0.30).powf(1.5)).exp())
             * full;
-        let thin = (h.thin * 0.62 * (0.25 + near))
-            .max(h.strands * (0.08 + 0.26 * hill(away, 0.24) + 0.14 * near));
+        let thin = (h.thin * 0.62 * (0.25 + near)).max(h.strands * (0.08 + 0.12 * near));
         let mut tone = cloud.max((sky + halo + thin * 0.62) * (1. - h.cover));
         let mut color = through(
             rgb(104, 128, 166),
@@ -311,8 +310,13 @@ impl Scene {
             over = here.disc > 0.;
             // The wind draws its strands across it.
             let clear = 1. - (h.strands * 0.95 + h.cover).clamp(0., 1.) * 0.80;
-            let moon = (here.lit.powf(0.72) * 1.1).min(1.)
-                + here.ash * 0.15 * (1. - (here.lit * 3.).min(1.));
+            // The thinner it is, the more the earth lights the rest of it,
+            // and the brighter its edge stands against that.
+            let new = turn.max(0.);
+            let day = (here.lit.powf(0.72 - 0.30 * new) * (1.1 + 0.3 * new)).min(1.);
+            let seas = ((here.ash - 0.28) / 0.60).clamp(0., 1.);
+            let ash = (0.035 + 0.085 * new) + (0.07 + 0.20 * new) * seas;
+            let moon = day + ash * (1. - (here.lit * 3.).min(1.));
             tone =
                 tone * (1. - here.disc) + here.disc * (moon * clear + thin * 0.55 * (1. - clear));
             color = mix(
@@ -327,17 +331,18 @@ impl Scene {
             && away > 0.17
             && h.strands < 0.25
             && h.thin < 0.3;
-        if free && let Some(star) = Self::star(p) {
+        if free && let Some(star) = Self::star(p, turn.max(0.)) {
             return star;
         }
         (color, Self::calmed(p, tone))
     }
 
     /// Many faint ones, few that are bright, and fewer the nearer the horizon.
-    fn star(p: &Place) -> Option<(Color, f32)> {
+    /// The less moon there is, the more of them are seen.
+    fn star(p: &Place, dark: f32) -> Option<(Color, f32)> {
         let way = hill((p.u - 0.16) * 1.1 + (p.v - 0.02) * 0.9 - 0.20, 0.13)
             * ((cloudy(p.u * 9., p.v * 9., 4) - 0.3) * 2.2).clamp(0., 1.);
-        if chance(p.x, p.y, 21) > (0.0034 + 0.020 * way) * p.up.powf(1.5) {
+        if chance(p.x, p.y, 21) > (0.0034 + 0.020 * way) * (1. + dark) * p.up.powf(1.5) {
             return None;
         }
         let bright = chance(p.x, p.y, 22);

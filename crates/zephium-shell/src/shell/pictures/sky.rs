@@ -58,7 +58,9 @@ pub(super) fn lands(shots: &mut Shots) -> anyhow::Result<()> {
             HOURS[3]
         },
     )?;
-    shots.film_every("lands-a", 12, frame())?;
+    shots.film_every("lands-a", 4, frame())?;
+    // Nothing moves before the film goes on.
+    zephium_canvas::clock::hold(Some(zephium_canvas::clock::now()));
     shots.bench.update(|s, _, _| {
         s.enqueue(Ask::Edit(Intent::Open {
             content: Open::Page {
@@ -80,8 +82,20 @@ pub(super) fn lands(shots: &mut Shots) -> anyhow::Result<()> {
             media.set_clear(id, true);
         })?;
     }
-    shots.film_every("lands-b", 48, frame())?;
+    shots.film_every("lands-b", 36, frame())?;
     shots.take("rest")
+}
+
+/// The field is pressed over the sky, and let go again.
+pub(super) fn opens(shots: &mut Shots) -> anyhow::Result<()> {
+    at(
+        shots,
+        HOURS[if shots.name.ends_with("light") { 1 } else { 3 }],
+    )?;
+    shots.bench.update(|s, w, cx| s.new_field(w, cx))?;
+    shots.film_every("open", 24, frame())?;
+    shots.bench.update(|s, w, cx| s.field.close(w, cx))?;
+    shots.film_every("shut", 20, frame())
 }
 
 /// Places with nothing in them yet, at the side and as large as they get.

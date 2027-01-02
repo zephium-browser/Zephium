@@ -174,6 +174,7 @@ const SCENES: &[(&str, Play)] = &[
     ("blank", blank::scenes),
     ("sky", sky::scenes),
     ("landing", sky::lands),
+    ("opening", sky::opens),
     ("empties", sky::empties),
     ("side", side::scenes),
     ("asked", side::asked),
@@ -242,7 +243,10 @@ impl Shots<'_> {
     }
 
     fn film_every(&mut self, step: &str, frames: usize, every: Duration) -> anyhow::Result<()> {
+        // What moves on the canvas goes by the time of the film too.
+        let began = zephium_canvas::clock::now();
         for n in 0..frames {
+            zephium_canvas::clock::hold(Some(began + every * n as u32));
             let b = &mut *self.bench;
             b.cx.run_until_parked();
             b.cx.update_window(b.window, |_, w, cx| {
@@ -254,6 +258,7 @@ impl Shots<'_> {
             self.save(&format!("{step}-{n:02}"))?;
             self.bench.cx.advance_clock(every);
         }
+        zephium_canvas::clock::hold(None);
         Ok(())
     }
 
