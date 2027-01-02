@@ -30,7 +30,8 @@ import bundle
 import start_app
 
 LIMIT = 120
-# A key no script can read, and what was locked with it, both in the page's own store.
+# A key no script can read, and what was locked with it, both in the page's own
+# store. The browser engine writes a cookie out a moment later, so it says that it is done then.
 PAGE = b"""<!doctype html><title>...</title><script>
 const store = (mode, act) => new Promise((ok, no) => {
   const open = indexedDB.open('locked', 1);
@@ -50,6 +51,7 @@ const store = (mode, act) => new Promise((ok, no) => {
     const sealed = await crypto.subtle.encrypt({name: 'AES-GCM', iv}, key, new TextEncoder().encode('seeds'));
     await store('readwrite', all => all.put({key, sealed}, 'one'));
     document.cookie = 'stays=yes; max-age=86400';
+    await new Promise(ok => setTimeout(ok, 3000));
     document.title = 'Locked away';
   } else if (kept && had) {
     const plain = await crypto.subtle.decrypt({name: 'AES-GCM', iv}, kept.key, kept.sealed);
@@ -66,8 +68,14 @@ PLAIN = b"""<!doctype html><title>...</title><script>
 const [had, kept] = [document.cookie.includes('plain=yes'), localStorage.getItem('plain')];
 document.cookie = 'plain=yes; max-age=86400';
 localStorage.setItem('plain', 'seeds');
-document.title = had && kept === 'seeds' ? 'Opened again' : had || kept ? 'Only half' : 'Locked away';
+const says = had && kept === 'seeds' ? 'Opened again' : had || kept ? 'Only half' : 'Locked away';
+setTimeout(() => document.title = says, 3000);
 </script>"""
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, *_):
+        """An app that quits leaves in the middle of a sentence."""
 
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -79,7 +87,7 @@ class Site(http.server.BaseHTTPRequestHandler):
         if self.path != "/v1/search":
             return self.send_error(400)
         self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 8192))
-        self.answer((ROOT / "crates/zephium-search/examples/recordings/everything.sse").read_bytes(),
+        self.answer((ROOT / "crates/zephium-search/tests/fixtures/shopping.sse").read_bytes(),
                     "text/event-stream")
 
     def answer(self, data, kind):
@@ -190,7 +198,7 @@ def main():
             print("".join(f"    {line[:300]}\n" for line in said.splitlines()[-40:]), end="")
 
     with tempfile.TemporaryDirectory(prefix="zl-", dir="/private/tmp", ignore_cleanup_errors=True) as temp, \
-            http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as site:
+            Server(("127.0.0.1", 0), Site) as site:
         folder = Path(temp)
         home, out = folder / "home", folder / "out"
         before = folder / "before"

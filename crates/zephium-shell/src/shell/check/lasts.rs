@@ -102,8 +102,11 @@ impl<H: Capture> Check<'_, H> {
         ensure!(record("page there", kept));
         let found = |s: &Shell| {
             s.cards().iter().any(|c| {
-                s.subject(c.id)
-                    .is_some_and(|v| v.subject.at_address("https://lume.example.org/").is_some())
+                s.subject(c.id).is_some_and(|v| {
+                    v.subject
+                        .at_address("https://lume.example.org/product0")
+                        .is_some()
+                })
             })
         };
         ensure!(!searched || self.wait("search there", found).await?);
