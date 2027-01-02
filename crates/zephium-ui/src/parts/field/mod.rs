@@ -33,12 +33,6 @@ fn pad() -> Pixels {
     space::s12()
 }
 
-/// How far the piece is out at rest: what stands on it hangs right under the
-/// line.
-fn tab_high() -> Pixels {
-    size::field_piece().1 - piece::around()
-}
-
 /// How wide it is closed in a canvas `wide`, with `beside` free on each side.
 pub fn closed(wide: Pixels, beside: Pixels) -> Pixels {
     let free = wide - beside.max(space::s32()) * 2.;
@@ -66,9 +60,6 @@ pub struct Hang {
     /// How wide the piece is that comes out beneath the line, where there is
     /// one.
     pub piece: Option<Pixels>,
-    /// How wide what is out of that piece at rest is, and how far it has come
-    /// out, from 0 to 1.
-    pub tab: Option<(Pixels, f32)>,
     /// How much higher than one line the words are.
     pub grown: Pixels,
     /// What stays free on each side of it while it is closed.
@@ -93,7 +84,6 @@ impl Hang {
             whole,
             open,
             piece,
-            tab,
             grown,
             beside,
             over,
@@ -153,17 +143,16 @@ impl Hang {
         );
         let field_bottom = well.top() + size::field_bar() + grown * open;
         let round = radius::window();
-        let step = piece.filter(|_| open > 0. || tab.is_some_and(|(_, out)| out > 0.));
+        let step = piece.filter(|_| open > 0.);
         let step = step.map(|piece| {
             // It keeps clear of the line's own corners.
             let most = field_right - field_left - (round + radius::field_turn()) * 2.;
-            let rest = tab.map_or((piece, Pixels::ZERO), |(tab, out)| (tab, tab_high() * out));
-            let piece = mix(rest.0, piece, wide).min(most).max(Pixels::ZERO);
+            let piece = piece.min(most).max(Pixels::ZERO);
             let left = ((field_left + field_right - piece) / 2.).round();
             Step {
                 left,
                 right: left + piece,
-                bottom: field_bottom + mix(rest.1, size::field_piece().1, open),
+                bottom: field_bottom + size::field_piece().1 * open,
                 radius: round,
                 turn: radius::field_turn(),
             }
@@ -719,7 +708,7 @@ impl RenderOnce for Field {
                             .bottom_0()
                             .w(whole)
                             .h(size::field_piece().1)
-                            .opacity(self.hang.tab.map_or(0., |(_, out)| out).max(shown))
+                            .opacity(shown)
                             .child(piece),
                     );
                 el.child(movement::pointer_when(!self.closing, sheet))

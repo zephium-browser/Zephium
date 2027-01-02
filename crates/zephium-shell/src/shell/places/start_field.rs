@@ -261,7 +261,6 @@ impl Shell {
             ends: None,
             over: None,
             piece: None,
-            tab: None,
             grown: px(0.),
         };
         let rest = Rest {
