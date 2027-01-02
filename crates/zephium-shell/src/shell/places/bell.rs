@@ -842,9 +842,9 @@ impl Shell {
         let tasks = self.places.tasks.tasks.iter();
         let running = tasks.filter(|t| t.state == TaskState::Running).count();
         let about = match running {
-            0 => "Questions from pages and agents, finished work and downloads come here.".into(),
-            1 => "One agent is at work. What it asks and finds comes here.".into(),
-            n => format!("{n} agents are at work. What they ask and find comes here."),
+            0 => "Questions, finished work and downloads show up here".into(),
+            1 => "One agent is working. You’ll hear from it here".into(),
+            n => format!("{n} agents are working. You’ll hear from them here"),
         };
         let empty = Empty::new("Nothing new", about).drawing(Drawing::Calm);
         if running == 0 {

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use gpui::{div, App, IntoElement, ParentElement as _, RenderOnce, Window};
 
 use super::dots::{Dot, Screen, EVERY};
-use crate::tokens::{size, ActiveLook as _, Mode};
+use crate::tokens::{size, ActiveLook as _};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoElement)]
 pub enum Drawing {
@@ -21,7 +21,7 @@ pub enum Drawing {
     Passwords,
     /// The sun over a low cloud: nothing in its way.
     Tasks,
-    /// Paper that flies.
+    /// A sheet with a few lines on it, its corner turned over.
     Notes,
     /// The sun on still water: nothing stirs.
     Calm,
@@ -60,15 +60,14 @@ impl Drawing {
         }
     }
 
-    /// Red holds the light of each dot for the dark look, green its ink for
-    /// the light one.
-    fn make(self, mode: Mode, rgb: [u8; 3]) -> Option<Screen> {
-        let picture = image::load_from_memory(self.bytes()).ok()?.into_rgb8();
+    /// The thing itself is printed, the same for both looks, on whatever it
+    /// lies on.
+    fn make(self, rgb: [u8; 3]) -> Option<Screen> {
+        let picture = image::load_from_memory(self.bytes()).ok()?.into_luma8();
         let (columns, rows) = picture.dimensions();
-        let channel = usize::from(mode == Mode::Light);
         Some(Screen::print(columns, rows, |x, y| Dot {
             rgb,
-            size: (f32::from(picture.get_pixel(x, y)[channel]) / 255.).sqrt() * 0.92,
+            size: (f32::from(picture.get_pixel(x, y)[0]) / 255.).sqrt() * 0.92,
         }))
     }
 }
@@ -86,7 +85,7 @@ impl RenderOnce for Drawing {
             if let Some(screen) = made.get(&(self, look.is_dark())) {
                 return Some(screen.clone());
             }
-            let screen = self.make(look.mode, rgb)?;
+            let screen = self.make(rgb)?;
             made.insert((self, look.is_dark()), screen.clone());
             Some(screen)
         });
@@ -100,11 +99,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_drawing_can_be_made_for_both_looks() {
+    fn every_drawing_can_be_made() {
         for drawing in Drawing::ALL {
-            for mode in [Mode::Dark, Mode::Light] {
-                assert!(drawing.make(mode, [200; 3]).is_some(), "{drawing:?}");
-            }
+            assert!(drawing.make([200; 3]).is_some(), "{drawing:?}");
         }
     }
 }

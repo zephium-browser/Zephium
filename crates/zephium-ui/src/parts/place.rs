@@ -700,8 +700,15 @@ impl RenderOnce for Empty {
             .flex()
             .flex_col()
             .map(|el| match self.drawing {
-                // Under a drawing the words stand in its middle.
-                Some(_) => el.items_center().text_center(),
+                // A drawing stands in the middle of the place, with the words
+                // in its own middle.
+                Some(_) => el
+                    .size_full()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .text_center()
+                    .pb(space::s32()),
                 None => el.items_start(),
             })
             .gap(space::s4())
@@ -724,7 +731,12 @@ impl RenderOnce for Empty {
             .when(!self.about.is_empty(), |el| {
                 el.child(
                     div()
-                        .max_w(size::ask())
+                        // Under a drawing two short lines, not a long one and a
+                        // word.
+                        .max_w(match self.drawing {
+                            Some(_) => size::field_least() - space::s24(),
+                            None => size::ask(),
+                        })
                         .text_color(look.ink.tertiary)
                         .child(self.about),
                 )
@@ -734,12 +746,14 @@ impl RenderOnce for Empty {
                     div()
                         .flex()
                         .flex_col()
-                        .self_stretch()
-                        .max_w(size::ask())
                         .gap(space::s6())
                         .pt(space::s12())
-                        // As wide as the rows that will stand here.
-                        .mx(-space::s8())
+                        .map(|el| match self.drawing {
+                            // They stand under the words, not at the far edge.
+                            Some(_) => el.w_full().max_w(size::field_least() * 1.2),
+                            // As wide as the rows that will stand here.
+                            None => el.self_stretch().max_w(size::ask()).mx(-space::s8()),
+                        })
                         .children(self.offers),
                 )
             })

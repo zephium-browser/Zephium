@@ -14,7 +14,7 @@ use zephium_host::history::{CameBack, HistoryAsk};
 use zephium_ui::parts::folder::{self, Folder};
 use zephium_ui::parts::offer::{Offer, OfferTile};
 use zephium_ui::parts::place::Empty;
-use zephium_ui::parts::{AppIcon, Button, Drawing, ListRow, Typed as _};
+use zephium_ui::parts::{AppIcon, Button, ButtonKind, Drawing, ListRow, Typed as _};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::act;
@@ -28,19 +28,6 @@ const WEEK: i32 = 7;
 const LIVED_IN: u32 = 3;
 /// So many tiles make one line.
 const LINE: usize = 4;
-
-/// Another browser here, with its icon where the system has one.
-type Known = (&'static str, Option<Arc<RenderImage>>);
-
-/// "From Chrome and Safari".
-fn from(browsers: &[Known]) -> String {
-    let names: Vec<&str> = browsers.iter().map(|(name, _)| *name).collect();
-    match names.split_last() {
-        Some((last, [])) => format!("From {last}"),
-        Some((last, rest)) => format!("From {} and {last}", rest.join(", ")),
-        None => String::new(),
-    }
-}
 
 impl Shell {
     /// What they opened on several days of the last week and have not kept.
@@ -95,25 +82,20 @@ impl Shell {
             return self.week_offer(pages, wide, cx);
         }
         let how = match self.keys_of("bookmark.add") {
-            Some(keys) => format!("{keys} keeps the page you are on."),
+            Some(keys) => format!("Press {keys} to keep a page"),
             None => String::new(),
         };
-        let browsers = self.browsers(cx);
-        if browsers.is_empty() {
-            return Empty::new("Pages you keep are here", how).drawing(Drawing::Bookmarks);
-        }
-        let marks = browsers.iter().filter_map(|(_, mark)| mark.clone());
-        let folder = Folder::new(
-            "first-import",
-            wide,
-            "Import your bookmarks",
-            from(&browsers),
-        )
-        .pages(marks.collect())
-        .on_press(act(cx, |s, _, cx| s.show_bringing(cx)));
-        Empty::new("Pages you keep are here", how)
-            .drawing(Drawing::Bookmarks)
-            .offers(vec![folder.into_any_element()])
+        let none = Empty::new("No bookmarks yet", how).drawing(Drawing::Bookmarks);
+        // This is where somebody misses the ones they had.
+        let from = match self.browsers(cx)[..] {
+            [] => return none,
+            [one] => format!("Import from {one}"),
+            _ => "Import from another browser".to_owned(),
+        };
+        let import = Button::new("first-import", from)
+            .kind(ButtonKind::Bare)
+            .on_press(act(cx, |s, _, cx| s.show_bringing(cx)));
+        none.action(import)
     }
 
     /// A collection of what they came back to, which is there once they say so.
@@ -149,7 +131,7 @@ impl Shell {
             .pages(papers)
             .on_press(act(cx, move |s, _, cx| s.keep_week(again.clone(), cx)));
         let keep = act(cx, move |s, _, cx| s.keep_week(kept.clone(), cx));
-        Empty::new("You came back to these this week", "").offers(vec![
+        Empty::new("Pages you came back to this week", "").offers(vec![
             folder.into_any_element(),
             div()
                 .flex()
@@ -166,9 +148,9 @@ impl Shell {
         ])
     }
 
-    /// The other browsers on this computer with their icons. It is asked once,
+    /// The other browsers on this computer. It is asked once,
     /// and only for whom there is still something to import.
-    fn browsers(&mut self, cx: &mut Context<Self>) -> Vec<Known> {
+    fn browsers(&mut self, cx: &mut Context<Self>) -> Vec<&'static str> {
         if self.store.link.private {
             return Vec::new();
         }
@@ -181,12 +163,7 @@ impl Shell {
             );
         }
         let known = self.everyday.browsers.iter();
-        let mut known: Vec<Known> = known
-            .map(|(browser, mark)| (browser.name(), mark.clone()))
-            .collect();
-        known.sort_by_key(|(name, _)| *name);
-        known.truncate(folder::OUT);
-        known
+        known.map(|(browser, _)| browser.name()).collect()
     }
 
     fn keep_week(&mut self, pages: Vec<CameBack>, cx: &mut Context<Self>) {
@@ -264,12 +241,9 @@ impl Shell {
                 }));
             return vec![offer.into_any_element()];
         }
-        let none = Empty::new(
-            "Your workspaces stand here",
-            "One for everything you work on",
-        )
-        .drawing(Drawing::Nothing);
-        few.then(|| div().m_auto().child(none).into_any_element())
+        let none = Empty::new("Your workspaces", "One for each thing you work on")
+            .drawing(Drawing::Nothing);
+        few.then(|| div().size_full().child(none).into_any_element())
             .into_iter()
             .collect()
     }

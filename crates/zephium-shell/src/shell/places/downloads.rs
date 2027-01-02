@@ -249,18 +249,14 @@ impl Shell {
                 })),
             ))
         } else if looked.is_empty() {
-            Some(Empty::new("Files you download are here", "").drawing(Drawing::Downloads))
+            Some(Empty::new("No downloads yet", "").drawing(Drawing::Downloads))
         } else {
-            let how = "Try fewer letters, or the site it came from.";
-            let none = Empty::new("No download like that", how).drawing(Drawing::Nothing);
+            let how = "Try fewer letters, or the site it came from";
+            let none = Empty::new("No matching downloads", how).drawing(Drawing::Nothing);
             Some(if self.store.link.private {
                 none
             } else {
-                none.action(
-                    div()
-                        .ml(-space::s8())
-                        .child(self.elsewhere(Of::Downloads, cx)),
-                )
+                none.action(div().child(self.elsewhere(Of::Downloads, cx)))
             })
         };
         let alone = none.is_some() && looked.is_empty() && !failed;

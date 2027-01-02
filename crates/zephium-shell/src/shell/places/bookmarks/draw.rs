@@ -187,14 +187,10 @@ impl Shell {
             );
         }
         if looked {
-            let how = "Try fewer letters, or another word from the page.";
-            return Empty::new("No bookmark like that", how)
+            let how = "Try fewer letters, or another word from the page";
+            return Empty::new("No matching bookmarks", how)
                 .drawing(Drawing::Nothing)
-                .action(
-                    div()
-                        .ml(-space::s8())
-                        .child(self.elsewhere(Of::Bookmarks, cx)),
-                );
+                .action(div().child(self.elsewhere(Of::Bookmarks, cx)));
         }
         self.first_bookmarks(width, cx)
     }

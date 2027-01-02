@@ -175,7 +175,7 @@ const SCENES: &[(&str, Play)] = &[
     ("sky", sky::scenes),
     ("landing", sky::lands),
     ("opening", sky::opens),
-    ("empties", sky::empties),
+    ("small-places", sky::empties),
     ("side", side::scenes),
     ("asked", side::asked),
     ("voice", voice::scenes),

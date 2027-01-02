@@ -79,21 +79,18 @@ impl Shell {
                 .action(self.read_again(cx)),
             )
         } else if looked.is_empty() {
-            Some(Empty::new("Pages you open are here", "").drawing(Drawing::History))
+            Some(
+                Empty::new("No history yet", "Pages you visit show up here")
+                    .drawing(Drawing::History),
+            )
         } else {
             let how = if looked.days.is_some() {
-                "Try another day, or fewer words."
+                "Try another day, or fewer words"
             } else {
-                "Try fewer letters, or another word from the page."
+                "Try fewer letters, or another word from the page"
             };
-            let none = Empty::new("No page like that", how).drawing(Drawing::Nothing);
-            Some(
-                none.action(
-                    div()
-                        .ml(-space::s8())
-                        .child(self.elsewhere(Of::History, cx)),
-                ),
-            )
+            let none = Empty::new("No matching pages", how).drawing(Drawing::Nothing);
+            Some(none.action(div().child(self.elsewhere(Of::History, cx))))
         };
         let alone = none.is_some() && looked.is_empty() && !failed;
         let menu = self.history_menu(looked.site.clone(), cx);
@@ -161,7 +158,7 @@ impl Shell {
             .into_any_element()];
         let none = Some(Empty::new(
             "No history here",
-            "Private pages don’t keep history.",
+            "Private windows don’t keep any",
         ));
         let drawn = Drawn {
             of: Of::History,

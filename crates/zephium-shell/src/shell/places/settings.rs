@@ -1261,8 +1261,8 @@ impl Shell {
         }
         if !any {
             page = page.child(Empty::new(
-                "No setting like that",
-                "Try another word for it, like “dark” or “memory”.",
+                "No matching settings",
+                "Try another word, like “dark” or “memory”",
             ));
         }
         page
