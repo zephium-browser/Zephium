@@ -199,6 +199,12 @@ mod supported {
                 }
                 return;
             };
+            if text == "hidden" {
+                let id = pull.id;
+                drop(pull);
+                self.refresh_generic_styles(id);
+                return;
+            }
             let Some(worker) = &self.style_worker else {
                 return;
             };
