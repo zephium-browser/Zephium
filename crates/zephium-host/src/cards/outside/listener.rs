@@ -20,7 +20,7 @@ use zephium_control::{
     ports::{ClientKind, PairApproval, Pairing, Profile as IdentityProfile},
     registry::Registry,
     server::Server,
-    transport::{Identity, RegularProfile},
+    transport::{Identity, Listener, RegularProfile},
     wire::{Error, Pair},
 };
 use zephium_core::preferences::{Preference, PreferenceValue};
@@ -262,6 +262,9 @@ impl Local {
         }
     }
     fn disconnect(&self) {
+        if let Ok(mut files) = self.files.lock() {
+            *files = None;
+        }
         if let Ok(mut issuer) = self.issuer.lock()
             && let Some(server) = issuer.take()
         {
@@ -276,6 +279,7 @@ impl Local {
     }
     async fn serve(self: Arc<Self>, mut stop: watch::Receiver<bool>) {
         let mut settings = self.settings.clone();
+        let mut listener: Option<Listener> = None;
         loop {
             let wanted = |v: &Settings| {
                 (
@@ -285,6 +289,18 @@ impl Local {
             };
             let now = wanted(&settings.borrow_and_update().value);
             let on = now.0 || now.1;
+            #[cfg(windows)]
+            if !on && let Some(bound) = listener.take() {
+                tokio::select! {
+                    _ = stop.wait_for(|b| *b) => break,
+                    result = bound.close() => if result.is_err() {
+                        eprintln!("Could not confirm the local connection closed");
+                    },
+                }
+                // A switch may have changed during shutdown. Any new bind
+                // still has to claim the first instance, even after a timeout.
+                continue;
+            }
             self.failed.store(false, Ordering::Release);
             self.control.notify_access();
             let changed = async {
@@ -298,7 +314,8 @@ impl Local {
                 tokio::select! {
                     biased;
                     end=&mut changed=>end,
-                    _=self.listen()=>{
+                    _=self.listen(&mut listener, now.0)=>{
+                        drop(listener.take());
                         self.disconnect();
                         self.failed.store(true,Ordering::Release);
                         self.control.notify_access();
@@ -308,13 +325,21 @@ impl Local {
             } else {
                 changed.await
             };
+            // Windows keeps the name and pending accept. Dropping the server
+            // above ends every client before we revoke and restore grants.
+            #[cfg(target_os = "macos")]
+            drop(listener.take());
             self.disconnect();
             if ending {
                 break;
             }
         }
     }
-    async fn listen(self: &Arc<Self>) -> std::io::Result<()> {
+    async fn listen(
+        self: &Arc<Self>,
+        bound: &mut Option<Listener>,
+        outside: bool,
+    ) -> std::io::Result<()> {
         #[cfg(test)]
         let (id, path) = (
             Identity::parse(&format!("app.zephium.test-{}", self.profile.id))?,
@@ -345,7 +370,7 @@ impl Local {
         .map_err(std::io::Error::other)?;
         let files = ControlFiles::open(path, true)?;
         // With only our own sessions to serve, no program from outside is let back.
-        if self.enabled() {
+        if outside {
             self.restore(&files).await;
         }
         let server = Server::new(
@@ -359,9 +384,13 @@ impl Local {
             name: self.profile.name.clone(),
             default: true,
         }]);
+        let listener = match bound {
+            Some(listener) => listener,
+            None => bound.insert(Listener::bind(id.clone()).await?),
+        };
         server
             .run(
-                id.clone(),
+                listener,
                 crate::launch::version()
                     .unwrap_or(env!("CARGO_PKG_VERSION"))
                     .into(),
@@ -371,7 +400,7 @@ impl Local {
                     let issuer = FileGrantIssuer::bundled(self.registry.clone(), files.clone())
                         .map_err(|_| std::io::ErrorKind::Other)?;
                     *self.files.lock().map_err(|_| std::io::ErrorKind::Other)? =
-                        Some(files.clone());
+                        outside.then(|| files.clone());
                     *self.issuer.lock().map_err(|_| std::io::ErrorKind::Other)? =
                         Some(Arc::new(issuer.for_identity(id)));
                     self.control.notify_access();
@@ -486,6 +515,69 @@ mod tests {
     use tokio::io::BufReader;
     use zephium_control::{transport, wire};
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ten_quick_switches_leave_only_workspace_sessions() {
+        let (dir, _temp) = crate::ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let (events, _rx) = async_channel::bounded(8);
+        let (control, _requests) = profile.product().control();
+        let (local, server) = Local::mount(&profile, control, Presentation::default(), events);
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let mut changes = local.control.grant_changes();
+            while local.issuer().is_none() {
+                changes.changed().await.unwrap();
+            }
+            for _ in 0..10 {
+                local.enable(true).await.unwrap();
+                while !local.listening() {
+                    assert!(!local.failed());
+                    changes.changed().await.unwrap();
+                }
+                local.enable(false).await.unwrap();
+                while local.files().is_some() || local.issuer().is_none() {
+                    changes.changed().await.unwrap();
+                }
+            }
+            assert!(!local.enabled() && !local.listening());
+            assert!(local.session_tools() && local.issuer().is_some());
+            let files = ControlFiles::open(local.test_dir.join("control"), false).unwrap();
+            assert_eq!(files.discovery().unwrap().pid, std::process::id());
+            profile.jobs.stopping.send_replace(true);
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(local);
+        assert!(profile.close().await);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn another_holder_is_reported_as_failed() {
+        let (dir, _temp) = crate::ProfileDirectory::throwaway().unwrap();
+        let profile = Profile::prepare(dir).await.unwrap();
+        let id = Identity::parse(&format!("app.zephium.test-{}", profile.id())).unwrap();
+        let _holder = Listener::bind(id).await.unwrap();
+        let (events, _rx) = async_channel::bounded(8);
+        let (control, _requests) = profile.product().control();
+        let (local, server) = Local::mount(&profile, control, Presentation::default(), events);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut changes = local.control.grant_changes();
+            local.enable(true).await.unwrap();
+            while !local.failed() {
+                changes.changed().await.unwrap();
+            }
+            assert!(!local.listening() && local.issuer().is_none());
+            profile.jobs.stopping.send_replace(true);
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+        drop(local);
+        assert!(profile.close().await);
+    }
+
     #[tokio::test]
     async fn off_until_enabled_then_two_programs_that_are_known_again() {
         let (dir, temp) = crate::ProfileDirectory::throwaway().unwrap();
@@ -511,7 +603,7 @@ mod tests {
             let files = ControlFiles::open(path.clone(), false).unwrap();
             let discovery = files.discovery().unwrap();
             assert_eq!(discovery.profiles.len(), 1);
-            assert!(local.listen().await.is_err());
+            assert!(local.listen(&mut None, true).await.is_err());
             let id = Identity::parse(&format!("app.zephium.test-{}", profile.id())).unwrap();
             let open = async |kind: &str, who: Value| {
                 let discovery = files.discovery().unwrap();
@@ -564,10 +656,19 @@ mod tests {
             while !local.grants().is_empty() || local.listening() {
                 changes.changed().await.unwrap();
             }
+            // The work permission update may already be in flight, but the
+            // old client must see the connection end without sending a call.
+            loop {
+                match open_now[1].1.next::<Value>().await {
+                    Ok(Some(message)) => assert_eq!(message["method"], "access"),
+                    Ok(None) | Err(Error::Unavailable) => break,
+                    Err(error) => panic!("unexpected reply on disconnect: {error:?}"),
+                }
+            }
             // It still listens for sessions started here, and for nobody else:
             // one known from before is not let back, nor is a new one asked in.
             while local.issuer().is_none() || files.discovery().is_err() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                changes.changed().await.unwrap();
             }
             let key = ControlFiles::key(ClientKind::Mcp, "A “mcp”", &local.profile.id);
             let token = files.paired_token(&key).unwrap().unwrap();
@@ -593,7 +694,9 @@ mod tests {
             profile.jobs.stopping.send_replace(true);
             server.await.unwrap();
         };
-        exercise.await;
+        tokio::time::timeout(std::time::Duration::from_secs(30), exercise)
+            .await
+            .unwrap();
         assert!(writer.finish().await);
         drop(window);
         drop(local);

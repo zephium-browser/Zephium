@@ -136,7 +136,7 @@ impl Page {
         let leave = matches!(event, PlatformInput::MouseExited(_));
         if leave || (self.buttons.get() == 0 && !self.hit(client)) {
             self.pdf_press.clear();
-            self.press.abandon();
+            self.press.leave_mouse();
             if self.hover.replace(false) {
                 send(COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE.0 as u32, 0)?;
             }
@@ -163,7 +163,7 @@ impl Page {
                     .down(at.map(|at| Down::click(at, client.x, client.y)));
                 if let Err(error) = send(kind, data) {
                     self.pdf_press.clear();
-                    self.press.abandon();
+                    self.press.leave_mouse();
                     return Err(error.into());
                 }
             }

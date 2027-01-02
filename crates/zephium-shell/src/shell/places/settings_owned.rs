@@ -111,6 +111,9 @@ impl Shell {
             return Vec::new();
         };
         let folder: SharedString = match &now.directory {
+            #[cfg(windows)]
+            Some(path) => crate::shell::display_path(path).into_owned().into(),
+            #[cfg(not(windows))]
             Some(path) => {
                 let home = std::env::home_dir();
                 let path = std::path::Path::new(path);

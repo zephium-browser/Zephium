@@ -26,8 +26,6 @@ const KINDS: &[(Kind, &str, &str)] = &[
     #[cfg(windows)]
     (Kind::ClipboardRead, "Read the clipboard", "Ask"),
     #[cfg(windows)]
-    (Kind::AutomaticDownloads, "Many downloads at once", "Ask"),
-    #[cfg(windows)]
     (Kind::Midi, "MIDI devices", "Ask"),
     #[cfg(windows)]
     (Kind::Sensors, "Motion sensors", "Ask"),

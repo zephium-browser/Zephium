@@ -161,13 +161,13 @@ impl Page {
             return None;
         }
         // SAFETY: read-only queries for the message being dispatched on this thread.
-        self.by_device()
+        Self::by_device(self.hwnd)
             .then(|| unsafe { Button::from_message(GetMessageTime() as u32, GetTickCount64()) })?
     }
 
     /// Whether the message being dispatched is a device's, for this window in
     /// front.
-    pub(super) fn by_device(&self) -> bool {
+    pub(super) fn by_device(hwnd: HWND) -> bool {
         let mut source = INPUT_MESSAGE_SOURCE::default();
         // SAFETY: as above.
         unsafe {
@@ -175,7 +175,7 @@ impl Page {
                 // Touchpads, pens and tools that press for a person count as
                 // well. A page has no way to make any of these.
                 && matches!(source.originId, IMO_HARDWARE | IMO_INJECTED)
-                && GetForegroundWindow() == self.hwnd
+                && GetForegroundWindow() == hwnd
         }
     }
 
@@ -186,8 +186,12 @@ impl Page {
             PlatformInput::MouseUp(e) => e.button == MouseButton::Left,
             _ => false,
         };
+        // Windows marks compatibility mouse messages from both touch and
+        // pen with MI_WP_SIGNATURE. Their pointer already owns the gesture.
         // SAFETY: as above.
-        (main && self.by_device())
+        (main
+            && Self::by_device(self.hwnd)
+            && unsafe { GetMessageExtraInfo() }.0 as u32 & 0xffff_ff00 != 0xff51_5700)
             .then(|| unsafe { ticks(GetMessageTime() as u32, GetTickCount64()) })
     }
 }

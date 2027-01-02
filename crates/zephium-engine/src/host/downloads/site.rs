@@ -188,6 +188,19 @@ impl Downloads {
         match verdict.gate {
             DownloadGate::Open => SiteAdmission::Open,
             DownloadGate::Refuse => SiteAdmission::Refuse,
+            // Count a pending preferences read too. Refuse concurrent requests
+            // before they can create history rows or queue more store work.
+            #[cfg(windows)]
+            DownloadGate::Ask
+                if self.active.borrow().values().any(|transfer| {
+                    transfer
+                        .site
+                        .as_ref()
+                        .is_some_and(|hold| hold.ask.item.get() == ask.item.get())
+                }) =>
+            {
+                SiteAdmission::Refuse
+            }
             DownloadGate::Ask => SiteAdmission::Hold(SiteHold {
                 ask,
                 site,
