@@ -189,20 +189,6 @@ impl Shell {
         known
     }
 
-    fn import_offer(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let browsers = self.browsers(cx);
-        let marks = browsers.iter().filter_map(|(_, mark)| mark.clone());
-        let about = match browsers.is_empty() {
-            true => "Bookmarks, history and passwords".into(),
-            false => from(&browsers),
-        };
-        Offer::new("offer-import", "Import from another browser", about, "")
-            .marks(marks.collect())
-            .raised()
-            .on_press(act(cx, |s, _, cx| s.show_bringing(cx)))
-            .into_any_element()
-    }
-
     fn keep_week(&mut self, pages: Vec<CameBack>, cx: &mut Context<Self>) {
         let nodes = pages.into_iter().map(|page| ImportNode::Link {
             title: page.title,
@@ -259,14 +245,14 @@ impl Shell {
         tiles.collect()
     }
 
-    /// What could stand in Home while there is no workspace: one for what
-    /// they are at today, or on the first day what they had before.
+    /// What stands in Home while there is no workspace: one they could make of
+    /// what they are at today, or where workspaces will be.
     pub(in crate::shell) fn offered_places(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let places = &self.store.state.places;
         if self.store.link.private || places.active.iter().any(|row| row.day.is_none()) {
             return Vec::new();
         }
-        let first = places.days.is_empty();
+        let few = places.days.len() < 4;
         let largest = self.is_today().then(|| self.largest_subject()).flatten();
         if let Some((name, cards)) = largest {
             let about = format!("{} pages today", cards.len());
@@ -278,10 +264,14 @@ impl Shell {
                 }));
             return vec![offer.into_any_element()];
         }
-        match first {
-            true => vec![self.import_offer(cx)],
-            false => Vec::new(),
-        }
+        let none = Empty::new(
+            "Your workspaces stand here",
+            "One for everything you work on",
+        )
+        .drawing(Drawing::Nothing);
+        few.then(|| div().m_auto().child(none).into_any_element())
+            .into_iter()
+            .collect()
     }
 
     fn subject_to_workspace(

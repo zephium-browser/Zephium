@@ -699,7 +699,11 @@ impl RenderOnce for Empty {
         div()
             .flex()
             .flex_col()
-            .items_start()
+            .map(|el| match self.drawing {
+                // Under a drawing the words stand in its middle.
+                Some(_) => el.items_center().text_center(),
+                None => el.items_start(),
+            })
             .gap(space::s4())
             .px(space::s8())
             .pt(space::s16())
