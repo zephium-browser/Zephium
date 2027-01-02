@@ -68,7 +68,7 @@ jobs:
           revisions='[]'
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             for branch in main next; do
-              sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" --jq .sha)"
+              sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq .object.sha)"
               [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
               revisions="$(jq -cn --argjson revisions "$revisions" --arg ref "refs/heads/$branch" --arg sha "$sha" '$revisions + [{ref: $ref, sha: $sha}]')"
             done
