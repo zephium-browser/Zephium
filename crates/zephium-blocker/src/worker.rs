@@ -1329,6 +1329,7 @@ enum Resolution {
 }
 
 struct ArtifactCache {
+    target: CompileTarget,
     catalog: Option<PolicyCatalog>,
     artifact: Option<CachedArtifact>,
     /// A cosmetic policy delivered from the cache before its styles were
@@ -1342,7 +1343,12 @@ struct ArtifactCache {
 
 impl ArtifactCache {
     fn new(catalog: PolicyCatalog) -> Self {
+        Self::for_target(native_target(), catalog)
+    }
+
+    fn for_target(target: CompileTarget, catalog: PolicyCatalog) -> Self {
         Self {
+            target,
             catalog: Some(catalog),
             artifact: None,
             pending_styles: None,
@@ -1469,7 +1475,7 @@ impl ArtifactCache {
             self.artifact = Some(failure);
             return outcome;
         };
-        let target = native_target();
+        let target = self.target;
         let cache_key = match catalog.cache_key(target, compiler.limits()) {
             Ok(cache_key) => cache_key,
             Err(failure) => {
@@ -4592,59 +4598,66 @@ mod tests {
         assert_eq!(worker.compilation_attempts, 0);
     }
 
-    #[cfg(any(
-        all(target_os = "windows", feature = "runtime"),
-        all(not(target_os = "windows"), feature = "webkit")
-    ))]
+    /// Every target this is built for, not only the one the app uses here.
+    const BUILT_TARGETS: &[CompileTarget] = &[
+        #[cfg(feature = "runtime")]
+        CompileTarget::Runtime,
+        #[cfg(feature = "webkit")]
+        CompileTarget::WebKit,
+    ];
+
     #[test]
     fn persistent_cache_warm_hit_skips_source_parsing_and_retains_only_required_recovery() {
-        let root = crate::cache::private_test_root();
-        let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
-        let catalog = StaticPolicyCatalog::new(vec![PolicySource::new(
-            SourceId::new("maintained").unwrap(),
-            SourceFormat::Standard,
-            Arc::from("||ads.zephium.invalid^"),
-        )])
-        .unwrap();
+        for &target in BUILT_TARGETS {
+            // Only what WebKit compiles again from its weak handle needs the
+            // lists for longer; the matcher is held for good.
+            let keeps = target == CompileTarget::WebKit;
+            for (rules, styled) in [
+                ("||ads.zephium.invalid^", false),
+                ("||ads.zephium.invalid^\n##.sponsor", true),
+            ] {
+                let root = crate::cache::private_test_root();
+                let config = CompiledArtifactCacheConfig::new(root.path()).unwrap();
+                let catalog = StaticPolicyCatalog::new(vec![PolicySource::new(
+                    SourceId::new("maintained").unwrap(),
+                    SourceFormat::Standard,
+                    Arc::from(rules),
+                )])
+                .unwrap();
+                let start =
+                    || ArtifactCache::for_target(target, PolicyCatalog::eager(catalog.clone()));
+                let holds = |cache: &ArtifactCache| match cache.artifact {
+                    Some(CachedArtifact::Declarative(_)) => keeps,
+                    Some(CachedArtifact::Strong(_)) => !keeps,
+                    _ => false,
+                };
 
-        let mut cold = ArtifactCache::new(PolicyCatalog::eager(catalog.clone()));
-        let mut cold_persistent = Some(PersistentArtifactCache::open(&config).unwrap());
-        assert!(matches!(
-            cold.resolve(Compiler::default(), &mut cold_persistent),
-            BlockerCompileOutcome::Compiled(_)
-        ));
-        assert_eq!(cold.compilation_attempts, 1);
-        assert_eq!(cold.persistent_hits, 0);
-        if native_target() == CompileTarget::WebKit {
-            assert!(cold.catalog.is_some());
-            assert!(matches!(
-                cold.artifact,
-                Some(CachedArtifact::Declarative(_))
-            ));
-        } else {
-            assert!(cold.catalog.is_none());
-            assert!(matches!(cold.artifact, Some(CachedArtifact::Strong(_))));
-        }
-        drop(cold);
-        drop(cold_persistent);
+                let mut cold = start();
+                let mut disk = Some(PersistentArtifactCache::open(&config).unwrap());
+                assert!(matches!(
+                    cold.resolve(Compiler::default(), &mut disk),
+                    BlockerCompileOutcome::Compiled(_)
+                ));
+                assert_eq!((cold.compilation_attempts, cold.persistent_hits), (1, 0));
+                assert_eq!(cold.catalog.is_some(), keeps, "{target:?}");
+                assert!(holds(&cold), "{target:?}");
+                drop((cold, disk));
 
-        let mut warm = ArtifactCache::new(PolicyCatalog::eager(catalog));
-        let mut warm_persistent = Some(PersistentArtifactCache::open(&config).unwrap());
-        assert!(matches!(
-            warm.resolve(Compiler::default(), &mut warm_persistent),
-            BlockerCompileOutcome::Compiled(_)
-        ));
-        assert_eq!(warm.compilation_attempts, 0);
-        assert_eq!(warm.persistent_hits, 1);
-        if native_target() == CompileTarget::WebKit {
-            assert!(warm.catalog.is_some());
-            assert!(matches!(
-                warm.artifact,
-                Some(CachedArtifact::Declarative(_))
-            ));
-        } else {
-            assert!(warm.catalog.is_none());
-            assert!(matches!(warm.artifact, Some(CachedArtifact::Strong(_))));
+                let mut warm = start();
+                let mut disk = Some(PersistentArtifactCache::open(&config).unwrap());
+                assert!(matches!(
+                    warm.resolve(Compiler::default(), &mut disk),
+                    BlockerCompileOutcome::Compiled(_)
+                ));
+                assert_eq!((warm.compilation_attempts, warm.persistent_hits), (0, 1));
+                assert!(holds(&warm), "{target:?}");
+                // Styles are built after the delivery, and the lists stay until
+                // then. Our own rules bring none to lists that have none.
+                assert_eq!(warm.catalog.is_some(), keeps || styled, "{target:?}");
+                warm.finish_styles(Compiler::default(), &mut disk);
+                assert_eq!(warm.catalog.is_some(), keeps, "{target:?}");
+                assert_eq!(warm.compilation_attempts, 0);
+            }
         }
     }
 

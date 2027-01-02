@@ -271,7 +271,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
         }
         Primitive::PolychromeSprite(sprite) => {
             hasher.write_u8(6);
-            hasher.write_u8((sprite.grayscale == true.into()) as u8);
+            hasher.write_u8(sprite.grayscale.raw() as u8);
             hash_f32(sprite.opacity, hasher);
             hash_bounds(&sprite.bounds, hasher);
             hash_mask(&sprite.content_mask, tile, hasher);

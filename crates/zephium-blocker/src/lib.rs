@@ -14,6 +14,8 @@ mod conditions;
 mod cosmetics;
 mod limits;
 mod priority;
+mod questions;
+mod refusing;
 mod report;
 mod rules;
 mod scriptlets;
@@ -38,6 +40,8 @@ pub use limits::{CompileLimitValues, CompileLimits, LimitConfigurationError};
 #[cfg(windows)]
 pub use priority::preparing_catalog;
 pub use priority::{preparation_cancelled, watch_compile_parent};
+pub use questions::CookieQuestions;
+pub use refusing::{refusing_rules, Refused, EASYLIST_COOKIES, UBLOCK_COOKIES};
 pub use report::{
     CompilationReport, InputDropCount, InputDropReason, RuntimeCoverage, SourceReport,
     WebKitCoverage, WebKitDropCount, WebKitDropReason,
@@ -46,6 +50,8 @@ pub use rules::{
     ArtifactDigest, CompiledRules, MatchError, NetworkAction, NetworkDecision, NetworkRequest,
     PolicyDigest, RequestMethod, ResourceType, WebKitRules,
 };
+#[doc(hidden)]
+pub use scriptlets::scriptlet_calls;
 pub use scriptlets::ScriptletTrust;
 #[doc(hidden)]
 pub use sha256::Sha256;

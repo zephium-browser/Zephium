@@ -29,6 +29,7 @@ pub use hub::legacy_fixture;
 pub use hub::StoreOpenError;
 #[cfg(all(windows, feature = "work-execution"))]
 pub use hub::WindowsWorkStorage;
+pub use hub::{copy_before_upgrade, BeforeUpgrade};
 
 mod work_frames;
 mod work_migration_v2;

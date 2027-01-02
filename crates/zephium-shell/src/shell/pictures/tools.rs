@@ -1218,6 +1218,7 @@ pub(super) fn happens(shots: &mut Shots) -> anyhow::Result<()> {
             at: jiff::Timestamp::now().as_second(),
         };
         let coming = vec![
+            file("4", "setup.dmg", "example.com", Got::Coming),
             file("3", "Catalogue proofs.pdf", "ateliernord.com", Got::Coming),
             file("2", "fonts.zip", "example.org", Got::Coming),
         ];

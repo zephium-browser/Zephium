@@ -215,7 +215,6 @@ impl Shell {
             }
             _ => return,
         };
-        let mut ended = None;
         let mut came = Vec::new();
         for d in entries.iter().rev() {
             let row = downloads::row(d);
@@ -224,17 +223,16 @@ impl Shell {
                 if row.just_ended(old) {
                     self.heard.download(&row);
                     came.push(row.id.clone());
-                    ended = Some(row.id.clone());
                 }
                 *old = row;
             } else {
                 self.downloads.insert(at, row);
             }
         }
-        for id in came {
-            self.came_in(id, cx);
+        for id in &came {
+            self.came_in(id.clone(), cx);
         }
-        self.downloads_moved(ended, cx);
+        self.downloads_moved(came, cx);
     }
     fn handle_download(
         &mut self,

@@ -42,7 +42,7 @@ impl<H: Host + Checkpoints + 'static> Run<H> {
     /// They told it to open what it finds, and less than that stands open.
     fn unopened(&self) -> Option<String> {
         let request = &self.state.request;
-        if !self.host.has_hands() || !request.typed {
+        if !self.host.has_hands() || !request.own() {
             return None;
         }
         fewer(&request.words, &self.state.did).map(|(wanted, open)| {

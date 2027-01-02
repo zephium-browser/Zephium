@@ -845,6 +845,14 @@ pub(crate) fn did_commit_navigation(
   if this.ivars().navigation_event_handler.is_none() {
     this.ivars().script_dialogs.document_committed();
   }
+  // The document is there. What the embedder evaluates from the handlers below
+  // runs at once and is answered; a queued script loses its completion.
+  let queued = match this.ivars().pending_scripts.lock() {
+    Ok(mut scripts) => scripts.take(),
+    // A poisoned script queue is not a reason to abort the whole browser
+    // from a page-driven navigation callback. Skip injection fail-closed.
+    Err(_) => None,
+  };
   if this.ivars().navigation_event_handler.is_some() {
     let committed_url = unsafe {
       webview
@@ -872,6 +880,9 @@ pub(crate) fn did_commit_navigation(
       // Missing/oversized current URLs, duplicate commits, and exhausted
       // identity state cannot be attributed safely. Do not run page-load
       // hooks or inject scripts into a rejected document.
+      if let Ok(mut scripts) = this.ivars().pending_scripts.lock() {
+        *scripts = queued;
+      }
       return;
     }
   }
@@ -882,16 +893,8 @@ pub(crate) fn did_commit_navigation(
     }
 
     // Inject scripts
-    let Ok(mut pending_scripts) = this.ivars().pending_scripts.lock() else {
-      // A poisoned script queue is not a reason to abort the whole browser
-      // from a page-driven navigation callback. Skip injection fail-closed.
-      return;
-    };
-    if let Some(scripts) = &*pending_scripts {
-      for script in scripts {
-        webview.evaluateJavaScript_completionHandler(&NSString::from_str(script), None);
-      }
-      *pending_scripts = None;
+    for script in queued.into_iter().flatten() {
+      webview.evaluateJavaScript_completionHandler(&NSString::from_str(&script), None);
     }
   }
 }

@@ -107,37 +107,7 @@ impl Server {
         let v = self.link.call(method, p, &mut vec![]).await?;
         let rows = arr(&v[if codex { "data" } else { "sessions" }])
             .take(PAGE)
-            .filter_map(|r| {
-                let folder = PathBuf::from(r["cwd"].as_str()?);
-                let (stamp, updated) = if let Some(secs) = r["updatedAt"].as_i64() {
-                    (secs, stamp(secs))
-                } else {
-                    let str = r["updatedAt"].as_str().unwrap_or_default();
-                    (
-                        str.parse::<jiff::Timestamp>()
-                            .map(|t| t.as_second())
-                            .unwrap_or(0),
-                        cap(str, 80),
-                    )
-                };
-                Some(FoundSession {
-                    provider: q.provider.clone(),
-                    native: NativeId(ident(&r[if codex { "id" } else { "sessionId" }]).ok()?),
-                    title: cap(
-                        r["name"]
-                            .as_str()
-                            .or_else(|| r["title"].as_str())
-                            .or_else(|| r["preview"].as_str())
-                            .unwrap_or("Untitled"),
-                        512,
-                    ),
-                    folder_exists: folder_exists(&folder),
-                    folder,
-                    branch: r["gitInfo"]["branch"].as_str().map(|s| cap(s, 256)),
-                    updated_at: updated,
-                    running_elsewhere: recent(stamp),
-                })
-            })
+            .filter_map(|r| listed(&q.provider, r))
             .collect();
         Ok(DiscoverPage {
             rows,
@@ -151,6 +121,38 @@ impl Server {
         }
         codex::history(&mut self.link, n, &mut vec![], PREVIEW, false).await
     }
+}
+/// One session as the program lists it. It is called by its own name, or by
+/// what was first said in it, which is often many lines.
+fn listed(provider: &Provider, r: &V) -> Option<FoundSession> {
+    let codex = *provider == Provider::Codex;
+    let folder = PathBuf::from(r["cwd"].as_str()?);
+    let (stamp, updated) = if let Some(secs) = r["updatedAt"].as_i64() {
+        (secs, stamp(secs))
+    } else {
+        let str = r["updatedAt"].as_str().unwrap_or_default();
+        (
+            str.parse::<jiff::Timestamp>()
+                .map(|t| t.as_second())
+                .unwrap_or(0),
+            cap(str, 80),
+        )
+    };
+    let title = ["name", "title", "preview"]
+        .iter()
+        .filter_map(|key| r[key].as_str())
+        .map(|said| line(said, 512))
+        .find(|said| !said.is_empty());
+    Some(FoundSession {
+        provider: provider.clone(),
+        native: NativeId(ident(&r[if codex { "id" } else { "sessionId" }]).ok()?),
+        title: title.unwrap_or_else(|| "Untitled".into()),
+        folder_exists: folder_exists(&folder),
+        folder,
+        branch: r["gitInfo"]["branch"].as_str().map(|s| cap(s, 256)),
+        updated_at: updated,
+        running_elsewhere: recent(stamp),
+    })
 }
 async fn serve(mut rx: mpsc::Receiver<Query>) {
     let mut server: Option<Server> = None;
@@ -736,10 +738,14 @@ impl Transcript {
                         .or_else(|| v["title"].as_str())
                         .or_else(|| v["summary"].as_str())
                     {
-                        title = Some(cap(text, 512))
+                        title = Some(line(text, 512)).filter(|t| !t.is_empty())
                     }
                 }
-                "user" if first.is_none() => first = message_text(&v).map(|s| cap(s, 512)),
+                "user" if first.is_none() => {
+                    first = message_text(&v)
+                        .map(|said| line(said, 512))
+                        .filter(|said| !said.is_empty())
+                }
                 _ => {}
             }
         }
@@ -865,6 +871,21 @@ fn message_text(v: &V) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_message_of_several_lines_is_listed_as_one_name() {
+        let row = json!({"id":"thread","cwd":"/project","preview":"Fix the login\n\nand then\r\nlook at the tests"});
+        let found = listed(&Provider::Codex, &row).expect("a row");
+        assert_eq!(found.title, "Fix the login and then look at the tests");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("projects/-project");
+        fs::create_dir_all(&dir).unwrap();
+        let said =
+            json!({"type":"user","cwd":"/project","message":{"content":"Plan it\nday by day"}});
+        fs::write(dir.join("native.jsonl"), format!("{said}\n")).unwrap();
+        let found = Index::scan(tmp.path(), HashSet::new()).files[0].summary(false);
+        assert_eq!(found.title, "Plan it day by day");
+    }
     #[test]
     fn sparse_transcript_reads_two_edges_and_preserves_recent_title() {
         use std::io::Write;

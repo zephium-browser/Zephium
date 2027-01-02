@@ -43,9 +43,8 @@ impl EngineHost {
             return;
         };
         let identifier = NSUUID::from_bytes(profile.bytes());
+        let store = crate::platform::imp::durable_data_store(&identifier, mtm);
         // SAFETY: main thread (`mtm`); the retained store outlives these calls.
-        let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm) };
-        // SAFETY: as above.
         let exact = unsafe {
             store.isPersistent()
                 && store.identifier().map(|value| value.as_bytes()) == Some(profile.bytes())

@@ -76,6 +76,11 @@ impl Shell {
         Some(&*view.passwords.value)
     }
 
+    /// This copy of the program never does.
+    pub(in crate::shell) fn keeps_no_passwords(&self) -> bool {
+        self.passwords().is_some_and(|p| p.lock == Lock::Off)
+    }
+
     /// Asks something of them, and goes on once it is settled.
     fn password_then(
         &mut self,
@@ -128,6 +133,14 @@ impl Shell {
                 .about("Open an ordinary window to see or save passwords.");
             return [
                 vec![("passwords private".into(), row.into_any_element())],
+                vec![],
+            ];
+        }
+        if self.keeps_no_passwords() {
+            let row = SettingRow::new("passwords-off", "Saving passwords is off")
+                .about(zephium_host::launch::NO_SECRETS);
+            return [
+                vec![("passwords save off".into(), row.into_any_element())],
                 vec![],
             ];
         }

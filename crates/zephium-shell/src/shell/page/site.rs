@@ -24,10 +24,18 @@ pub(super) struct Site {
     asked: Option<PageOrigin>,
     /// Asking whether its cookies should go.
     sure: bool,
+    /// To be loaded again once the changed rules are in place.
+    waits: Option<CardId>,
 }
 
 fn origin(url: &str) -> Option<PageOrigin> {
     PageOrigin::from_url(&url::Url::parse(url).ok()?).ok()
+}
+
+fn site_paused(view: Option<&zephium_host::contract::Frame>, url: &str) -> bool {
+    let site = zephium_core::blocker::BlockerSite::from_url(url);
+    view.zip(site)
+        .is_some_and(|(view, site)| view.sites.value.exceptions.contains(&site))
 }
 
 fn head_high() -> Pixels {
@@ -175,6 +183,43 @@ impl Shell {
                         .step(text::small())
                         .text_color(look.ink.tertiary)
                         .child(count),
+                )
+                .child(switch)
+                .into_any_element(),
+        );
+
+        // Questions about cookies. What lets a site's ads through lets
+        // everything of the site through.
+        let everywhere = self
+            .everyday
+            .view
+            .as_ref()
+            .is_none_or(|v| !v.sites.value.cookies_ask);
+        let paused = site_paused(self.everyday.view.as_deref(), url);
+        let refuses = everywhere && !paused && !known.as_ref().is_some_and(|k| k.cookies_ask_here);
+        let words: SharedString = match () {
+            _ if !everywhere => "Off everywhere".into(),
+            _ if paused => "Allowed here".into(),
+            _ => "".into(),
+        };
+        let cookies = "Say no to cookie banners";
+        let shell = cx.weak_entity();
+        let turns = at.clone();
+        let switch = Switch::new("site-cookies", cookies, refuses)
+            .disabled(!everywhere || paused || private || known.is_none())
+            .on_change(move |refuse, _, cx| {
+                let Some(origin) = turns.clone() else { return };
+                let _ = shell.update(cx, |this, cx| this.say_no_on_site(origin, refuse, cx));
+            });
+        rows.push(
+            line()
+                .child(name(cookies))
+                .child(
+                    div()
+                        .flex_none()
+                        .step(text::small())
+                        .text_color(look.ink.tertiary)
+                        .child(words),
                 )
                 .child(switch)
                 .into_any_element(),
@@ -416,6 +461,39 @@ impl Shell {
             .child(line);
         let high = pad * 2. + head_high() + size::control_l();
         (panel.into_any_element(), high)
+    }
+
+    pub(in crate::shell) fn say_no_on_site(
+        &mut self,
+        origin: PageOrigin,
+        refuse: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.front.site.waits = self.open_page_id();
+        self.browse_then(
+            Ask::Site(SiteAsk::CookiesOn { origin, refuse }),
+            |this, done, cx| {
+                if let Err(words) = done {
+                    this.front.site.waits = None;
+                    this.notice(words, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The page whose cookie switch was turned, now that the rules say so too.
+    pub fn site_rules_settled(
+        &mut self,
+        profile: zephium_core::ids::ProfileId,
+        cx: &mut Context<Self>,
+    ) {
+        if profile == self.store.scope().0.profile
+            && let Some(id) = self.front.site.waits.take()
+        {
+            self.pages.borrow_mut().reload(id);
+            cx.notify();
+        }
     }
 
     pub(in crate::shell) fn reload_front(&mut self, cx: &mut Context<Self>) {

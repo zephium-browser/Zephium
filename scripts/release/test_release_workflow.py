@@ -231,6 +231,24 @@ class NativePackagingTests(unittest.TestCase):
             self.assertEqual(tool[tool.index("--target") + 1], "aarch64-apple-darwin")
             self.assertNotIn("ZEPHIUM_BLOCKER_BUNDLE", run.call_args.kwargs["env"])
 
+    def test_uninstall_takes_away_every_license_setup_brings(self):
+        import bundle
+        from unittest.mock import patch
+
+        def notices(*command):
+            Path(command[-1]).write_text('notices')
+
+        setup = (ROOT / 'packaging/windows/browser.nsi').read_text()
+        gone = setup.split('Section "Uninstall"', 1)[1]
+        with tempfile.TemporaryDirectory() as work, patch.object(bundle, 'run', notices):
+            stage = Path(work)
+            bundle.resources(stage)
+            brought = [file.relative_to(stage) for file in stage.rglob('*') if file.is_file()]
+        self.assertIn(Path('licenses/blocker/NOTICE-cookies.txt'), brought)
+        for file in brought:
+            line = 'Delete "$INSTDIR\\' + '\\'.join(file.parts) + '"'
+            self.assertIn(line, gone)
+
     def test_unsigned_archive_is_separate_and_requires_a_complete_app(self):
         import bundle
         import tarfile
@@ -281,8 +299,38 @@ class NativePackagingTests(unittest.TestCase):
         self.assertNotIn('CFBundleURLTypes', dev)
         self.assertEqual(stable['CFBundleShortVersionString'], '2.0.1')
         self.assertEqual(stable['LSEnvironment']['MallocLargeCache'], '0')
+        self.assertEqual(dev['LSEnvironment'], stable['LSEnvironment'] | bundle.LOCAL)
+        self.assertFalse(stable['LSEnvironment'].keys() & bundle.LOCAL)
         for capability in ['Microphone', 'Camera', 'Location', 'LocalNetwork', 'DownloadsFolder']:
             self.assertTrue(stable['NS' + capability + 'UsageDescription'])
+
+    def test_a_development_copy_carries_the_program_agents_use(self):
+        import bundle
+        import sys
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as work:
+            target = Path(work).resolve()
+
+            def build(command, **_):
+                (target / 'app').mkdir()
+                for at, word in enumerate(command):
+                    if word == '-p':
+                        (target / 'app' / command[at + 1]).write_bytes(b'built')
+
+            signed = []
+            with patch.object(bundle, 'version', lambda: '2.0.0'), \
+                    patch.object(bundle, 'target_dir', lambda: target), \
+                    patch.object(bundle, 'build_shell', build), \
+                    patch.object(bundle, 'run', lambda *args: signed.append(args[-1])), \
+                    patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(sys, 'argv', ['bundle.py', '--dev']), \
+                    patch('builtins.print'):
+                bundle.main()
+            binaries = target / 'app/Zephium Two Dev.app/Contents/MacOS'
+            self.assertEqual(sorted(p.name for p in binaries.iterdir()),
+                             ['zephium-cli', 'zephium-shell'])
+            self.assertIn('zephium-cli', [Path(at).name for at in signed])
 
 
 if __name__ == '__main__':

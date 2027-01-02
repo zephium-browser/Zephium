@@ -191,6 +191,7 @@ fn plan(id: &str) -> String {
 impl Shell {
     fn preference(&self, what: P) -> String {
         match self.store.state.settings.value.value(what) {
+            V::Text(word) if what == P::AnswerModel => services::answering(word),
             V::Text(word) => word,
             _ => String::new(),
         }

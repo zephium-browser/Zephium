@@ -402,6 +402,22 @@ impl AgentHost {
         Ok(StartReceipt(None))
     }
 
+    /// Puts a line of the app's own into the talk of a running session, in
+    /// the turn it is about.
+    pub fn note(&self, id: &SessionId, turn: TurnId, body: ItemBody) {
+        if let Some(rt) = &self.native {
+            return rt.note(id, turn, body);
+        }
+        let mut state = self.sessions.lock().expect("session lock");
+        let (Some(session), Some(output)) = (state.live.get_mut(id), &self.output) else {
+            return;
+        };
+        let item = session.push(&turn, body, 0);
+        let events = vec![SessionEvent::Item(item)];
+        // A full queue loses the line from the screen's news, not from the talk.
+        let _ = output.tx.try_send(Batch::Events(id.clone(), events));
+    }
+
     pub fn send(
         &self,
         id: &SessionId,

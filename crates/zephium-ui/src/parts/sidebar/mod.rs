@@ -221,6 +221,14 @@ impl Sidebar {
                         }
                     })
                 })
+                .when_some(self.actions.on_app_close.clone(), |el, close| {
+                    el.on_aux_click(move |e, w, cx| {
+                        if e.is_middle_click() {
+                            cx.stop_propagation();
+                            close(id, w, cx)
+                        }
+                    })
+                })
                 .when_some(self.actions.on_app_menu.clone(), |el, menu| {
                     el.on_mouse_down(MouseButton::Right, move |e, w, cx| {
                         cx.stop_propagation();
@@ -644,6 +652,21 @@ impl Sidebar {
             .when_some(self.actions.on_row.clone(), |el, press| {
                 el.on_click(move |event, window, cx| press((key, event.click_count()), window, cx))
             })
+            // The middle button closes a page where it lies, as on a tab.
+            .when_some(
+                self.actions
+                    .on_close
+                    .clone()
+                    .filter(|_| row.moves && row.kind == "page"),
+                |el, close| {
+                    el.on_aux_click(move |event, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            close(key, window, cx)
+                        }
+                    })
+                },
+            )
             .when_some(self.actions.on_menu.clone(), |el, menu| {
                 el.on_mouse_down(
                     MouseButton::Right,
@@ -886,7 +909,8 @@ impl Sidebar {
                     div()
                         .flex()
                         .flex_col()
-                        .flex_none()
+                        .flex_grow(1.)
+                        .flex_shrink_0()
                         .gap(space::s6())
                         .pt(space::s8())
                         .children(offers),

@@ -116,6 +116,9 @@
         state.fingerprint !== fingerprint || state.seen.size >= 2048 || state.waiter) return null;
     return new Promise(resolve => {
       state.waiter = batch => {
+        // Only out of sight, as behind another window, which nobody tells the
+        // browser. It asks again and is answered once the page is seen.
+        if (!batch && generic === state && document.hidden) { resolve("hidden"); return; }
         if (!batch || generic !== state || document.hidden || !matches(expectedToken, expectedUrl)) {
           resolve(null); return;
         }
