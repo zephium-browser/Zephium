@@ -495,7 +495,7 @@ impl Shell {
             let _ = shell.update(cx, |this, cx| this.show_downloads(cx));
         };
         // One held back is asked about here, ahead of what still comes, and
-        // those of one site at once.
+        // those of one site together.
         let asked = &self.downloads_place.asked;
         let held = |d: &&Downloading| d.got == Got::Held && asked.contains(&d.id);
         let mut held: Vec<_> = self.downloads.iter().filter(held).collect();
@@ -519,14 +519,20 @@ impl Shell {
                 1 => d.name.clone(),
                 n => format!("{n} files").into(),
             };
+            // A file is kept only by whoever has read its name: several are
+            // shown in the list, each with its own answers.
+            let first = match held.len() {
+                1 => answer("download-keep", "Keep", DownloadIntent::Keep),
+                _ => Button::new("download-show", "Show")
+                    .size(ButtonSize::Small)
+                    .on_press(open.clone()),
+            };
             let line = Notice::new("held-download", sign, words)
                 .tone(tone)
                 // The sidebar has no room for more than the site beside the
                 // two answers; the sign says that it warns.
                 .detail(d.site.clone())
-                .action(
-                    answer("download-keep", "Keep", DownloadIntent::Keep).kind(ButtonKind::Bare),
-                )
+                .action(first.kind(ButtonKind::Bare))
                 .action(answer("download-delete", "Delete", DownloadIntent::Delete))
                 .on_press(open);
             return Some(line);
@@ -655,6 +661,98 @@ mod tests {
             assert!(line(b)?, "its question left before it was answered");
             b.update(|s, _, cx| s.set_downloads(vec![row(Got::Stopped)], cx))?;
             assert!(!line(b)?);
+            Ok(())
+        })
+    }
+
+    /// A site could put one harmful file among harmless ones.
+    #[test]
+    fn no_press_on_the_question_of_several_files_keeps_one() -> anyhow::Result<()> {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        crate::shell::bench::run(|b| {
+            let ids: Vec<gpui::SharedString> = (0..5).map(|n| n.to_string().into()).collect();
+            let rows = |got: Got| -> Vec<Downloading> {
+                let row = |id: &gpui::SharedString| Downloading {
+                    id: id.clone(),
+                    name: format!("file{id}.exe").into(),
+                    site: "files.example".into(),
+                    received: 0,
+                    total: None,
+                    got: got.clone(),
+                    insecure: false,
+                    at: 0,
+                };
+                ids.iter().map(row).collect()
+            };
+            let sent: Rc<RefCell<Vec<DownloadIntent>>> = Rc::default();
+            let heard = sent.clone();
+            b.update(move |_, _, cx| {
+                cx.subscribe_self(move |_, intent: &DownloadIntent, _| {
+                    heard.borrow_mut().push(intent.clone())
+                })
+                .detach();
+            })?;
+            let pass = |b: &mut Bench| -> anyhow::Result<()> {
+                for _ in 0..40 {
+                    b.cx.advance_clock(Duration::from_secs(1) / 60);
+                    b.cx.run_until_parked();
+                    b.cx.update_window(b.window, |_, w, cx| {
+                        w.simulate_next_frame(cx);
+                        w.draw(cx).clear(cx);
+                    })?;
+                }
+                Ok(())
+            };
+            b.update(|s, _, cx| s.keep_card(false, cx))?;
+            b.update(|s, _, cx| s.set_downloads(rows(Got::Coming), cx))?;
+            b.update(|s, _, cx| s.set_downloads(rows(Got::Held), cx))?;
+            pass(b)?;
+            let at = b.update(|s, w, cx| {
+                let well = s.well();
+                let line = s.render_downloads(f32::from(well.size.height), w, cx);
+                line.map(|(_, at)| at + well.origin)
+            })?;
+            let at = at.ok_or_else(|| anyhow::anyhow!("no question stands"))?;
+            let step = at.size.width / 48.;
+            let mut x = at.left() + step / 2.;
+            while x < at.right() {
+                b.update(|s, _, cx| {
+                    s.show_panel(None, cx);
+                    s.keep_card(false, cx);
+                    s.downloads_place.asked = ids.clone();
+                    cx.notify();
+                })?;
+                pass(b)?;
+                let position = gpui::point(x, at.center().y);
+                b.cx.update_window(b.window, |_, w, cx| {
+                    let down = gpui::MouseDownEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    let up = gpui::MouseUpEvent {
+                        position,
+                        click_count: 1,
+                        ..Default::default()
+                    };
+                    w.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                    w.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                })?;
+                b.cx.run_until_parked();
+                x += step;
+            }
+            let sent = sent.borrow();
+            let deleted = |i: &&DownloadIntent| matches!(i, DownloadIntent::Delete(_));
+            assert!(
+                sent.iter().any(|i| deleted(&i)),
+                "no press reached an answer"
+            );
+            assert!(
+                !sent.iter().any(|i| matches!(i, DownloadIntent::Keep(_))),
+                "a press kept a file nobody had seen by name"
+            );
             Ok(())
         })
     }
