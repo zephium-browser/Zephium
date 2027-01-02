@@ -288,8 +288,9 @@ impl Scene {
         // The air around it shines on the side that is lit.
         let side = -(self.age - 0.5).signum() * (turn * 0.5 + 0.5) * 0.10;
         let lit_side = self.from(p, (self.moon.0 + side / ACROSS, self.moon.1), 1.);
+        let wide = self.from(p, (self.moon.0 + side * 2. / ACROSS, self.moon.1), 1.);
         let halo = (0.34 * (-(lit_side - 0.05).max(0.) / 0.045).exp()
-            + 0.13 * (-(away / 0.30).powf(1.5)).exp())
+            + 0.13 * (-(wide / 0.30).powf(1.5)).exp())
             * full;
         let thin = (h.thin * 0.62 * (0.25 + near)).max(h.strands * (0.08 + 0.12 * near));
         let mut tone = cloud.max((sky + halo + thin * 0.62) * (1. - h.cover));
@@ -315,7 +316,9 @@ impl Scene {
             let new = turn.max(0.);
             let day = (here.lit.powf(0.72 - 0.30 * new) * (1.1 + 0.3 * new)).min(1.);
             let seas = ((here.ash - 0.28) / 0.60).clamp(0., 1.);
-            let ash = (0.035 + 0.085 * new) + (0.07 + 0.20 * new) * seas;
+            // Its dark side ends in a line of its own against the night.
+            let edge = soft(0.90, 0.99, u.hypot(v)) * (0.10 + 0.14 * new);
+            let ash = (0.04 + 0.16 * new) + (0.07 + 0.20 * new) * seas + edge;
             let moon = day + ash * (1. - (here.lit * 3.).min(1.));
             tone =
                 tone * (1. - here.disc) + here.disc * (moon * clear + thin * 0.55 * (1. - clear));
