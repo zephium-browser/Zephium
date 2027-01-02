@@ -95,7 +95,10 @@ fn column() -> Pixels {
 /// How far one browser's things have come.
 #[derive(Clone, Debug)]
 enum Bringing {
-    Bookmarks,
+    Bookmarks {
+        /// Its history, when that came over before.
+        visits: Option<u32>,
+    },
     History {
         bookmarks: u32,
     },
@@ -108,6 +111,11 @@ enum Bringing {
         bookmarks: u32,
         why: &'static str,
     },
+    /// Its history came over and its bookmarks did not.
+    Unmarked {
+        visits: u32,
+        why: &'static str,
+    },
     Failed(&'static str),
 }
 
@@ -118,7 +126,10 @@ fn begins(was: Option<&Bringing>) -> Bringing {
         Some(Bringing::Partly { bookmarks, .. }) => Bringing::History {
             bookmarks: *bookmarks,
         },
-        _ => Bringing::Bookmarks,
+        Some(Bringing::Unmarked { visits, .. }) => Bringing::Bookmarks {
+            visits: Some(*visits),
+        },
+        _ => Bringing::Bookmarks { visits: None },
     }
 }
 
@@ -130,6 +141,9 @@ fn brought_outcome(
     visits: Result<u32, &'static str>,
 ) -> Bringing {
     match (bookmarks, visits) {
+        (Err(why), Ok(visits)) if has_bookmarks && has_history => {
+            Bringing::Unmarked { visits, why }
+        }
         (Err(why), _) if has_bookmarks => Bringing::Failed(why),
         (Ok(bookmarks), Err(why)) if has_history && has_bookmarks => {
             Bringing::Partly { bookmarks, why }
@@ -388,6 +402,11 @@ impl Shell {
         if let Bringing::History { bookmarks } = begins {
             return self.bring_history(browser, profile, has, Ok(bookmarks), cx);
         }
+        // What came over the last time is not read again.
+        let had = match begins {
+            Bringing::Bookmarks { visits } => visits,
+            _ => None,
+        };
         let next = profile.clone();
         self.browse_then(
             Ask::Bookmarks(BookmarkAsk::Browser { browser, profile }),
@@ -405,8 +424,13 @@ impl Shell {
                 if let Some(list) = view {
                     this.offer_sites(list.pinned.iter().map(|e| (e.title.clone(), e.url.clone())));
                 }
+                let bookmarks_read = done.map(|()| bookmarks);
+                if let Some(visits) = had {
+                    let now = brought_outcome(has, bookmarks_read, Ok(visits));
+                    return this.brought(browser, now, cx);
+                }
                 this.brought(browser, Bringing::History { bookmarks }, cx);
-                this.bring_history(browser, next, has, done.map(|()| bookmarks), cx);
+                this.bring_history(browser, next, has, bookmarks_read, cx);
             },
             cx,
         );
@@ -900,7 +924,7 @@ impl Shell {
             let mut end = Vec::new();
             let busy = matches!(
                 state,
-                Some((_, Bringing::Bookmarks | Bringing::History { .. }))
+                Some((_, Bringing::Bookmarks { .. } | Bringing::History { .. }))
             );
             let about = match state.map(|(_, s)| s) {
                 None => match (profile.bookmarks, profile.history) {
@@ -908,7 +932,7 @@ impl Shell {
                     (true, false) => "Bookmarks".to_owned(),
                     _ => "History".to_owned(),
                 },
-                Some(Bringing::Bookmarks) => "Reading its bookmarks…".into(),
+                Some(Bringing::Bookmarks { .. }) => "Reading its bookmarks…".into(),
                 Some(Bringing::History { bookmarks }) => format!(
                     "{} · reading its history…",
                     many(*bookmarks as usize, "bookmark", "bookmarks")
@@ -921,6 +945,10 @@ impl Shell {
                 Some(Bringing::Partly { bookmarks, why }) => format!(
                     "{} · history didn’t come over. {why}",
                     many(*bookmarks as usize, "bookmark", "bookmarks")
+                ),
+                Some(Bringing::Unmarked { visits, why }) => format!(
+                    "{} · bookmarks didn’t come over. {why}",
+                    many(*visits as usize, "visit", "visits")
                 ),
                 Some(Bringing::Failed(why)) => (*why).to_owned(),
             };
@@ -970,7 +998,7 @@ impl Shell {
                         .color(look.status.good.text)
                         .into_any_element(),
                 ),
-                Some(Bringing::Bookmarks | Bringing::History { .. }) => end.push(
+                Some(Bringing::Bookmarks { .. } | Bringing::History { .. }) => end.push(
                     crate::shell::creature::at_work(RunState::Working(Turning::Going)),
                 ),
                 other => {
@@ -1317,14 +1345,16 @@ impl Shell {
             || start
                 .brought
                 .iter()
-                .any(|(_, s)| matches!(s, Bringing::Bookmarks | Bringing::History { .. }))
+                .any(|(_, s)| matches!(s, Bringing::Bookmarks { .. } | Bringing::History { .. }))
             || start.exported.as_ref().is_some_and(|e| e.is_coming());
         let some = matches!(previous, Some(MigrationState::Done(_)))
             || start.exported.as_ref().is_some_and(|e| e.is_here())
-            || start
-                .brought
-                .iter()
-                .any(|(_, s)| matches!(s, Bringing::Done { .. } | Bringing::Partly { .. }));
+            || start.brought.iter().any(|(_, s)| {
+                matches!(
+                    s,
+                    Bringing::Done { .. } | Bringing::Partly { .. } | Bringing::Unmarked { .. }
+                )
+            });
         let look = cx.look();
         let marks = (!alone).then(|| {
             div()
@@ -1701,8 +1731,13 @@ fn trying_again_asks_only_for_what_did_not_come_over() {
         begins(Some(&partly)),
         Bringing::History { bookmarks: 5 }
     ));
+    let unmarked = brought_outcome((true, true), Err(why), Ok(9));
+    assert!(matches!(
+        begins(Some(&unmarked)),
+        Bringing::Bookmarks { visits: Some(9) }
+    ));
     for was in [None, Some(&Bringing::Failed(why))] {
-        assert!(matches!(begins(was), Bringing::Bookmarks));
+        assert!(matches!(begins(was), Bringing::Bookmarks { visits: None }));
     }
 }
 
@@ -1715,7 +1750,7 @@ fn a_part_that_could_not_be_read_is_never_counted_as_done() {
     ));
     assert!(matches!(
         brought_outcome((true, true), Err(why), Ok(9)),
-        Bringing::Failed(_)
+        Bringing::Unmarked { visits: 9, .. }
     ));
     assert!(matches!(
         brought_outcome((false, true), Err(why), Err(why)),
