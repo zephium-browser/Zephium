@@ -19,12 +19,12 @@ use super::ParentHandle;
 thread_local! {
     static HOST: RefCell<Option<EngineHost>> = const { RefCell::new(None) };
     static PENDING: RefCell<VecDeque<QueuedHostTask>> = const { RefCell::new(VecDeque::new()) };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     static PENDING_EXTENSION_BROWSER_REQUEST_TERMINALS: Cell<ExtensionBrowserRequestTerminalSlots> =
         const { Cell::new(ExtensionBrowserRequestTerminalSlots::EMPTY) };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     static EXTENSION_BROWSER_REQUEST_TERMINAL_INVARIANT_FAILED: Cell<bool> = const { Cell::new(false) };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     static EXTENSION_BROWSER_REQUEST_TERMINAL_FAILURE_REPORTED: Cell<bool> = const { Cell::new(false) };
     #[cfg(target_os = "macos")]
     static PENDING_PAGE_PERMISSION_TERMINALS: Cell<PagePermissionTerminalSlots> =
@@ -47,11 +47,11 @@ thread_local! {
 
 type HostTask = Box<dyn FnOnce(&mut EngineHost)>;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const EXTENSION_BROWSER_REQUEST_TERMINAL_CAPACITY: usize =
     2 * zephium_core::extensions::MAX_PENDING_EXTENSION_BROWSER_REQUESTS;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 type ExtensionBrowserRequestTerminalSlots =
     ExactTerminalSlots<EXTENSION_BROWSER_REQUEST_TERMINAL_CAPACITY>;
 #[cfg(target_os = "macos")]
@@ -65,7 +65,7 @@ type PagePermissionTerminalSlots = ExactTerminalSlots<PAGE_PERMISSION_TERMINAL_C
 /// Native callbacks and their independently scheduled cancellation barriers
 /// can contribute at most two exact tasks per logical reservation. The ring
 /// never allocates, grows, replaces, or silently drops an accepted terminal.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct ExactTerminalSlots<const CAPACITY: usize> {
     slots: [Option<HostTask>; CAPACITY],
     head: usize,
@@ -79,7 +79,7 @@ struct ExactTerminalSlots<const CAPACITY: usize> {
     overflow_predecessors: usize,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl<const CAPACITY: usize> ExactTerminalSlots<CAPACITY> {
     const EMPTY: Self = Self {
         slots: [const { None }; CAPACITY],
@@ -130,7 +130,7 @@ impl<const CAPACITY: usize> ExactTerminalSlots<CAPACITY> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl<const CAPACITY: usize> Default for ExactTerminalSlots<CAPACITY> {
     fn default() -> Self {
         Self::EMPTY
@@ -394,13 +394,13 @@ pub(crate) fn install(
             .clear();
         Ok::<(), String>(())
     })?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     PENDING_EXTENSION_BROWSER_REQUEST_TERMINALS.with(|pending| {
         drop(pending.replace(ExtensionBrowserRequestTerminalSlots::EMPTY));
     });
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     EXTENSION_BROWSER_REQUEST_TERMINAL_INVARIANT_FAILED.with(|failed| failed.set(false));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     EXTENSION_BROWSER_REQUEST_TERMINAL_FAILURE_REPORTED.with(|reported| reported.set(false));
     #[cfg(target_os = "macos")]
     PENDING_PAGE_PERMISSION_TERMINALS.with(|pending| {
@@ -701,13 +701,13 @@ pub(crate) fn make_unavailable_for_test() {
     HOST_INSTALLING.with(|installing| installing.set(false));
     HOST.with(|host| *host.borrow_mut() = None);
     PENDING.with(|pending| pending.borrow_mut().clear());
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     PENDING_EXTENSION_BROWSER_REQUEST_TERMINALS.with(|pending| {
         drop(pending.replace(ExtensionBrowserRequestTerminalSlots::EMPTY));
     });
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     EXTENSION_BROWSER_REQUEST_TERMINAL_INVARIANT_FAILED.with(|failed| failed.set(false));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     EXTENSION_BROWSER_REQUEST_TERMINAL_FAILURE_REPORTED.with(|reported| reported.set(false));
     #[cfg(target_os = "macos")]
     PENDING_PAGE_PERMISSION_TERMINALS.with(|pending| {
@@ -823,7 +823,7 @@ pub(crate) const fn agent_context_terminal_depth_for_audit() -> Option<usize> {
 /// browser-request or compatibility-broker completion. The fixed FIFO is
 /// sized from both global request ceilings, so WebKit re-entry cannot crowd
 /// it out with renderer work.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn with_extension_browser_request_terminal<F>(f: F) -> bool
 where
     F: FnOnce(&mut EngineHost) + 'static,
@@ -857,7 +857,7 @@ where
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn drain_extension_browser_request_terminals() -> bool {
     enum Drain {
         Complete(bool),
@@ -880,7 +880,7 @@ fn drain_extension_browser_request_terminals() -> bool {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn drain_extension_browser_request_terminals_with_host(host: &mut EngineHost) -> bool {
     loop {
         let task = PENDING_EXTENSION_BROWSER_REQUEST_TERMINALS.with(|pending| {
@@ -1361,7 +1361,7 @@ where
         Executed,
         Reentrant,
         Unavailable,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         TerminalFailed,
     }
 
@@ -1376,7 +1376,7 @@ where
                 return Access::Unavailable;
             };
             if priority == HostTaskPriority::Shutdown {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 if !drain_extension_browser_request_terminals_with_host(host) {
                     return Access::TerminalFailed;
                 }
@@ -1400,7 +1400,7 @@ where
     });
     match access {
         Access::Unavailable => return false,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         Access::TerminalFailed => return false,
         Access::Reentrant => {
             return PENDING.with(|pending| {
@@ -1445,7 +1445,7 @@ where
         Access::Executed => {}
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if !drain_extension_browser_request_terminals() {
         HOST_SEALED.with(|sealed| sealed.set(true));
         return false;
@@ -1514,7 +1514,7 @@ where
             HOST_SEALED.with(|sealed| sealed.set(true));
             return false;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !drain_extension_browser_request_terminals() {
             HOST_SEALED.with(|sealed| sealed.set(true));
             return false;
@@ -1820,6 +1820,23 @@ mod tests {
         transferred_erasure_exit_settlement, windows_profile_provenance_presence_is_consistent,
         TransferredErasureExitSettlement,
     };
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn extension_settlements_survive_reentrant_host_and_queue_borrows() {
+        HOST.with(|host| {
+            let _host = host.borrow_mut();
+            PENDING.with(|queue| {
+                let _queue = queue.borrow_mut();
+                assert!(with_extension_browser_request_terminal(|_| {}));
+            });
+        });
+        PENDING_EXTENSION_BROWSER_REQUEST_TERMINALS.with(|pending| {
+            let mut slots = pending.take();
+            assert!(slots.pop_front().is_some());
+            assert!(slots.pop_front().is_none());
+        });
+    }
 
     fn queued(priority: HostTaskPriority) -> QueuedHostTask {
         QueuedHostTask {

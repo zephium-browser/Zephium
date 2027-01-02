@@ -13,6 +13,11 @@ const MAGIC: &[u8; 4] = b"Cr24";
 const SIGNATURE_CONTEXT: &[u8] = b"CRX3 SignedData\x00";
 const ZIP_MAGIC: &[u8; 4] = b"PK\x03\x04";
 
+const P256_SPKI_PREFIX: &[u8] = &[
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+
 const OID_RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_PRIME256V1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
@@ -62,6 +67,24 @@ struct Proof<'a> {
     kind: KeyKind,
     public_key: &'a [u8],
     signature: &'a [u8],
+}
+
+/// Mints a throwaway P-256 keypair and returns only its public key (SPKI
+/// DER) and private key (PKCS#8). Only the public half is ever recorded in
+/// a manifest or a package; the private half signs nothing and is discarded
+/// by callers. Used to give an unpacked local extension a stable native
+/// identity on Windows, once, at install time.
+pub fn generate_developer_key() -> Result<(Vec<u8>, Vec<u8>), CrxError> {
+    use ring::rand::SystemRandom;
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+        .map_err(|_| CrxError::Key)?;
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
+        .map_err(|_| CrxError::Key)?;
+    let mut spki = P256_SPKI_PREFIX.to_vec();
+    spki.extend_from_slice(pair.public_key().as_ref());
+    Ok((spki, pkcs8.as_ref().to_vec()))
 }
 
 /// Verifies a CRX3 package with Chrome's semantics: every proof must verify,
@@ -353,11 +376,6 @@ pub(crate) mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::*;
-
-    const P256_SPKI_PREFIX: &[u8] = &[
-        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
-        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-    ];
 
     pub(crate) struct TestKey {
         pair: EcdsaKeyPair,

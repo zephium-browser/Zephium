@@ -73,8 +73,11 @@ pub(super) fn record_signed_key(dir: &Path, key: &[u8]) -> Result<(), String> {
     use base64::Engine as _;
     let path = dir.join("manifest.json");
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    // Lenient like Manifest::load: Chrome manifests may carry comments or
+    // trailing commas, which strict serde_json would reject here.
+    let strict = zephium_webext::manifest::to_strict_json(&String::from_utf8_lossy(&bytes));
     let mut manifest: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        serde_json::from_str(&strict).map_err(|e| e.to_string())?;
     manifest["key"] = base64::engine::general_purpose::STANDARD.encode(key).into();
     std::fs::write(
         path,

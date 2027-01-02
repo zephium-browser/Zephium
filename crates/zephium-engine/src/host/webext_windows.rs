@@ -2,6 +2,8 @@
 use crate::platform::imp::extensions as native;
 #[path = "webext_windows_popup.rs"]
 mod popup;
+#[path = "webext_windows_tabs.rs"]
+mod tabs;
 
 use super::resources::{NativeResourceClass, NativeResourceLease};
 use serde_json::{json, Value};
@@ -36,6 +38,7 @@ struct ExtensionView {
 
 #[derive(Default)]
 struct Action {
+    tabs: tabs::Broker,
     recovery: HostRecovery,
     binding: Option<(ItemId, i64)>,
     state: Option<ExtensionActionState>,
@@ -480,7 +483,15 @@ impl super::EngineHost {
             return Err("Extension replacement could not retire the previous runtime.".into());
         }
         let runtime = ExtensionRuntimeInstance::new(profile, load.install, generation);
-        let action = Rc::new(RefCell::new(Action::default()));
+        let mut initial = Action::default();
+        initial.tabs.enabled = manifest.raw()["permissions"]
+            .as_array()
+            .is_some_and(|permissions| permissions.iter().any(|p| p == "tabs"))
+            && manifest
+                .raw()
+                .pointer("/background/service_worker")
+                .is_some_and(Value::is_string);
+        let action = Rc::new(RefCell::new(initial));
         // Profile objects are tied to their originating controller. Keep the
         // management controller alive for the entire native install lifetime.
         let bridge = match self.extension_view(profile, &load.extension_id, action.clone(), runtime)
@@ -780,6 +791,10 @@ impl super::EngineHost {
                 };
                 if value["kind"] == "ready" {
                     sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
+                    return;
+                }
+                if value["kind"] == "workerTab" {
+                    super::dispatch::try_with(move |host| host.request_worker_tab(runtime, value));
                     return;
                 }
                 if value["kind"] != "action" {

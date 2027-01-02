@@ -8,7 +8,8 @@ impl Shell {
         let id = request.id();
         // Only macOS can revoke a created tab whose first navigation was lost.
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-        let mut settlement = if !self.bootstrapped
+        let mut settlement = if request.has_expired()
+            || !self.bootstrapped
             || !self.extension_browser_surfaces.is_active(profile)
             || self.profile_deletion_quarantines(profile)
         {
@@ -18,10 +19,14 @@ impl Shell {
         } else {
             if self.active_browser_page().is_some()
                 && !self.browser_return_ready
-                && matches!(
-                    request.action(),
-                    ExtensionBrowserRequestAction::CreateTab { .. }
-                )
+                && match request.action() {
+                    ExtensionBrowserRequestAction::CreateTab { .. } => true,
+                    ExtensionBrowserRequestAction::ActivateTab { tab } => {
+                        self.can_activate_extension_tab(profile, *tab)
+                            && !self.item_in_focused_scope(*tab)
+                    }
+                    _ => false,
+                }
             {
                 if self.browser_after_return.is_some() {
                     let _ = self.engine.settle_extension_browser_request(
@@ -207,9 +212,9 @@ impl Shell {
         active: bool,
     ) -> ExtensionBrowserRequestSettlement {
         // The current product model owns one extension-visible window per
-        // profile and exposes no background-window focus primitive. Refuse an
-        // ambiguous or inactive creation rather than mutating whichever
-        // window happens to be focused.
+        // profile and exposes no background-window focus primitive. Refuse
+        // an ambiguous creation rather than mutating whichever window
+        // happens to be focused.
         let Some(window) = self.windows.focused() else {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         };
@@ -218,12 +223,31 @@ impl Shell {
         {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         }
-        if !active {
-            return rejected(ExtensionBrowserRequestRejection::Unsupported);
-        }
-        #[allow(unused_mut)]
-        let Some((tab, mut effects)) = self.open_tab_with_id() else {
-            return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+        // Agents create their tabs in the background, behind the user's tab.
+        // Give such a tab the dedicated "Alma" space up front, and never
+        // activate it (or anything else) in the user's current space, so
+        // their tabs, focus and history stay untouched. A foreground create
+        // keeps the old behavior: current space, focused.
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
+        let (tab, mut effects) = if active {
+            let Some(opened) = self.open_tab_with_id() else {
+                return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+            };
+            opened
+        } else {
+            let Some(space) = self.extension_alma_space(profile) else {
+                return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+            };
+            let tab = ItemId::generate();
+            let placement = Placement::Space {
+                space,
+                section: SpaceSection::Today,
+            };
+            if !self.items.insert_tab(tab, placement) {
+                return rejected(ExtensionBrowserRequestRejection::CapacityExceeded);
+            }
+            self.items.set_lifecycle(tab, Lifecycle::Inactive);
+            (tab, Vec::new())
         };
         #[cfg(not(target_os = "macos"))]
         if let Some(url) = url {
@@ -266,16 +290,41 @@ impl Shell {
         }
     }
 
+    fn can_activate_extension_tab(&self, profile: ProfileId, tab: ItemId) -> bool {
+        self.windows.focused().is_some_and(|w| w.profile == profile)
+            && self.extension_tab_in_scope(tab, profile)
+    }
+
     fn extension_activate_tab(
         &mut self,
         profile: ProfileId,
         tab: ItemId,
     ) -> ExtensionBrowserRequestSettlement {
-        if !self.extension_tab_in_scope(tab, profile) || !self.item_in_focused_scope(tab) {
+        if !self.can_activate_extension_tab(profile, tab) {
             return rejected(ExtensionBrowserRequestRejection::InvalidScope);
         }
-        let _ = self.operation_activate(tab);
-        applied()
+        // A background extension tab lives in its own space; bringing it
+        // forward shows that space with the tab in front, like the
+        // picture-in-picture return does. In-scope tabs keep working.
+        if self.item_in_focused_scope(tab) {
+            let _ = self.operation_activate(tab);
+            return applied();
+        }
+        let Some(Placement::Space { space, .. } | Placement::Favorites { space }) =
+            self.items.get(tab).map(|item| item.placement)
+        else {
+            return rejected(ExtensionBrowserRequestRejection::InvalidScope);
+        };
+        let (effects, blank) = self.show_space_at(space, tab);
+        let native = self.commit(effects);
+        if let Some(stale) = blank {
+            self.close_in_any_space(stale);
+        }
+        if native.rejected {
+            rejected(ExtensionBrowserRequestRejection::NativeAdmissionFailed)
+        } else {
+            applied()
+        }
     }
 
     fn extension_close_tab(

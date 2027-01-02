@@ -637,6 +637,8 @@ impl EngineHost {
         purpose: NativeViewPurpose,
     ) -> Option<ObservedView> {
         let report_failure = purpose.reports_failure();
+        #[cfg(target_os = "windows")]
+        let from_warm_spare = matches!(purpose, NativeViewPurpose::WarmSpare);
         let popup_opener = match purpose {
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             NativeViewPurpose::NativeTab(opener) => Some(opener),
@@ -2924,6 +2926,8 @@ impl EngineHost {
             scriptlet,
             #[cfg(target_os = "windows")]
             extension_window: Cell::new(None),
+            #[cfg(target_os = "windows")]
+            from_warm_spare,
             #[cfg(target_os = "windows")]
             windows_final_discard: None,
             #[cfg(target_os = "windows")]

@@ -177,6 +177,16 @@ fn package(root: &Path, index: u128) -> WebExtensionLoad {
 #[test]
 #[ignore = "requires an interactive Windows desktop and installed WebView2; disposable native runtime qualification"]
 fn native_windows_runtime_recovery() {
+    runtime_probe(false);
+}
+
+#[test]
+#[ignore = "requires an isolated Windows WebView2 host"]
+fn native_worker_tab_identity() {
+    runtime_probe(true);
+}
+
+fn runtime_probe(identity: bool) {
     unsafe {
         windows::Win32::System::Com::CoInitializeEx(
             None,
@@ -281,6 +291,24 @@ fn native_windows_runtime_recovery() {
     } else {
         package(&root, 1)
     };
+    if identity {
+        let path = load.root.join("worker.js");
+        let mut source = std::fs::read_to_string(&path).unwrap();
+        source.push_str(
+            r#"
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message !== 'probe') return;
+  (async () => {
+    const before = await chrome.tabs.query({});
+    const tab = await chrome.tabs.create({active:false, url:'about:blank'});
+    return {id:tab.id, windowId:tab.windowId, before:before.find(t=>t.windowId===tab.windowId)?.id};
+  })().then(reply, e=>reply({error:e.message}));
+  return true;
+});
+"#,
+        );
+        std::fs::write(path, source).unwrap();
+    }
     let first = load.clone();
     host(move |h| h.load_windows_extension(profile, first)).unwrap();
     let key = (profile, load.install);
@@ -333,6 +361,96 @@ fn native_windows_runtime_recovery() {
         },
         15,
     );
+    if identity {
+        use zephium_core::extensions::{
+            ExtensionBrowserRequestAction as ActionKind,
+            ExtensionBrowserRequestResult as ResultKind,
+            ExtensionBrowserRequestSettlement as Settlement,
+        };
+        let spare_window = host(move |h| {
+            h.install_content_rules(
+                profile,
+                ContentPolicyGeneration::new(1).unwrap(),
+                ContentRules::allow_all(ContentRuleDigest::from_bytes([0; 32])),
+            );
+            let partition = Partition::Persistent(profile);
+            for i in 1_u128..=2 {
+                h.create_view(
+                    ItemId::from(i),
+                    partition,
+                    "about:blank",
+                    Rect::new(0.0, 0.0, 600.0, 400.0),
+                    live_token(),
+                );
+            }
+            h.ensure_spare(partition);
+            let spare = extension_window(&h.spare.as_ref().unwrap().view).unwrap();
+            evaluate(&h.windows_extensions.installs[&key].bridge.view,
+                "chrome.runtime.sendMessage('probe').then(r=>globalThis.result=r,e=>globalThis.result={error:e.message});true");
+            spare
+        });
+        let id = ItemId::from(100);
+        until(
+            || {
+                let requests: Vec<_> = events
+                    .lock()
+                    .unwrap()
+                    .drain(..)
+                    .filter_map(|e| match e {
+                        EngineEvent::ExtensionBrowserRequested { request } => Some(request),
+                        _ => None,
+                    })
+                    .collect();
+                for request in requests {
+                    host(move |h| {
+                        let result = match request.action() {
+                            ActionKind::CreateTab {
+                                url, active: false, ..
+                            } => {
+                                h.create_view(
+                                    id,
+                                    Partition::Persistent(profile),
+                                    url.as_deref().unwrap(),
+                                    Rect::new(0.0, 0.0, 600.0, 400.0),
+                                    live_token(),
+                                );
+                                assert_eq!(extension_window(&h.views[&id]).unwrap(), spare_window);
+                                ResultKind::CreatedTab(id)
+                            }
+                            ActionKind::CloseTab { tab } if *tab == id => {
+                                h.close(id);
+                                ResultKind::Complete
+                            }
+                            _ => panic!("unexpected worker request"),
+                        };
+                        h.settle_worker_tab(profile, request.id(), Settlement::Applied(result));
+                    });
+                }
+                host(move |h| {
+                    evaluate(
+                        &h.windows_extensions.installs[&key].bridge.view,
+                        "!!globalThis.result",
+                    ) == true
+                })
+            },
+            15,
+        );
+        let result = host(move |h| {
+            evaluate(
+                &h.windows_extensions.installs[&key].bridge.view,
+                "globalThis.result",
+            )
+        });
+        assert_eq!(result["windowId"], spare_window, "{result}");
+        assert_eq!(result["id"], result["before"]);
+        assert!(result["id"].is_number());
+        host(move |h| {
+            h.forget_windows_extensions(profile);
+            h.begin_content_policy_shutdown();
+        });
+        assert!(shutdown.finish());
+        return;
+    }
     host(move |h| {
         evaluate(
             &h.windows_extensions.installs[&key].bridge.view,

@@ -112,7 +112,7 @@ pub(crate) use dispatch::try_with_agent_context_terminal;
 pub(crate) use dispatch::try_with_discard_state_erasure;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use dispatch::try_with_window_release;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) use dispatch::with_extension_browser_request_terminal;
 #[cfg(target_os = "macos")]
 pub(crate) use dispatch::with_page_permission_terminal;
@@ -227,6 +227,9 @@ struct ObservedView {
     // asked once instead of on every extension toolbar refresh.
     #[cfg(target_os = "windows")]
     extension_window: Cell<Option<i64>>,
+    // The controller existed before the logical tab adopted it.
+    #[cfg(target_os = "windows")]
+    from_warm_spare: bool,
     #[cfg(target_os = "windows")]
     windows_final_discard: Option<Arc<discard::WindowsFinalDiscard>>,
     #[cfg(target_os = "windows")]

@@ -363,6 +363,90 @@ fn delayed_create_reply_cannot_override_a_newer_failed_navigation_or_closed_tab(
 }
 
 #[test]
+fn background_create_tab_lands_in_alma_space_without_stealing_focus() {
+    let (mut shell, engine, _screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let original = active_id(&_screen);
+    let window = shell.windows.focused().unwrap().id;
+    let profile = shell.windows.focused().unwrap().profile;
+    let user_space = shell.windows.focused().unwrap().space;
+    activate_extensions(&mut shell, profile);
+
+    shell.handle(Command::Engine(request(
+        profile,
+        71,
+        ExtensionBrowserRequestAction::CreateTab {
+            window: Some(window),
+            url: Some(Arc::from("https://agent.example/")),
+            active: false,
+        },
+    )));
+
+    let (
+        _,
+        _,
+        ExtensionBrowserRequestSettlement::Applied(ExtensionBrowserRequestResult::CreatedTab(
+            created,
+        )),
+    ) = engine.extension_browser_settlements()[0]
+    else {
+        panic!("background create was not applied");
+    };
+    let focused = shell.windows.focused().unwrap();
+    assert_eq!(focused.active, Some(original));
+    assert_eq!(focused.space, user_space);
+    let item = shell.items.get(created).unwrap();
+    assert!(matches!(
+        item.placement,
+        Placement::Space {
+            section: SpaceSection::Today,
+            ..
+        }
+    ));
+    let Placement::Space {
+        space: alma_space, ..
+    } = item.placement
+    else {
+        panic!("created tab is not in a space");
+    };
+    assert_ne!(alma_space, user_space);
+    assert_eq!(shell.spaces.get(alma_space).unwrap().name, "Alma");
+    assert_eq!(
+        shell.items.tab(created).unwrap().lifecycle,
+        zephium_core::item::Lifecycle::Inactive
+    );
+
+    // A second background tab reuses the same dedicated space.
+    shell.handle(Command::Engine(request(
+        profile,
+        72,
+        ExtensionBrowserRequestAction::CreateTab {
+            window: Some(window),
+            url: Some(Arc::from("https://agent.example/more")),
+            active: false,
+        },
+    )));
+    let (
+        _,
+        _,
+        ExtensionBrowserRequestSettlement::Applied(ExtensionBrowserRequestResult::CreatedTab(
+            second,
+        )),
+    ) = engine.extension_browser_settlements()[1]
+    else {
+        panic!("second background create was not applied");
+    };
+    assert_eq!(
+        shell.items.get(second).unwrap().placement,
+        Placement::Space {
+            space: alma_space,
+            section: SpaceSection::Today,
+        }
+    );
+    assert_eq!(shell.windows.focused().unwrap().active, Some(original));
+}
+
+#[test]
 fn prebootstrap_browser_request_is_explicitly_rejected() {
     let (mut shell, engine, _) = setup();
     shell.handle(Command::Engine(request(
@@ -757,4 +841,102 @@ fn extensions_cannot_query_or_mutate_work_owned_borrowed_or_agent_tabs() {
             .iter()
             .any(|candidate| candidate.id() == tab));
     }
+}
+
+#[test]
+fn foreground_extension_tabs_follow_the_new_tab_position() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let first = active_id(&screen);
+    let profile = shell.windows.focused().unwrap().profile;
+    let today = shell.items.get(first).unwrap().placement;
+    let (last, effects) = shell.open_tab_with_id().unwrap();
+    shell.commit(effects);
+    let effects = shell.focus_tab(first);
+    shell.commit(effects);
+    shell.tab_preferences.new_position = tabs::NewTabPosition::AfterCurrent;
+    activate_extensions(&mut shell, profile);
+    shell.handle(Command::Engine(request(
+        profile,
+        1,
+        ExtensionBrowserRequestAction::CreateTab {
+            window: None,
+            url: None,
+            active: true,
+        },
+    )));
+    let created = active_id(&screen);
+    assert_eq!(shell.items.roots(today), &[first, created, last]);
+    assert_eq!(engine.extension_browser_settlements().len(), 1);
+}
+
+#[test]
+fn activating_another_space_requires_the_focused_profile_and_browser_return() {
+    let (mut shell, engine, chrome, _) = setup_with_async_chrome();
+    shell.handle(Command::Bootstrap);
+    let profile = shell.windows.focused().unwrap().profile;
+    let original = shell.windows.focused().unwrap().space;
+    activate_extensions(&mut shell, profile);
+    let space = shell.extension_alma_space(profile).unwrap();
+    let tab = ItemId::generate();
+    let placement = Placement::Space {
+        space,
+        section: SpaceSection::Today,
+    };
+    assert!(shell.items.insert_tab(tab, placement));
+    shell.items.set_lifecycle(tab, Lifecycle::Inactive);
+    let activate = |id| {
+        Command::Engine(request(
+            profile,
+            id,
+            ExtensionBrowserRequestAction::ActivateTab { tab },
+        ))
+    };
+    shell.windows.focused_mut().unwrap().profile = ProfileId::from(999_999);
+    shell.handle(activate(1));
+    assert_eq!(shell.windows.focused().unwrap().space, original);
+    assert_eq!(
+        engine.extension_browser_settlements()[0].2,
+        ExtensionBrowserRequestSettlement::Rejected(ExtensionBrowserRequestRejection::InvalidScope)
+    );
+    shell.windows.focused_mut().unwrap().profile = profile;
+    shell.handle_operation(Command::ShowBrowserPage(Some(crate::BrowserPage::Settings)));
+    shell.handle(activate(2));
+    assert_eq!(engine.extension_browser_settlements().len(), 1);
+    assert_eq!(shell.windows.focused().unwrap().space, original);
+    let (revision, _) = chrome.complete_browser_return(true);
+    shell.browser_chrome_restored(revision, true);
+    assert!(shell.active_browser_page().is_none());
+    assert_eq!(shell.windows.focused().unwrap().active, Some(tab));
+    assert_eq!(engine.extension_browser_settlements().len(), 2);
+}
+
+#[test]
+fn expired_worker_creation_cannot_open_a_background_tab() {
+    let (mut shell, engine, screen) = setup();
+    shell.handle(Command::Bootstrap);
+    let original = active_id(&screen);
+    let profile = shell.windows.focused().unwrap().profile;
+    activate_extensions(&mut shell, profile);
+    let request = ExtensionBrowserRequest::new(
+        profile,
+        ExtensionBrowserRequestId::new(1).unwrap(),
+        ExtensionBrowserRequestAction::CreateTab {
+            window: None,
+            url: Some(Arc::from("https://expired.example/")),
+            active: false,
+        },
+    )
+    .unwrap()
+    .with_deadline(std::time::Instant::now());
+    shell.handle(Command::Engine(EngineEvent::ExtensionBrowserRequested {
+        request,
+    }));
+    assert_eq!(active_id(&screen), original);
+    assert_eq!(
+        engine.extension_browser_settlements()[0].2,
+        ExtensionBrowserRequestSettlement::Rejected(
+            ExtensionBrowserRequestRejection::InvalidContext
+        )
+    );
 }

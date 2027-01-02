@@ -3055,7 +3055,16 @@ impl Engine for WebviewEngine {
             }
             NativeDispatch::from_scheduled(scheduled)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = first_url_after_reply;
+            NativeDispatch::from_scheduled(self.run(move || {
+                let _ = host::with_extension_browser_request_terminal(move |host| {
+                    host.settle_worker_tab(profile, request, settlement);
+                });
+            }))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             let _ = (profile, request, settlement, first_url_after_reply);
             NativeDispatch::Unsupported
@@ -3254,6 +3263,9 @@ impl Engine for WebviewEngine {
         let dispatched = self.run(move || {
             let close_retirement = queued_retirement.clone();
             if !host::try_with_close(id, move |h| {
+                // View recreation also uses host.close. Only retire ownership on logical close.
+                #[cfg(target_os = "windows")]
+                h.forget_worker_tab(id);
                 h.close(id);
                 // The old token was revoked synchronously at `begin_close`,
                 // so releasing the same-id reuse guard needs no delivery
