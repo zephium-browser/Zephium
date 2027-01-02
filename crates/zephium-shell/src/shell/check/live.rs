@@ -241,9 +241,10 @@ impl<H: Capture> Check<'_, H> {
         // page moves.
         const SAID: &str = r##"(() => {
             const asks = document.querySelector("#onetrust-consent-sdk, .fixture-consent-7");
-            scrollTo(0, 400);
-            const title = frames.length ? frames[0].document.title || "nothing" : document.title;
-            return `${location.pathname} ${title}|${!!asks?.checkVisibility()}|${scrollY > 0}`;
+            const title = frames.length ? frames[0].document.title || "no frame" : document.title;
+            // A script can move a page that a person can't.
+            const held = [document.documentElement, document.body].some((one) => /hidden|clip/.test(getComputedStyle(one).overflowY));
+            return `${location.pathname} ${title}|${!!asks?.checkVisibility()}|${!held}`;
         })()"##;
         let words = |script: String| async move {
             super::windows::words_on("127.0.0.1", &script)

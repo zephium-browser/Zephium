@@ -177,6 +177,8 @@ class Site(http.server.BaseHTTPRequestHandler):
             policy += "; img-src 'self'"
         if self.path == "/services":
             policy += "; media-src data:"
+        if self.path.startswith("/asks/"):
+            policy += "; frame-src 'self'"
         if self.path == "/workflow" and getattr(self.server, "slow_journal", False):
             policy += "; frame-src 'self'"
         self.send_header("Content-Security-Policy", policy)
