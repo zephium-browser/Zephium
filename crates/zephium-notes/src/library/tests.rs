@@ -370,6 +370,43 @@ fn expired_trash_is_deleted_for_good() {
 }
 
 #[test]
+fn an_overflow_scan_preserves_saved_ids_pins_and_links_after_reopen() {
+    let base = tempfile::tempdir().unwrap();
+    let mut library = Library::open(base.path(), "profile").unwrap();
+    let kept = create(&mut library, 1, "# Kept");
+    let linked = create(&mut library, 2, "# Linked\n\n[[Kept]]");
+    applied(library.call(
+        NoteCall::SetPinned {
+            id: kept.id.clone(),
+            pinned: true,
+        },
+        NOW,
+    ));
+    library.reconcile_with_limit(NOW, 2).unwrap();
+    let snapshot = |library: &Library| {
+        let mut rows = library.index().rows().unwrap();
+        rows.sort_by(|left, right| left.id.cmp(&right.id));
+        (rows, library.index().backlinks(&kept.id).unwrap())
+    };
+    let before = snapshot(&library);
+    assert!(before.0.iter().any(|row| row.id == kept.id && row.pinned));
+    assert_eq!(before.1.len(), 1);
+    assert_eq!(before.1[0].id, linked.id);
+
+    library
+        .folder
+        .create(".trash/Extra.md", b"# Extra", None)
+        .unwrap();
+    assert!(library.reconcile_with_limit(NOW, 2).is_err());
+    assert_eq!(snapshot(&library), before);
+    drop(library);
+
+    let reopened = Library::open(base.path(), "profile").unwrap();
+    assert_eq!(snapshot(&reopened), before);
+    assert_eq!(on_disk(&reopened, "Kept.md"), "# Kept");
+}
+
+#[test]
 fn outside_changes_are_picked_up_and_moved_files_keep_their_identity() {
     let (_base, mut library) = library();
     let kept = create(&mut library, 1, "# Kept");

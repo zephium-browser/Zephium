@@ -12,7 +12,7 @@ use crate::names::{self, MAX_DEPTH, TRASH};
 
 /// Upper bound on files considered in one scan, above the note capacity so a
 /// crowded folder is reported rather than silently truncated mid-directory.
-const MAX_SCANNED: usize = 20_000;
+pub(crate) const MAX_SCANNED: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileMeta {
@@ -211,7 +211,7 @@ impl Folder {
 
     /// Every note file in the folder, and separately those in its trash.
     /// Hidden entries, links and anything that is not `.md` are skipped.
-    pub fn scan(&self) -> io::Result<(Vec<Entry>, Vec<Entry>)> {
+    pub fn scan(&self, limit: usize) -> io::Result<(Vec<Entry>, Vec<Entry>)> {
         let mut notes = Vec::new();
         let mut trash = Vec::new();
         let mut pending = vec![(self.root.clone(), String::new(), 0usize)];
@@ -249,7 +249,7 @@ impl Folder {
                     continue;
                 }
                 seen += 1;
-                if seen > MAX_SCANNED {
+                if seen > limit {
                     return Err(io::Error::other("too many note files to scan"));
                 }
                 let Ok(meta) = entry.metadata() else { continue };
@@ -434,7 +434,7 @@ mod tests {
             folder.read("Trips/Lisbon.md").unwrap().bytes,
             b"# Plans\n\nMore"
         );
-        let (notes, trash) = folder.scan().unwrap();
+        let (notes, trash) = folder.scan(MAX_SCANNED).unwrap();
         assert_eq!(notes.len(), 1);
         assert!(trash.is_empty());
         assert!(fs::read_dir(folder.root().join("Trips"))
@@ -477,7 +477,7 @@ mod tests {
         let (_base, folder) = folder();
         folder.create("Plans.md", b"plans", None).unwrap();
         folder.rename("Plans.md", "plans.md").unwrap();
-        let (entries, _) = folder.scan().unwrap();
+        let (entries, _) = folder.scan(MAX_SCANNED).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "plans.md");
         assert_eq!(folder.read("plans.md").unwrap().bytes, b"plans");
@@ -507,7 +507,7 @@ mod tests {
             folder.root().join("Link.md"),
         )
         .unwrap();
-        let (notes, trash) = folder.scan().unwrap();
+        let (notes, trash) = folder.scan(MAX_SCANNED).unwrap();
         assert_eq!(
             notes.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
             ["Visible.md"]
@@ -542,66 +542,5 @@ mod tests {
         let contents = folder.read("Big.md").unwrap();
         assert_eq!(contents.bytes.len(), MAX_NOTE_BYTES + 1);
         assert!(!contents.complete());
-    }
-
-    #[test]
-    fn an_overflow_scan_preserves_saved_ids_pins_and_links_after_reopen() {
-        use crate::library::Library;
-        use zephium_core::notes::{NoteCall, NoteResponse};
-
-        let base = tempfile::tempdir().unwrap();
-        let mut library = Library::open(base.path(), "profile").unwrap();
-        let create = |library: &mut Library, request: &str, markdown: &str| match library
-            .call(
-                NoteCall::Create {
-                    request_id: request.into(),
-                    markdown: markdown.into(),
-                },
-                1_800_000_000_000,
-            )
-            .0
-        {
-            NoteResponse::Applied { summary, .. } => summary,
-            other => panic!("expected a note, got {other:?}"),
-        };
-        let kept = create(&mut library, "request-1", "# Kept\n\nKeep these words.");
-        let linked = create(&mut library, "request-2", "# Linked\n\n[[Kept]]");
-        assert!(matches!(
-            library
-                .call(
-                    NoteCall::SetPinned {
-                        id: kept.id.clone(),
-                        pinned: true,
-                    },
-                    1_800_000_000_000
-                )
-                .0,
-            NoteResponse::Applied { .. }
-        ));
-        let snapshot = |library: &Library| {
-            let mut rows = library.index().rows().unwrap();
-            rows.sort_by(|left, right| left.id.cmp(&right.id));
-            rows
-        };
-        let before = snapshot(&library);
-        assert!(before.iter().any(|row| row.id == kept.id && row.pinned));
-        let backlinks = library.index().backlinks(&kept.id).unwrap();
-        assert_eq!(backlinks.len(), 1);
-        assert_eq!(backlinks[0].id, linked.id);
-        for number in 0..MAX_SCANNED {
-            fs::write(library.root().join(format!("extra-{number}.md")), b"").unwrap();
-        }
-        assert!(library.reconcile(1_800_000_000_000).is_err());
-        assert_eq!(snapshot(&library), before);
-        assert_eq!(library.index().backlinks(&kept.id).unwrap(), backlinks);
-        drop(library);
-
-        let reopened = Library::open(base.path(), "profile").unwrap();
-        assert_eq!(snapshot(&reopened), before);
-        assert_eq!(reopened.index().backlinks(&kept.id).unwrap(), backlinks);
-        assert_eq!(
-            fs::read_to_string(reopened.root().join("Kept.md")).unwrap(),
-            "# Kept\n\nKeep these words."
-        );
     }
 }

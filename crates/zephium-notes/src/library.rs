@@ -10,7 +10,7 @@ use zephium_core::notes::{
     NoteCall, NoteError, NoteRecord, NoteResponse, NoteTarget, MAX_NOTES, MAX_NOTE_BYTES,
 };
 
-use crate::folder::{Contents, Entry, FileMeta, Folder};
+use crate::folder::{Contents, Entry, FileMeta, Folder, MAX_SCANNED};
 use crate::index::{Index, Row};
 use crate::markdown::{around, link_key, outline};
 use crate::names::{self, path_key, stem_for, stem_of, unique_path, TRASH};
@@ -322,7 +322,7 @@ impl Library {
         } else {
             (HashMap::new(), false)
         };
-        let (files, trash) = self.folder.scan()?;
+        let (files, trash) = self.folder.scan(MAX_SCANNED)?;
         let mut ids = HashSet::new();
         for (entry, trashed) in files
             .into_iter()
@@ -358,7 +358,11 @@ impl Library {
     /// Brings the index in line with the folder: new, edited, moved and
     /// removed files, including changes made while the browser was closed.
     pub fn reconcile(&mut self, now: i64) -> Result<Changes> {
-        let (notes, trash) = self.folder.scan()?;
+        self.reconcile_with_limit(now, MAX_SCANNED)
+    }
+
+    fn reconcile_with_limit(&mut self, now: i64, limit: usize) -> Result<Changes> {
+        let (notes, trash) = self.folder.scan(limit)?;
         let rows = self.index.rows()?;
         let mut changes = Changes::default();
         let mut by_key: HashMap<String, Row> = rows
