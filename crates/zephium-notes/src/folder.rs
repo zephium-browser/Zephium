@@ -12,7 +12,7 @@ use crate::names::{self, MAX_DEPTH, TRASH};
 
 /// Upper bound on files considered in one scan, above the note capacity so a
 /// crowded folder is reported rather than silently truncated mid-directory.
-const MAX_SCANNED: usize = 20_000;
+pub(crate) const MAX_SCANNED: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileMeta {
@@ -211,7 +211,7 @@ impl Folder {
 
     /// Every note file in the folder, and separately those in its trash.
     /// Hidden entries, links and anything that is not `.md` are skipped.
-    pub fn scan(&self) -> io::Result<(Vec<Entry>, Vec<Entry>)> {
+    pub fn scan(&self, limit: usize) -> io::Result<(Vec<Entry>, Vec<Entry>)> {
         let mut notes = Vec::new();
         let mut trash = Vec::new();
         let mut pending = vec![(self.root.clone(), String::new(), 0usize)];
@@ -249,8 +249,8 @@ impl Folder {
                     continue;
                 }
                 seen += 1;
-                if seen > MAX_SCANNED {
-                    return Ok((notes, trash));
+                if seen > limit {
+                    return Err(io::Error::other("too many note files to scan"));
                 }
                 let Ok(meta) = entry.metadata() else { continue };
                 let entry = Entry {
@@ -434,7 +434,7 @@ mod tests {
             folder.read("Trips/Lisbon.md").unwrap().bytes,
             b"# Plans\n\nMore"
         );
-        let (notes, trash) = folder.scan().unwrap();
+        let (notes, trash) = folder.scan(MAX_SCANNED).unwrap();
         assert_eq!(notes.len(), 1);
         assert!(trash.is_empty());
         assert!(fs::read_dir(folder.root().join("Trips"))
@@ -477,7 +477,7 @@ mod tests {
         let (_base, folder) = folder();
         folder.create("Plans.md", b"plans", None).unwrap();
         folder.rename("Plans.md", "plans.md").unwrap();
-        let (entries, _) = folder.scan().unwrap();
+        let (entries, _) = folder.scan(MAX_SCANNED).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "plans.md");
         assert_eq!(folder.read("plans.md").unwrap().bytes, b"plans");
@@ -507,7 +507,7 @@ mod tests {
             folder.root().join("Link.md"),
         )
         .unwrap();
-        let (notes, trash) = folder.scan().unwrap();
+        let (notes, trash) = folder.scan(MAX_SCANNED).unwrap();
         assert_eq!(
             notes.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
             ["Visible.md"]
