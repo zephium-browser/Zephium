@@ -18,11 +18,13 @@ import zlib
 
 # Other scripts run this file by its path, without its folder to import from.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_cost
 import check_outside
 import check_sessions
 import check_windows
 import check_quit
 import start_app
+from check_documents import private
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = b"""<!doctype html><meta charset=utf-8><title>Field notes</title>
@@ -703,7 +705,7 @@ def required_steps(only):
 TROUBLE = ("error", "failed", "refused", "panic", "unavailable", "incomplete", "cannot", "could not", "no longer waits", "timed out")
 
 
-def report(out, log, status, samples, windows, *, camera=True):
+def report(out, log, status, samples, windows, *, camera=True, cost=None):
     searches = []
     failures, passes, errors, steps = [], [], [], {}
     expected = {f"view-create: {what}": 2 for what in (
@@ -763,6 +765,8 @@ def report(out, log, status, samples, windows, *, camera=True):
         walked, broken = check_windows.verdict(windows)
         passes += walked
         failures += broken
+    if cost:
+        failures += cost[1]
     full = not only and not any(name in os.environ for name in (
         "ZEPHIUM_CHECK_SEARCHES", "ZEPHIUM_CHECK_LIVE_ONLY"))
     if (full and not {5, 60} <= set(samples)) or ((full or only == "browse") and elapsed == "missing"):
@@ -811,7 +815,8 @@ def report(out, log, status, samples, windows, *, camera=True):
     lines.extend([f"{len(passes)} passed, {len(failures)} failures, {len(pictures)} pictures",
                   (f"Accessibility (report only) — {total} findings, {unavailable}"
                    if camera else "Accessibility trees skipped in the run without camera"),
-                  "Shell RSS " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
+                  *([cost[0]] if cost else []),
+                  "Shell in the walk, counted alike: " + ", ".join(f"{s}s {samples[s]:.1f} MiB" if s in samples else f"{s}s missing" for s in (5, 60))
                   + (f", at rest after the agent {samples['rest']:.1f} MiB" if "rest" in samples else ""),
                   f"Address to presented page {elapsed}",
                   *(line for line in log.splitlines() if only == "documents" and
@@ -1090,7 +1095,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
             # Somebody may be at the computer: it takes neither the front nor
             # the keyboard, and can't be seen.
             command.append("--check-unseen")
-        env = dict(env, ZEPHIUM_CHECK_BEGAN=str(time.time_ns() // 1_000_000))
+        env = dict(check_cost.as_opened(env), ZEPHIUM_CHECK_BEGAN=str(time.time_ns() // 1_000_000))
         with subprocess.Popen(command, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as app:
             log = []
@@ -1137,7 +1142,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
                             def rest():
                                 time.sleep(10)
                                 try:
-                                    samples["rest"] = memory(app)
+                                    samples["rest"] = private(app)
                                 except (OSError, ValueError, subprocess.SubprocessError):
                                     pass
                             threading.Thread(target=rest, daemon=True).start()
@@ -1154,7 +1159,7 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
                     if wait(app, lambda: started + second, sample, scenes):
                         break
                     try:
-                        samples[second] = memory(app)
+                        samples[second] = private(app)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
                 else:
@@ -1174,7 +1179,11 @@ def run(binary, out, sample=None, windows=False, *, document_run=None, camera=Tr
         document_run.finish(app.returncode, log)
         return
     walked = check_windows.run(binary, out, Site) if windows else None
-    return report(out, "".join(log), app.returncode, samples, walked, camera=camera)
+    cost = None
+    if windows:
+        with environment(out) as env:
+            cost = check_cost.run(binary, out, env)
+    return report(out, "".join(log), app.returncode, samples, walked, camera=camera, cost=cost)
 
 
 if __name__ == "__main__":

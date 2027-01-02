@@ -4,6 +4,7 @@ use super::*;
 mod a11y;
 mod arrives;
 mod card;
+mod cost;
 mod documents;
 mod evening;
 mod everyday_places;
@@ -1374,6 +1375,13 @@ pub async fn run<H: Capture>(
     }
     if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("arrives") {
         check.what_one_arrives_at().await?;
+        println!("PASS journey complete");
+        return Ok(());
+    }
+    if std::env::var("ZEPHIUM_CHECK_ONLY").as_deref() == Ok("cost") {
+        let profile = check.update(|s, _, _| s.store.scope().0.profile)?;
+        ensure!(zephium_page_surface::check_fixture(profile, port));
+        check.cost().await?;
         println!("PASS journey complete");
         return Ok(());
     }
