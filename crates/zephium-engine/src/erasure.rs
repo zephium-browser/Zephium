@@ -924,6 +924,25 @@ mod tests {
         assert!(remove_owned_root_once(&root).unwrap());
     }
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn refusing_a_junction_ancestor_does_not_report_the_profile_path() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("target/profile")).unwrap();
+        let junction = std::process::Command::new("cmd.exe")
+            .current_dir(temp.path())
+            .args(["/d", "/c", "mklink", "/J", "private-account", "target"])
+            .output()
+            .unwrap();
+        assert!(junction.status.success());
+
+        let path = temp.path().join("private-account/profile");
+        let error = direct_directory_identity(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!error.to_string().contains("private-account"));
+        assert!(!format!("{error:?}").contains("private-account"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_profile_is_never_followed_or_reported_erased() {
