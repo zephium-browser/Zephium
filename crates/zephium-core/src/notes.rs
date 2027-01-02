@@ -310,6 +310,35 @@ pub struct NoteChanges {
     pub links: Vec<String>,
 }
 
+/// A note as a reader without eyes takes it: a picture kept in its text as
+/// data is only said to be there. Its letters would take the room of every
+/// word that stands after it.
+pub fn without_pictures(markdown: &str) -> std::borrow::Cow<'_, str> {
+    const DATA: &str = "](data:image/";
+    if !markdown.contains(DATA) {
+        return markdown.into();
+    }
+    let mut said = String::new();
+    let mut rest = markdown;
+    while let Some(at) = rest.find(DATA) {
+        let (before, data) = rest.split_at(at);
+        let start = before.rfind("![").filter(|i| !before[*i..].contains('\n'));
+        match (start, data.find(')')) {
+            (Some(start), Some(end)) => {
+                said.push_str(&before[..start]);
+                said.push_str("(a picture)");
+                rest = &data[end + 1..];
+            }
+            _ => {
+                said.push_str(&rest[..at + DATA.len()]);
+                rest = &rest[at + DATA.len()..];
+            }
+        }
+    }
+    said.push_str(rest);
+    said.into()
+}
+
 pub fn valid_revision(value: &str) -> bool {
     value.len() == 32
         && value
@@ -369,6 +398,24 @@ impl NoteCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_kept_in_a_note_is_only_said_to_be_there() {
+        let data = "A".repeat(40_000);
+        let note = format!("Shopping\n![Picture](data:image/jpeg;base64,{data})\nmilk, and ![two](data:image/png;base64,AA) of these");
+        assert_eq!(
+            without_pictures(&note),
+            "Shopping\n(a picture)\nmilk, and (a picture) of these"
+        );
+        for as_it_is in [
+            "![At an address](https://a.example/x.png)",
+            "[a link](data:image/png;base64,AA)",
+            "![cut off](data:image/png;base64,AAAA",
+            "![two\nlines](data:image/png;base64,AA)",
+        ] {
+            assert_eq!(without_pictures(as_it_is), as_it_is);
+        }
+    }
 
     #[test]
     fn a_name_is_the_words_without_their_signs() {
