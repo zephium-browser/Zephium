@@ -329,10 +329,14 @@ impl<H: Capture> Check<'_, H> {
             println!("SEEN {name} {} {now}", start.elapsed().as_millis());
             record(name, settled);
         }
-        // The first page of a view is covered like the next ones.
-        self.enter(&format!("{root}/asks/app")).await?;
+        // The first page of a view is covered like the next ones. Under a name
+        // of its own, or the tab before it would answer.
+        self.enter(&format!("http://localhost:{port}/asks/app"))
+            .await?;
         self.pause(3500).await;
-        let first = words(SAID.to_owned()).await;
+        let first = super::windows::words_on("localhost", SAID)
+            .await
+            .unwrap_or_default();
         println!("SEEN first page {first}");
         record(
             "a page in a tab of its own is covered",
