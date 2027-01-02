@@ -166,17 +166,36 @@ impl Shell {
         let on = site.enabled;
         let name = "Block ads and trackers";
         let shell = cx.weak_entity();
-        vec![(
-            "ads trackers block blocking tracking protection".to_owned(),
-            SettingRow::new("blocking", name)
-                .control(
-                    Switch::new("blocking-switch", name, on).on_change(move |on, _, cx| {
-                        let ask = Ask::Site(SiteAsk::Blocking(on));
-                        let _ = shell.update(cx, |this, cx| this.browse(ask, cx));
-                    }),
-                )
-                .into_any_element(),
-        )]
+        let refuses = !site.cookies_ask;
+        let refuse = "Say no to cookie banners";
+        let asks = cx.weak_entity();
+        vec![
+            (
+                "ads trackers block blocking tracking protection".to_owned(),
+                SettingRow::new("blocking", name)
+                    .control(Switch::new("blocking-switch", name, on).on_change(
+                        move |on, _, cx| {
+                            let ask = Ask::Site(SiteAsk::Blocking(on));
+                            let _ = shell.update(cx, |this, cx| this.browse(ask, cx));
+                        },
+                    ))
+                    .into_any_element(),
+            ),
+            (
+                "cookie cookies banner banners consent reject refuse questions".to_owned(),
+                SettingRow::new("cookie-banners", refuse)
+                    .about("Hides them or chooses “Reject all” for you. Never accepts.")
+                    .control(
+                        Switch::new("cookie-banners-switch", refuse, refuses).on_change(
+                            move |on, _, cx| {
+                                let ask = Ask::Site(SiteAsk::Cookies(on));
+                                let _ = asks.update(cx, |this, cx| this.browse(ask, cx));
+                            },
+                        ),
+                    )
+                    .into_any_element(),
+            ),
+        ]
     }
 
     // The agent ---------------------------------------------------------------

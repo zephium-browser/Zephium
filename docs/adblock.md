@@ -439,13 +439,14 @@ reported upstream when it applies there.
   same recovery: 36 to 58 requests to the proxy hosts in 16 seconds of the home
   page in Zephium on Windows, against 2 or 3 with the exception. The exception
   allows only that fetch on those two sites; the tag never loads as a script.
-- Google's cookie question: `zephium-refuse-cookies` presses Google's own
+- Google's cookie question, in `zephium_cookie_rules.txt` (see below):
+  `zephium-refuse-cookies` presses Google's own
   "Reject all" over its results, over its first page and on
   `consent.google.com`, and keeps the question out of sight meanwhile. Nothing
   else is ever pressed. A question that stays is shown after a few tries, and
   the person decides; the reading behind a search then hands over Google's page
   after three seconds, as it does without scriptlets (before macOS 15.4, or
-  with protection off). Google's answer cookie is not set by us: uBlock Origin
+  where the refusal is off). Google's answer cookie is not set by us: uBlock Origin
   found that one value shared by many people brings Google's robot check.
 - YouTube start: with its ads blocked, YouTube holds a video with no buffer
   before it starts, unless the player's client carries one of the markers
@@ -504,6 +505,45 @@ reported upstream when it applies there.
   tried first. With it, 18 of 18 videos played on `oaeb` alone, with no ads
   and no blocker warning; mean watch start was 2.1 to 3.0 s against 8.1 to
   13.0 s, and the consent-answered first video was not held at all.
+
+## Questions about cookies
+
+A question about cookies is refused or put out of sight, and never accepted.
+`zephium-blocker`'s `CookieQuestions` is a policy of its own beside the ad and
+tracker lists, so it holds while those are off. Settings, Privacy has its one
+switch, on by default, and the page's own controls one for the site; a site
+whose ads are let through is let through here too. In a private window it is
+the same, and nothing of it is kept. Turning either compiles the policy again;
+the page comes again by itself once that is in place.
+
+- Two lists ship with the app, in `assets/cookie-rules/v1`: uBlock filters –
+  Cookie Notices and EasyList – Cookie Notices. They are not updated by
+  themselves. Make them again with
+  `cargo run --release -p zephium-blocker --example cookie_rules -- UBLOCK EASYLIST assets/cookie-rules/v1`
+  and bring the dates and digests in `NOTICE` up to date.
+- `refusing.rs` decides what of them is taken: a rule is left out where the
+  list files it under "additional cookies" or marks it as accepting, where what
+  it stores says yes, and where that cannot be told. Records are read for it,
+  the industry's consent strings bit by bit. `report.txt` counts all of it, and
+  a test makes the decision again over the files as they ship.
+- Rules that stop a request are left out. They cannot be told apart by site, so
+  the site's switch would not hold for them.
+- The scriptlets that answer are original code after the same Resources
+  Library, and known to these lists only. They store no word that says yes, and
+  press only what refuses by its own label, or by the rule's name for it where
+  the label says nothing else.
+- On a site no list knows, `zephium-refuse-question` presses a plain refusal
+  once. A cookie is also something to bake and to sell, and an invitation can be
+  declined, so the word and two buttons are not enough: the thing has to be
+  named as a cookie notice or the refusal has to say what it refuses, and the
+  text before it has to speak of cookies as sites do (`notice.js`). A frame has
+  to be one for this by its address. "Only necessary" is a yes to something and
+  is never pressed, here or by a list's rule. Where there is no plain refusal, a
+  notice that only floats over a page that can be used without it is put out of
+  sight, and no answer is stored. A question with fields or a price, and one
+  that holds the page, is left to the person. Where our list put a
+  question out of sight and the page is held still behind it, it gives the
+  scrolling back; a page that a menu of its own holds stays as it is.
 
 ## Budgets and evidence
 

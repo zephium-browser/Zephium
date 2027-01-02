@@ -1,4 +1,5 @@
 use super::*;
+use zephium_blocker::CookieQuestions;
 use zephium_core::blocker::{BlockerConfig, ContentRules};
 
 pub(super) struct Supply<F> {
@@ -6,7 +7,32 @@ pub(super) struct Supply<F> {
     pub start: F,
     pub policy: tokio::sync::watch::Receiver<zephium_core::blocker::ProfileBlockerConfig>,
     pub lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
+    /// Says where questions about cookies are left to the person.
+    pub asking: tokio::sync::watch::Receiver<Arc<BlockerSitePreferences>>,
     pub notify: async_channel::Sender<Event>,
+}
+
+/// What answers questions about cookies, made once for all profiles, and
+/// again only if that failed.
+fn questions() -> Option<Arc<CookieQuestions>> {
+    use std::io::Read as _;
+    static MADE: std::sync::Mutex<Option<Arc<CookieQuestions>>> = std::sync::Mutex::new(None);
+    const UBLOCK: &[u8] =
+        include_bytes!("../../../../assets/cookie-rules/v1/ublock-cookies.txt.gz");
+    const EASYLIST: &[u8] =
+        include_bytes!("../../../../assets/cookie-rules/v1/easylist-cookies.txt.gz");
+    let mut made = MADE.lock().unwrap_or_else(|p| p.into_inner());
+    if made.is_none() {
+        let read = |bytes: &[u8]| {
+            let mut text = String::new();
+            let mut zip = flate2::read::GzDecoder::new(bytes);
+            zip.read_to_string(&mut text).ok().map(|_| text)
+        };
+        *made = CookieQuestions::compile(&read(UBLOCK)?, &read(EASYLIST)?)
+            .inspect_err(|why| eprintln!("questions about cookies: {why}"))
+            .ok();
+    }
+    made.clone()
 }
 
 pub(super) async fn protect(
@@ -20,6 +46,7 @@ pub(super) async fn protect(
         start,
         mut policy,
         lists,
+        mut asking,
         notify,
     }: Supply<
         impl FnOnce(
@@ -32,6 +59,9 @@ pub(super) async fn protect(
 ) -> Result<()> {
     let id = profiles[0];
     policy_step!("policy_begin");
+    // Made beside the lists, which take longer.
+    let refusing = asking.borrow().refuses_cookies();
+    let early = refusing.then(|| tokio::task::spawn_blocking(questions));
     let restored = blocking(shutdown, {
         let engine = engine.clone();
         let dir = dir.clone();
@@ -86,6 +116,9 @@ pub(super) async fn protect(
     })
     .await?;
     policy_step!("blocker_started");
+    if let Some(early) = early {
+        let _ = early.await;
+    }
     let mut next = Some(sites);
     // A private window shares the blocker and its one waker with the profile.
     let mut driver = Protection::new(profiles, blocker.clone(), lists, changes.is_none());
@@ -99,11 +132,12 @@ pub(super) async fn protect(
             return Ok(());
         }
         let config = policy.borrow_and_update().config;
+        let preferences = asking.borrow_and_update().clone();
         policy_step!("sites_applied");
         tokio::select! {
             biased;
             _ = stopping(shutdown) => return Ok(()),
-            result = driver.update(config, |id, generation, rules| {
+            result = driver.update(config, &preferences, |id, generation, rules| {
                 engine.install_content_rules(id, generation, rules)
             }) => { result?; }
         }
@@ -111,6 +145,7 @@ pub(super) async fn protect(
             biased;
             _ = stopping(shutdown) => return Ok(()),
             Ok(()) = policy.changed() => {},
+            Ok(()) = asking.changed() => {},
             sites = async {
                 let Some(changes) = &mut changes else { return std::future::pending().await };
                 changes.changed().await?;
@@ -148,12 +183,20 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
+/// The lists, which package of them, and where cookies may be asked about:
+/// nowhere but on these sites, or everywhere.
+type Installed = (
+    BlockerConfig,
+    Option<[u8; 32]>,
+    Option<Arc<[zephium_core::blocker::BlockerSite]>>,
+);
+
 struct Protection {
     profiles: [ProfileId; 2],
     blocker: Arc<ManagedBlocker>,
     changed: tokio::sync::watch::Receiver<u64>,
     revision: u64,
-    installed: Option<(BlockerConfig, Option<[u8; 32]>)>,
+    installed: Option<Installed>,
     lists: tokio::sync::watch::Sender<Arc<Option<crate::sites::Lists>>>,
 }
 
@@ -195,6 +238,7 @@ impl Protection {
     async fn update(
         &mut self,
         config: BlockerConfig,
+        preferences: &BlockerSitePreferences,
         install: impl Fn(ProfileId, ContentPolicyGeneration, Arc<ContentRules>) -> NativeDispatch,
     ) -> Result<BlockerCatalogSnapshot> {
         let catalog = self.blocker.maintain();
@@ -215,12 +259,21 @@ impl Protection {
             !config.enabled || !catalog.enabled_policy_terminal,
             "policy unavailable"
         );
-        let next = (config, catalog.installed_manifest_sha256);
-        if self.installed != Some(next) {
+        let asking = preferences
+            .refuses_cookies()
+            .then(|| preferences.asking_sites().cloned().collect());
+        let next = (config, catalog.installed_manifest_sha256, asking);
+        if self.installed.as_ref() != Some(&next) {
             self.revision += 1;
             let generation = ContentPolicyGeneration::new(self.revision).context("generation")?;
             policy_step!("rules_requested");
-            let rules = compile(self.profiles[0], generation, &self.blocker, config).await?;
+            let mut rules = compile(self.profiles[0], generation, &self.blocker, config).await?;
+            if let Some(asking) = &next.2
+                && let Some(questions) = tokio::task::spawn_blocking(questions).await?
+            {
+                let styles = questions.beside(rules.cosmetics().cloned(), asking.clone());
+                rules = rules.with_page_styles(styles);
+            }
             policy_step!("rules_received");
             for id in self.profiles {
                 ensure!(install(id, generation, rules.clone()) == NativeDispatch::Scheduled);
@@ -409,10 +462,14 @@ mod tests {
 
         async fn update(&mut self) -> BlockerCatalogSnapshot {
             self.driver
-                .update(BlockerConfig::default(), |id, _, rules| {
-                    self.installed.write().unwrap().insert(id, rules);
-                    NativeDispatch::Scheduled
-                })
+                .update(
+                    BlockerConfig::default(),
+                    &Default::default(),
+                    |id, _, rules| {
+                        self.installed.write().unwrap().insert(id, rules);
+                        NativeDispatch::Scheduled
+                    },
+                )
                 .await
                 .unwrap()
         }
@@ -448,7 +505,7 @@ mod tests {
             run.driver.installed = None;
             let result = run
                 .driver
-                .update(BlockerConfig::default(), |id, _, _| {
+                .update(BlockerConfig::default(), &Default::default(), |id, _, _| {
                     if id == refused {
                         NativeDispatch::Rejected
                     } else {
