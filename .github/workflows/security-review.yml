@@ -13,15 +13,36 @@ concurrency:
 
 jobs:
   review:
-    name: Review deadlines
+    name: Review deadlines (${{ matrix.ref }})
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: ${{ fromJSON(github.event_name == 'schedule' && '["main","next"]' || '["manual"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
       issues: write
     steps:
+      - name: Choose revision
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_REF: ${{ matrix.ref }}
+        run: |
+          ref="$GITHUB_REF_NAME"
+          sha="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            ref="$REVIEW_REF"
+            sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$ref" --jq .sha)"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Reviewing $ref at $sha" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.revision.outputs.sha }}
           persist-credentials: false
       - run: rustup toolchain install --profile minimal
       - run: cargo build --locked -p xtask
@@ -38,12 +59,16 @@ jobs:
         if: steps.check.outputs.failed == '1'
         env:
           GH_TOKEN: ${{ github.token }}
-          TITLE: Engine security review due
+          TITLE: Engine security review due (${{ steps.revision.outputs.ref }})
+          REVIEW_REF: ${{ steps.revision.outputs.ref }}
+          REVIEW_SHA: ${{ steps.revision.outputs.sha }}
         run: |
           {
-            echo "The weekly security review found expired deadlines:"
+            echo "The security review found expired deadlines:"
             echo
             sed -nE 's/^::error title=([^:]*)::/- **\1:** /p' "${RUNNER_TEMP}/review.log"
+            echo
+            echo "Revision: ${REVIEW_REF} (${REVIEW_SHA})"
             echo
             echo "Follow docs/security-maintenance.md, then close this issue."
             echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
