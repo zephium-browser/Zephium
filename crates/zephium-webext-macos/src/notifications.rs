@@ -127,7 +127,10 @@ pub(crate) fn create(
         let mut mine: Vec<(u64, String)> = center
             .shown
             .iter()
-            .filter(|(_, shown)| shown.extension == extension)
+            .filter(|(_, shown)| {
+                shown.extension == extension
+                    && std::ptr::eq(shown.shared.as_ptr(), Rc::as_ptr(shared))
+            })
             .filter_map(|(key, _)| Some((key.strip_prefix(PREFIX)?.parse().ok()?, key.clone())))
             .collect();
         if mine.len() >= MAX_PER_EXTENSION {
