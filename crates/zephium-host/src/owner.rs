@@ -1,5 +1,6 @@
 //! One serial, bounded mailbox per profile service. Publish before settling.
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -158,9 +159,24 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
         let send = self.send.clone();
         let task = tokio::spawn(async move {
             while events.recv().await.is_some() {
-                let (done, result) = oneshot::channel();
-                if send.send((refresh(), done)).await.is_err() || result.await.is_err() {
-                    break;
+                // A read that failed may have held the last change there
+                // will be, such as a download ending: it is asked again.
+                let mut after = [1, 5, 20].map(Duration::from_secs).into_iter();
+                loop {
+                    let (done, result) = oneshot::channel();
+                    if send.send((refresh(), done)).await.is_err() {
+                        return;
+                    }
+                    let Ok(told) = result.await else { return };
+                    let Some(wait) = told.err().and_then(|_| after.next()) else {
+                        break;
+                    };
+                    // A newer change is read at once, and none after the
+                    // last is sent.
+                    match tokio::time::timeout(wait, events.recv()).await {
+                        Ok(None) => return,
+                        Ok(Some(())) | Err(_) => {}
+                    }
                 }
             }
         });
@@ -169,5 +185,30 @@ impl<A: Send + 'static, T: Send + Sync + 'static> Owner<A, T> {
     pub(crate) async fn drain(self) -> bool {
         drop(self.send);
         self.worker.await.unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_change_whose_reading_failed_is_read_again() {
+        let mut reads = 0;
+        let owner = Owner::new(0, move |(), _: &u32| {
+            reads += 1;
+            if reads == 1 {
+                return Err(BUSY);
+            }
+            Ok(reads)
+        });
+        let mut feed = owner.feed();
+        let (notify, task) = owner.notifications(|| ());
+        notify.send(()).await.unwrap();
+        let read = feed.wait_for(|state| *state.value > 0);
+        let read = tokio::time::timeout(Duration::from_secs(8), read).await;
+        assert!(read.is_ok(), "the change was never read");
+        drop(notify);
+        task.await.unwrap();
     }
 }
