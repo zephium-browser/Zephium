@@ -1501,7 +1501,7 @@ const playerText = () => JSON.stringify({
 
   // The same labels the agent's own reader is tried on.
   const reads = (words, wanted) => { for (const one of words) assert.equal(held.c.zephiumChoice(one), wanted, one); };
-  reads(['Odrzuć wszystko', 'Alles ablehnen', 'Refuser les témoins', 'Rechazar todas', 'Kun nødvendige cookies', 'Отклонить все', 'すべて拒否', 'Reject all', 'Continue without accepting', 'Nur notwendige Cookies akzeptieren'], 'refuse');
+  reads(['Odrzuć wszystko', 'Alles ablehnen', 'Refuser les témoins', 'Rechazar todas', 'Kun nødvendige cookies', 'Отклонить все', 'すべて拒否', 'Reject all', 'Continue without accepting', 'Nur notwendige Cookies akzeptieren', 'I do not agree', 'No, I do not agree', 'Disagree', 'Only necessary'], 'refuse');
   reads(['Zaakceptuj wszystko', 'Allen zustimmen', 'Accepter les témoins', 'Hyväksy kaikki', 'すべて同意する', 'Accept', 'I agree', 'Yes'], 'accept');
   vm.runInContext(source('notice.js'), held.c);
   const refusesCookies = (name, label, before) => held.c.zephiumPlainRefusal(name, label, before);
@@ -1511,6 +1511,8 @@ const playerText = () => JSON.stringify({
     ['onetrust-banner-sdk', 'Deny', 'We and our 812 partners store information on your device, such as cookies.'],
     ['', 'Reject all', 'Cookies and your privacy. Our partners and we personalise advertising.'],
     ['', 'Only necessary cookies', 'This website uses cookies.'],
+    ['', 'Only necessary', 'We use cookies to measure ads. By accepting, you agree to the cookie policy.'],
+    ['message-button sp_choice_type_13', 'I do not agree', 'We and our 62 partners use cookies. Our privacy policy says more.'],
     ['cookie', 'Ablehnen', 'Wir verwenden Cookies und ähnliche Technologien.'],
     ['', 'Alle ablehnen', 'Datenschutz: Cookies helfen uns.'],
     ['', 'Tout refuser', 'Nos 120 partenaires et nous utilisons des cookies.'],
@@ -1538,6 +1540,7 @@ const playerText = () => JSON.stringify({
   for (const [name, label, before] of [
     ['', 'Decline', baking],
     ['', 'Decline all', baking],
+    ['message-button', 'I do not agree', uses],
     ['Cookie baking on Friday', 'Decline', baking],
     ['', 'Decline', `${uses} Ann wants to be your friend.`],
     ['', 'Decline invitation', `${uses} Ann invites you.`],

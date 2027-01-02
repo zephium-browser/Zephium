@@ -258,8 +258,8 @@ impl<H: Capture> Check<'_, H> {
         self.pause(4000).await;
         let mut said = std::collections::BTreeMap::new();
         for kind in [
-            "plain", "late", "unnamed", "framed", "pay", "settings", "form", "other", "invited",
-            "order", "friend", "mail", "app", "menu", "held",
+            "plain", "late", "unnamed", "framed", "floating", "product", "pay", "settings", "form",
+            "other", "invited", "order", "friend", "mail", "terms", "app", "menu", "held",
         ] {
             words(format!("location.href = '/asks/{kind}'; ''")).await;
             self.pause(3500).await;
@@ -269,12 +269,15 @@ impl<H: Capture> Check<'_, H> {
         }
         let is = |kind: &str, end: &str| said[kind] == format!("/asks/{kind} {end}");
         let refused = ["plain", "late", "unnamed", "framed"];
+        let others = is("floating", "Only necessary|false|true")
+            && is("product", "I do not agree|false|true");
         let left = [
-            "pay", "settings", "form", "other", "invited", "order", "friend", "mail",
+            "pay", "settings", "form", "other", "invited", "order", "friend", "mail", "terms",
         ];
         record(
             "only a plain question is refused",
             refused.iter().all(|k| said[k].contains(" Reject all|"))
+                && others
                 && left.iter().all(|k| said[k].contains(" nothing|"))
                 && is("app", "nothing|false|false"),
         );

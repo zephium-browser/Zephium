@@ -29,5 +29,5 @@ function zephiumPlainRefusal(name, label, before) {
 }
 // The products that ask for a site, by the names they give their elements.
 function zephiumNoticeProduct(name) {
-    return /onetrust|optanon|cybotcookiebot|didomi|usercentrics|qc-cmp2|sp_message_container|truste(?!d)|trustarc|cmpbox|cmplz|cky-consent|iubenda-cs|klaro|osano-cm|axeptio|tarteaucitron|borlabs|fc-consent-root|evidon|termly-/i.test(name);
+    return /onetrust|optanon|cybotcookiebot|didomi|usercentrics|qc-cmp2|sp_message_container|sp_choice_type|truste(?!d)|trustarc|cmpbox|cmplz|cky-consent|iubenda-cs|klaro|osano-cm|axeptio|tarteaucitron|borlabs|fc-consent-root|evidon|termly-/i.test(name);
 }

@@ -124,6 +124,7 @@ def asks(kind):
     notice = '<div class="fixture-consent-7" style="position:fixed;bottom:0;background:#ddd;padding:24px">{}</div>'.format
     decline = button("Accept") + button("Decline")
     box = '<div {} style="position:fixed;top:20%;background:#ddd;padding:24px">{}</div>'.format
+    frame = '<iframe src="/asks/{}" style="width:600px;height:300px;position:fixed;top:0"></iframe>'.format
     baking = "<h2>Cookie baking on Friday</h2><p>Ann invites you and 4 others.</p>"
     held = '<style>html,body{overflow:hidden}</style><div id="onetrust-consent-sdk"><p>We use cookies.</p>' + yes + "</div>"
     body = {
@@ -135,14 +136,21 @@ def asks(kind):
         "form": notice(about + '<input type="email">' + yes + no),
         "other": '<div role="dialog" style="position:fixed;top:0">Delete this file?' + yes + no + "</div>",
         "unnamed": box('role="dialog"', "<p>We and our 12 partners store cookies on your device.</p>" + yes + no),
+        # Called by no name; it only floats over the page.
+        "floating": box('class="x1a"', "<h2>Help us improve</h2><p>We use cookies to measure ads.</p>" + yes + button("Only necessary")),
+        "product": frame("cmp/product"),
+        "cmp/product": "<script>const price = '$1', words = 'subscribe';</script>" + about
+                       + button("I do not agree").replace("<button", '<button class="message-button sp_choice_type_13"') + button("I agree"),
+        "terms": frame("cmp/terms"),
+        "cmp/terms": "<p>Our terms have changed. We use cookies.</p>" + button("I do not agree") + button("I agree"),
         "invited": box('role="dialog" aria-label="Cookie baking on Friday"', baking + decline),
         "order": box('role="dialog" class="cookie-order"',
                      "<p>Order 1204: 200 personalised cookies. Tracking number 88.</p>" + decline),
         "friend": '<div class="page has-cookie-consent">' + box('role="dialog"', "<p>Ann wants to be your friend.</p>" + decline)
                   + f'<footer>{about}</footer></div>',
-        "mail": '<iframe src="/asks/message/invited" style="width:600px;height:300px;position:fixed;top:0"></iframe>',
+        "mail": frame("message/invited"),
         "message/invited": baking + about + yes + no,
-        "framed": '<iframe src="/asks/consent/plain" style="width:600px;height:300px;position:fixed;top:0"></iframe>',
+        "framed": frame("consent/plain"),
         "consent/plain": about + yes + no,
         "held": held,
         # The page put it away itself, and a menu of its own holds the page.

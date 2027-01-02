@@ -65,6 +65,7 @@ const NO: &[&str] = &[
     "denies",
     "disallow",
     "disagree",
+    "not agree",
     "optout",
     "opt-out",
     "opt_out",
@@ -342,6 +343,10 @@ pub fn refusing_rules(id: &str, text: &str) -> Refused {
         section: false,
         comment: false,
     };
+    // One product keeps the answer in one cookie and that it was given in
+    // another. Where the answer we take is a refusal, its closing is taken
+    // too, out of a section that is otherwise left out.
+    let (mut answered, mut closing) = (std::collections::BTreeSet::new(), Vec::new());
     for line in text.lines().map(str::trim) {
         let there = conditions.keep(line);
         let keeps = reader.keeps(line);
@@ -355,16 +360,34 @@ pub fn refusing_rules(id: &str, text: &str) -> Refused {
                 all.accepting += 1;
             } else {
                 all.marked += 1;
+                closing.extend(stores(line, "OptanonAlertBoxClosed"));
             }
         } else if !crate::compiler::looks_like_cosmetic_rule(line) {
             all.requests += 1;
         } else {
+            let sites = stores(line, "OptanonConsent").map(|(sites, _)| sites);
+            answered.extend(sites.into_iter().flat_map(|sites| sites.split(',')));
             all.rules.push_str(line);
             all.rules.push('\n');
             all.kept += 1;
         }
     }
+    for (sites, call) in closing {
+        let sites: Vec<_> = sites.split(',').filter(|s| answered.contains(s)).collect();
+        if !sites.is_empty() {
+            all.rules
+                .push_str(&format!("{}##+js({call}\n", sites.join(",")));
+            all.kept += 1;
+        }
+    }
     all
+}
+
+/// The sites and the call of a rule that stores the cookie `name`.
+fn stores<'a>(line: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    let (sites, call) = line.split_once("##+js(")?;
+    let all = arguments(call);
+    (all[0] == "trusted-set-cookie" && all.get(1) == Some(&name)).then_some((sites, call))
 }
 
 /// Reads one of the two lists line by line.
@@ -473,6 +496,18 @@ mod tests {
     }
 
     #[test]
+    fn a_button_is_pressed_when_it_refuses() {
+        for (button, yes) in [
+            (r#"button[title="I do not agree"]"#, true),
+            (r#"button[title="I agree"]"#, false),
+            ("#reject-all", true),
+            (".accept", false),
+        ] {
+            taken(&format!("trusted-click-element, {button}"), yes);
+        }
+    }
+
+    #[test]
     fn what_ublock_marks_as_taking_more_is_left_out_with_its_whole_section() {
         let list = "\
 ! Title: x
@@ -504,6 +539,18 @@ g.example##.new
         );
         let counts = (all.kept, all.marked, all.accepting, all.requests);
         assert_eq!(counts, (3, 5, 1, 1));
+        // A refusal is taken with the word that it was given, elsewhere or not.
+        let list = "\
+a.example##+js(trusted-set-cookie, OptanonConsent, groups=C0001%3A1%2CC0002%3A0)
+b.example##+js(trusted-set-cookie, OptanonConsent, groups=C0001%3A1%2CC0002%3A1)
+!! Needs additional cookies
+a.example,b.example,c.example##+js(trusted-set-cookie, OptanonAlertBoxClosed, $currentDate$, 1year)
+";
+        let all = refusing_rules(UBLOCK_COOKIES, list);
+        assert!(all.rules.ends_with(
+            "\na.example##+js(trusted-set-cookie, OptanonAlertBoxClosed, $currentDate$, 1year)\n"
+        ));
+        assert_eq!((all.kept, all.marked, all.accepting), (2, 1, 1));
         // EasyList's comments name what a rule hides, not what it does.
         let all = refusing_rules(EASYLIST_COOKIES, "!! .cookie-accept\n##.cookie-accept\n");
         assert_eq!(all.kept, 1);

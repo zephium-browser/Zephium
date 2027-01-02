@@ -25,7 +25,7 @@ function zephiumChoice(raw) {
     // "Continue without accepting": the word for it follows, at most one other between them.
     if (!both && words.some((word, at) => WITHOUT.includes(word) && words.slice(at + 1, at + 3).some((next) => YES.some((stem) => next.startsWith(stem))))) return 'refuse';
     const negated = words.some((word, at) => !(word === 'non' && /^(?:essen|neces|notwend)/.test(words[at + 1] ?? '')) && ['not', 'non', 'nicht', 'nie', 'pas', 'no', 'nao', 'niet', 'inte', 'dont'].includes(word));
-    if (['do not accept', 'do not consent', 'nicht akzeptieren', 'nicht zustimmen', 'ne pas accepter', 'no aceptar', 'non accettare', 'nie zgadzam sie', 'nie akceptuje'].includes(name)) return 'refuse';
+    if (['do not accept', 'do not agree', 'do not consent', 'disagree', 'nicht akzeptieren', 'nicht zustimmen', 'ne pas accepter', 'no aceptar', 'non accettare', 'nie zgadzam sie', 'nie akceptuje'].includes(name.replace(/^(?:no )?i /, ''))) return 'refuse';
     for (const only of words) {
         const needed = Object.hasOwn(ONLY, only) ? ONLY[only].split(' ') : [];
         if (!negated && needed.length > 0 && any(needed)
