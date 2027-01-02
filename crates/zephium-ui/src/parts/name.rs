@@ -1,8 +1,9 @@
-//! A name on one line. Where it is too long it ends between two words.
+//! A name on one line. Where it is too long it ends between two words, and a
+//! file's name is cut in its middle, so that what kind of file it is stays.
 
 use gpui::{
-    canvas, App, IntoElement, ParentElement, Pixels, RenderOnce, ShapedLine, SharedString, Styled,
-    TextAlign, TextRun, TextStyle, TruncateFrom, Window, WindowTextSystem,
+    canvas, div, App, Div, IntoElement, ParentElement, Pixels, RenderOnce, ShapedLine,
+    SharedString, Styled, TextAlign, TextRun, TextStyle, TruncateFrom, Window, WindowTextSystem,
 };
 
 use super::Step;
@@ -49,6 +50,86 @@ pub fn one_line(words: impl Into<SharedString>) -> SharedString {
     let lines = words.split(breaks).map(str::trim);
     let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
     lines.join(" ").into()
+}
+
+/// A file's name as a person may judge it. Whoever sends a file chooses its
+/// name, so nothing in it may turn the direction of writing round, hide, or
+/// push its real ending away.
+pub fn file_name(name: &str) -> String {
+    let unseen = |c: char| {
+        matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let blank = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+            )
+    };
+    let seen: String = name.chars().filter(|&c| !unseen(c)).collect();
+    let words: Vec<&str> = seen.split(blank).filter(|word| !word.is_empty()).collect();
+    let mut name = words.join(" ");
+    if let Some(dot) = name.rfind('.') {
+        let stem = name[..dot].trim_end().len();
+        name.replace_range(stem..dot, "");
+    }
+    name
+}
+
+/// Where the part of a file's name begins that must stay in sight: its ending,
+/// and a little before it, where a second one would be.
+pub fn ending_at(name: &str) -> usize {
+    const ENDING: usize = 8;
+    const LONGEST: usize = 24;
+    let little = name
+        .char_indices()
+        .rev()
+        .nth(ENDING - 1)
+        .map_or(0, |(at, _)| at);
+    let dot = name.rfind('.');
+    let dot = dot.filter(|&dot| name[dot..].chars().count() <= LONGEST);
+    dot.map_or(little, |dot| dot.min(little))
+}
+
+/// A file's name cut to so many characters, in its middle.
+pub fn cut_name(name: &str, most: usize) -> SharedString {
+    let tail = &name[ending_at(name)..];
+    if name.chars().count() <= most {
+        return SharedString::from(name.to_owned());
+    }
+    let room = most.saturating_sub(tail.chars().count() + 1);
+    let head: String = name.chars().take(room).collect();
+    format!("{head}…{tail}").into()
+}
+
+/// A file's name on one line, cut in its middle where it does not fit.
+pub(crate) fn with_ending(name: SharedString) -> Div {
+    let at = ending_at(&name);
+    let (head, tail) = (name[..at].to_owned(), name[at..].to_owned());
+    div()
+        .flex()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(head),
+        )
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .overflow_hidden()
+                .text_ellipsis_start()
+                .child(tail),
+        )
 }
 
 /// A name in the style of what it stands in.
