@@ -329,6 +329,15 @@ impl<H: Capture> Check<'_, H> {
             println!("SEEN {name} {} {now}", start.elapsed().as_millis());
             record(name, settled);
         }
+        // The first page of a view is covered like the next ones.
+        self.enter(&format!("{root}/asks/app")).await?;
+        self.pause(3500).await;
+        let first = words(SAID.to_owned()).await;
+        println!("SEEN first page {first}");
+        record(
+            "a page in a tab of its own is covered",
+            first == "/asks/app nothing|false|false",
+        );
         self.picture("live-03-a-page", None).await?;
         self.update(|s, _, cx| s.show_settings(places::SettingsGroup::Privacy, cx))?;
         self.pause(700).await;

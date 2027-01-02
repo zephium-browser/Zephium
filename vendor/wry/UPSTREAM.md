@@ -375,6 +375,12 @@ must be reviewed during upstream rebases.
   child-frame refusals separately; these never manufacture a whole-tab
   navigation failure or a partial URL/native identity.
 
+- Scripts given to a macOS view before its first document are queued, and a
+  queued script has no completion. The queue is taken before the embedder hears
+  of the first commit, so what it evaluates there runs at once and is answered.
+  A rejected commit puts the queue back. Upstream runs the queue afterwards and
+  drops those completions.
+
 ### Windows composition hosting (2026-12-16)
 
 `WebViewBuilderExtWindows::with_composition_host` in `src/lib.rs` opts a
