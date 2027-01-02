@@ -49,6 +49,7 @@ jobs:
 
       - name: Check engine floors and advisory exceptions
         id: check
+        shell: bash
         run: |
           failed=0
           cargo xtask check-engine-floors --strict 2>&1 | tee -a "${RUNNER_TEMP}/review.log" || failed=1

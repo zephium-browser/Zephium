@@ -16,7 +16,7 @@ if os.name == 'nt':
         BASH = str(candidate)
 
 
-def revision_step(workflow, step):
+def workflow_script(workflow, step):
     source = (WORKFLOWS / workflow).read_text(encoding='utf-8').splitlines()
     start = source.index('      - name: ' + step)
     start = source.index('        run: |', start) + 1
@@ -59,7 +59,7 @@ def run_revision(workflow, step, event, ref='main', scheduled_ref='manual', resp
                    FAKE_GH_NEXT_ANSWER=answers['next'][0], FAKE_GH_NEXT_STATUS=answers['next'][1])
         result = subprocess.run(
             [BASH, '-e', '-o', 'pipefail', '-c',
-             'PATH="$(cd "$FIXTURE_BIN" && pwd):$PATH"\n' + revision_step(workflow, step)],
+             'PATH="$(cd "$FIXTURE_BIN" && pwd):$PATH"\n' + workflow_script(workflow, step)],
             env=env, text=True, capture_output=True)
         read = lambda name: (root / name).read_text() if (root / name).exists() else ''
         return result, read('output'), read('summary'), read('calls')
@@ -151,3 +151,44 @@ class CodeQLRevision(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(output, '')
                     self.assertEqual(summary, '')
+
+
+@unittest.skipUnless(BASH, 'Bash is required to exercise the strict checks')
+class StrictReview(unittest.TestCase):
+    def test_either_strict_failure_is_reported_after_both_checks_run(self):
+        name = 'Check engine floors and advisory exceptions'
+        source = (WORKFLOWS / 'security-review.yml').read_text(encoding='utf-8').splitlines()
+        start = source.index('      - name: ' + name)
+        end = source.index('        run: |', start)
+        shell = next((line.split(':', 1)[1].strip() for line in source[start:end]
+                      if line.startswith('        shell:')), None)
+        self.assertIn(shell, (None, 'bash'))
+        flags = ['--noprofile', '--norc', '-e', '-o', 'pipefail'] if shell == 'bash' else ['-e']
+        script = workflow_script('security-review.yml', name)
+        for floor, advisory in [(0, 0), (1, 0), (0, 1), (1, 1)]:
+            with self.subTest(floor=floor, advisory=advisory), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                cargo = root / 'cargo'
+                cargo.write_text(
+                    '#!/bin/sh\necho "$*" >> "$FAKE_CARGO_LOG"\necho fixture-check\n'
+                    'case "$*" in\n'
+                    '  "xtask check-engine-floors --strict") exit "$FLOOR_STATUS" ;;\n'
+                    '  "xtask check-advisory-exceptions --strict") exit "$ADVISORY_STATUS" ;;\n'
+                    '  *) exit 2 ;;\n'
+                    'esac\n', encoding='utf-8', newline='\n')
+                cargo.chmod(0o755)
+                env = dict(os.environ, FLOOR_STATUS=str(floor), ADVISORY_STATUS=str(advisory),
+                           FAKE_CARGO_LOG=(root / 'calls').as_posix(), RUNNER_TEMP=root.as_posix(),
+                           GITHUB_OUTPUT=(root / 'output').as_posix(), FIXTURE_BIN=root.as_posix())
+                for key in ('SHELLOPTS', 'BASH_ENV', 'ENV', 'BASHOPTS'):
+                    env.pop(key, None)
+                result = subprocess.run(
+                    [BASH, *flags, '-c', 'PATH="$(cd "$FIXTURE_BIN" && pwd):$PATH"\n' + script],
+                    env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / 'calls').read_text().splitlines(), [
+                    'xtask check-engine-floors --strict',
+                    'xtask check-advisory-exceptions --strict',
+                ])
+                self.assertEqual((root / 'output').read_text(),
+                                 'failed=' + str(int(bool(floor or advisory))) + '\n')
