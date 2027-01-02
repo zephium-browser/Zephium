@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Styled,
 };
 use zephium_ui::movement::Spring;
-use zephium_ui::parts::{Button, ButtonSize, Notice, Tone};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Notice, Tone};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size as sizes, space};
 
@@ -218,6 +218,8 @@ pub struct DownloadsPlace {
     paces: HashMap<SharedString, Pace>,
     /// The one that just ended, until its line leaves.
     ended: Option<(SharedString, gpui::Task<()>)>,
+    /// Those held back that the person has not yet been to answer.
+    asked: Vec<SharedString>,
     #[cfg(windows)]
     returning: Vec<String>,
     height: std::rc::Rc<std::cell::Cell<f32>>,
@@ -231,6 +233,7 @@ impl Default for DownloadsPlace {
         Self {
             paces: HashMap::new(),
             ended: None,
+            asked: Vec::new(),
             #[cfg(windows)]
             returning: Vec::new(),
             height: std::rc::Rc::default(),
@@ -287,6 +290,7 @@ impl Shell {
         let mut ids = self.downloads_place.returning.clone();
         for row in &self.downloads {
             if (row.got.comes()
+                || self.downloads_place.asked.contains(&row.id)
                 || self
                     .downloads_place
                     .ended
@@ -303,7 +307,7 @@ impl Shell {
     #[cfg(windows)]
     pub fn resume_downloads(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
         self.downloads_place.returning = ids;
-        self.downloads_moved(None, cx);
+        self.downloads_moved(Vec::new(), cx);
     }
 
     /// The downloads, newest first.
@@ -314,17 +318,20 @@ impl Shell {
             now.find(|d| d.id == r.id && d.just_ended(r))
                 .map(|d| d.id.clone())
         });
-        let ended: Vec<_> = ended.collect();
+        let mut ended: Vec<_> = ended.collect();
         self.keep_pace(cx.background_executor().now());
         for id in &ended {
             self.came_in(id.clone(), cx);
         }
-        self.downloads_moved(ended.into_iter().next(), cx);
+        ended.reverse();
+        self.downloads_moved(ended, cx);
     }
 
     /// Brings the list of them into the card.
     pub fn show_downloads(&mut self, cx: &mut Context<Self>) {
         self.downloads_place.ended = None;
+        // The list asks the same of each.
+        self.downloads_place.asked.clear();
         self.bring(Panel::Downloads, cx);
     }
 
@@ -353,9 +360,10 @@ impl Shell {
         }
     }
 
-    /// One that came in and has ended says so for a moment. What ended before
-    /// the window was open says nothing.
-    pub(super) fn downloads_moved(&mut self, ended: Option<SharedString>, cx: &mut Context<Self>) {
+    /// One that came in and has ended says so for a moment, and one that was
+    /// held back until it is answered. What ended before the window was open
+    /// says nothing. The newest of `ended` stands last.
+    pub(super) fn downloads_moved(&mut self, ended: Vec<SharedString>, cx: &mut Context<Self>) {
         #[cfg(windows)]
         let ended = {
             // The profile feed may already have the terminal row, or it may
@@ -364,9 +372,19 @@ impl Shell {
             for id in &arrived {
                 self.came_in(id.clone(), cx);
             }
-            ended.or_else(|| arrived.into_iter().next())
+            match ended.is_empty() {
+                true => arrived.into_iter().rev().collect(),
+                false => ended,
+            }
         };
-        if let Some(id) = ended {
+        for id in &ended {
+            let held = |d: &Downloading| d.id == *id && d.got == Got::Held;
+            let asked = &mut self.downloads_place.asked;
+            if self.downloads.iter().any(held) && !asked.contains(id) {
+                asked.push(id.clone());
+            }
+        }
+        if let Some(id) = ended.last().cloned() {
             let leave = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LINGERS).await;
                 let _ = this.update(cx, |this, cx| {
@@ -383,6 +401,8 @@ impl Shell {
         if let DownloadIntent::Show(id)
         | DownloadIntent::Open(id)
         | DownloadIntent::Restart(id)
+        | DownloadIntent::Keep(id)
+        | DownloadIntent::Delete(id)
         | DownloadIntent::Dismiss(id) = &i
         {
             self.got_seen(id, cx);
@@ -474,6 +494,31 @@ impl Shell {
         let open = move |_: &mut gpui::Window, cx: &mut gpui::App| {
             let _ = shell.update(cx, |this, cx| this.show_downloads(cx));
         };
+        // One held back is asked about here, ahead of what still comes.
+        let mut asked = self.downloads_place.asked.iter();
+        let held = asked.find_map(|id| {
+            let row = self.downloads.iter().find(|d| d.id == *id);
+            row.filter(|d| d.got == Got::Held)
+        });
+        if let Some(d) = held {
+            let (sign, tone) = look_of(&d.got);
+            let answer = |id: &'static str, name: &'static str, intent| {
+                Button::new(id, name)
+                    .size(ButtonSize::Small)
+                    .on_press(self.download_press(intent, cx))
+            };
+            let keep = DownloadIntent::Keep(d.id.clone());
+            let delete = DownloadIntent::Delete(d.id.clone());
+            let line = Notice::new("held-download", sign, d.name.clone())
+                .tone(tone)
+                // The sidebar has no room for more than the site beside the
+                // two answers; the sign says that it warns.
+                .detail(d.site.clone())
+                .action(answer("download-keep", "Keep", keep).kind(ButtonKind::Bare))
+                .action(answer("download-delete", "Delete", delete))
+                .on_press(open);
+            return Some(line);
+        }
         if let [first, rest @ ..] = coming.as_slice() {
             let parts: Option<Vec<f32>> = coming.iter().map(|d| part(d)).collect();
             let mut line = if rest.is_empty() {
@@ -547,6 +592,7 @@ fn look_of(got: &Got) -> (Sign, Tone) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::bench::Bench;
 
     #[cfg(windows)]
     #[test]
@@ -570,6 +616,32 @@ mod tests {
             vec![SharedString::from("late")]
         );
         assert!(returned_downloads(&mut ids, &rows).is_empty());
+    }
+
+    #[test]
+    fn a_download_held_back_is_asked_about_until_it_is_answered() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            let row = |got| Downloading {
+                id: "one".into(),
+                name: "setup.exe".into(),
+                site: "files.example".into(),
+                received: 0,
+                total: None,
+                got,
+                insecure: false,
+                at: 0,
+            };
+            let line = |b: &mut Bench| b.update(|s, _, cx| s.downloads_line(cx).is_some());
+            b.update(|s, _, cx| s.set_downloads(vec![row(Got::Coming)], cx))?;
+            b.update(|s, _, cx| s.set_downloads(vec![row(Got::Held)], cx))?;
+            b.cx.run_until_parked();
+            b.cx.advance_clock(LINGERS * 2);
+            b.cx.run_until_parked();
+            assert!(line(b)?, "its question left before it was answered");
+            b.update(|s, _, cx| s.set_downloads(vec![row(Got::Stopped)], cx))?;
+            assert!(!line(b)?);
+            Ok(())
+        })
     }
 
     #[test]
