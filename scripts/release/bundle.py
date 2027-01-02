@@ -17,6 +17,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PACK = ROOT / "packaging"
 CONFIG = json.loads((PACK / "release.json").read_text())
 EXE = "zephium-shell"
+DEV_APP = "Zephium Two Dev.app"
+# The agent and the deeper search of a development app, without an account.
+LOCAL = {name: "http://127.0.0.1:8787" for name in ("ZEPHIUM_MODEL_ORIGIN", "ZEPHIUM_SEARCH_ORIGIN")}
+OPENERS = {
+    "open.sh": ("Opens this copy. What you do in it stays, also for the next copies.", ""),
+    "open-fresh.sh": ("Opens this copy with a profile that is thrown away when it quits.", " --args --temporary"),
+}
 
 
 def run(*args, **kwargs):
@@ -52,6 +59,8 @@ def info(release, dev=False):
                 NSHumanReadableCopyright=CONFIG["bundle"]["copyright"])
     if dev:
         data.pop("CFBundleURLTypes")
+        # However it is opened, from the Dock as well.
+        data.setdefault("LSEnvironment", {}).update(LOCAL)
     else:
         data["CFBundleDocumentTypes"] = [dict(CFBundleTypeName="Document",
             CFBundleTypeRole="Viewer", LSHandlerRank="Alternate",
@@ -76,7 +85,7 @@ def resources(dst):
 def mac(build, release, dev=False):
     parent = build if dev else build / "bundle/macos"
     parent.mkdir(parents=True, exist_ok=True)
-    name = "Zephium Two Dev.app" if dev else "Zephium.app"
+    name = DEV_APP if dev else "Zephium.app"
     with tempfile.TemporaryDirectory(dir=parent) as work:
         app = Path(work) / name
         contents = app / "Contents"
@@ -88,10 +97,11 @@ def mac(build, release, dev=False):
         shutil.copyfile(PACK / "icons/icon.icns", assets / "icon.icns")
         # All blocker modes re-exec the signed main binary.
         shutil.copy(build / EXE, binaries)
+        # Agents reach the app's tools through the program beside it, in every copy.
+        shutil.copy(build / "zephium-cli", binaries)
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", binaries / "zephium-cli")
         if not dev:
             resources(assets)
-            shutil.copy(build / "zephium-cli", binaries)
-            run("codesign", "--force", "--sign", "-", "--timestamp=none", binaries / "zephium-cli")
         run("codesign", "--force", "--sign", "-", "--timestamp=none",
             "--entitlements", PACK / "Entitlements.plist", app)
         run("codesign", "--verify", "--deep", "--strict", app)
@@ -99,6 +109,13 @@ def mac(build, release, dev=False):
             shutil.rmtree(parent / name)
         app.rename(parent / name)
     return parent / name
+
+
+def openers(folder):
+    for name, (about, words) in OPENERS.items():
+        script = folder / name
+        script.write_text(f'#!/bin/bash\n# {about}\ncd "$(dirname "$0")" && open -n "{DEV_APP}"{words}\n')
+        script.chmod(0o755)
 
 
 def update_archive(app, output):
@@ -170,14 +187,14 @@ def main():
     args = parser.parse_args()
     release = version()
     build = target_dir()
-    command = ["cargo", "build", "--locked", "-j", "4", "-p", EXE]
+    command = ["cargo", "build", "--locked", "-j", "4", "-p", EXE, "-p", "zephium-cli"]
     if args.target:
         command.extend(["--target", args.target])
         build /= args.target
     if args.dev:
         command.extend(["--profile", "app"])
     else:
-        command.extend(["--release", "-p", "zephium-cli"])
+        command.append("--release")
     build /= "app" if args.dev else "release"
     binary = build / (f"{EXE}.exe" if sys.platform == "win32" else EXE)
     env = dict(os.environ, ZEPHIUM_CLI_VERSION=release, ZEPHIUM_CHANNEL="stable",
@@ -185,6 +202,8 @@ def main():
     build_shell(command, env=env, binary=binary)
     if sys.platform == "darwin":
         app = mac(build, release, args.dev)
+        if args.dev:
+            openers(app.parent)
         if not args.app_only and not args.dev:
             print(image(app, release))
             print(unsigned_archive(app))

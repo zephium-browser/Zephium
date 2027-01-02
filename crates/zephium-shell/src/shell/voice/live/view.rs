@@ -160,13 +160,25 @@ impl Snapshot {
         self.pointed.contains(&card)
     }
 
+    fn alone_in_sight(&self, s: &Shell) -> Option<CardId> {
+        let there = s.place == Place::Canvas;
+        let mut seen = self.cards.iter().filter(|(id, _)| s.visible.contains(id));
+        let first = seen.next().filter(|_| there)?.0;
+        seen.next().is_none().then_some(first)
+    }
+
     pub fn get(&self, s: &Shell, reference: &str, selected: &[Selection]) -> Option<CardId> {
         let reference = reference.trim();
         let id = match reference {
-            "this" => self.pointed.last().copied().or(match selected {
-                [x] => Some(x.card),
-                _ => None,
-            })?,
+            // What they look at: what they point at, the page in front, what is
+            // chosen, or the one thing in sight.
+            "this" => (self.pointed.last().copied())
+                .or_else(|| s.front_card())
+                .or_else(|| match selected {
+                    [x] => Some(x.card),
+                    [] => self.alone_in_sight(s),
+                    _ => None,
+                })?,
             "left" | "right" => {
                 let mut options = self.cards.iter().filter(|(id, _)| {
                     if selected.len() > 1 {

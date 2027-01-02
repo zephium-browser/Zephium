@@ -474,6 +474,16 @@ impl Window {
         }
     }
 
+    /// After something was cleared one by one: what was copied before an
+    /// upgrade goes too. True once there is none.
+    pub fn forget_copies(&self) -> impl Future<Output = bool> + Send + 'static + use<> {
+        let (aside, store) = (self.aside.clone(), self.export_store.clone());
+        async move {
+            let gone = move || store.upgrade().is_none_or(|store| store.forget_copies());
+            aside.does(gone).await.unwrap_or(false)
+        }
+    }
+
     /// What a finished download shows, once the file is seen to be there.
     pub fn face_of(
         &self,

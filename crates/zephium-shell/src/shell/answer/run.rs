@@ -199,12 +199,20 @@ impl Shell {
     /// What an empty canvas offers goes as soon as anything stands on it, a
     /// run that has no page yet too.
     pub(crate) fn settle_dock(&mut self, empty: bool, cx: &gpui::App) {
-        let empty = empty
-            && self.place == crate::shell::Place::Canvas
-            && !self.has_answers()
-            && self.session_layer.read(cx).is_empty()
-            && self.answer_layer.read(cx).whole().is_none();
+        let empty = empty && self.place == crate::shell::Place::Canvas && !self.is_covered(cx);
         self.dock.set(if empty { 0. } else { 1. }, self.reduce());
+    }
+
+    /// Something stands on the canvas that is no card.
+    fn is_covered(&self, cx: &gpui::App) -> bool {
+        self.has_answers()
+            || !self.session_layer.read(cx).is_empty()
+            || self.answer_layer.read(cx).whole().is_some()
+    }
+
+    /// Nothing at all lies on the canvas in front.
+    pub(crate) fn is_bare(&self, cx: &gpui::App) -> bool {
+        self.store.state.canvas.cards.is_empty() && !self.is_covered(cx)
     }
 
     /// Every card's place on the canvas.

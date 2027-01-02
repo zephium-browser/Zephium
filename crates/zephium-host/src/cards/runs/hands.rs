@@ -20,7 +20,7 @@ use zephium_core::notes::{NoteCall, NoteQuery, NoteResponse, NoteSummary};
 use zephium_core::ports::store::{HistoryVisit, Store as _};
 use zephium_core::product::{Date, FieldEntry, FieldTarget, TaskSummary, WorkspaceId};
 use zephium_core::time::{TimeQuery, MAX_REPORT_BUCKETS};
-use zephium_core::work::context::truncate;
+use zephium_core::{notes::without_pictures, work::context::truncate};
 use zephium_product::{Book as Notes, Clock};
 use zephium_store::VisitSpan;
 
@@ -267,8 +267,8 @@ impl Hands {
             let mut row = thing(Is::Note(id), note.title, String::new());
             row.facts = day.map(|day| format!("written {day}")).unwrap_or_default();
             if open {
-                row.text = self.note(key, id).await.map_or(String::new(), |r| r.0);
-                row.text = truncate(&row.text, GLANCE).0;
+                let text = self.note(key, id).await.map_or(String::new(), |r| r.0);
+                row.text = truncate(&without_pictures(&text), GLANCE).0;
             } else if !note.preview.is_empty() {
                 row.facts += " | ";
                 row.facts += &truncate(&note.preview, 160).0;
@@ -477,7 +477,7 @@ impl Hands {
             Is::Note(id) => {
                 let (text, note) = self.note(key, *id).await?;
                 let mut row = thing(is.clone(), note.title, String::new());
-                row.text = text;
+                row.text = without_pictures(&text).into_owned();
                 row
             }
             Is::Task(id) => {

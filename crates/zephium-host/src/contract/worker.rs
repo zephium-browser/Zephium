@@ -147,7 +147,7 @@ impl Window {
                 .await?;
             let mut rev = op.revision;
             // Where a first start comes, the person chooses them there.
-            let given = if profile.temporary() && !profile.private {
+            let given = if !welcomes(profile) && !profile.private {
                 &DEFAULT_APPS[..]
             } else {
                 &[]
@@ -239,7 +239,7 @@ impl Window {
             suggestions,
             profile.runs.clone(),
         ));
-        if new && !profile.temporary() {
+        if new && welcomes(profile) {
             // It stays new until the first start was gone through or skipped,
             // also over a restart.
             let _ = profile.settings.ask(SettingChange::Set(
@@ -1189,6 +1189,12 @@ impl Worker {
         saved.is_ok() && queue.clean()
     }
 }
+/// A development copy begins at once, as one that is thrown away: the first
+/// start looks for other browsers on this computer before anybody asks.
+fn welcomes(profile: &Profile) -> bool {
+    !profile.temporary() && (cfg!(test) || !crate::launch::development())
+}
+
 pub(crate) const DEFAULT_APPS: [(&str, &str); 4] = [
     ("YouTube", "https://www.youtube.com/"),
     ("GitHub", "https://github.com/"),

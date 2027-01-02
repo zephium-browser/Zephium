@@ -93,6 +93,10 @@ paths = ["src/wkwebview/drag_drop.rs"]
 name = "a file address is loaded with that one file as its read access"
 paths = ["src/wkwebview/mod.rs"]
 
+[[patch_sets]]
+name = "scripts evaluated while a first document commits are answered"
+paths = ["src/wkwebview/navigation.rs"]
+
 [release_gates]
 standalone_fmt = "cargo fmt --manifest-path vendor/wry/Cargo.toml -- --check"
 standalone_check = "cargo check --manifest-path vendor/wry/Cargo.toml --locked --all-targets"

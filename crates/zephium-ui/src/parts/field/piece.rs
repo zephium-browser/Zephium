@@ -16,7 +16,7 @@ use crate::tokens::{size, space, text, ActiveLook, Depth};
 
 /// Between the piece's edge and what is on it.
 pub(super) fn around() -> Pixels {
-    (size::field_piece().1 - size::control_m()) / 2.
+    (size::field_row() - size::control_m()) / 2.
 }
 
 /// How far from a button on it a menu stands, to lie as far from the piece as
@@ -72,7 +72,9 @@ impl Piece {
             .flex()
             .items_center()
             .size_full()
-            .px(around())
+            // Their signs stand under the sign of the line.
+            .px(space::s8() + space::s2())
+            .pb(space::s2())
             .gap(space::s4())
             .child(side().when(part > 0., |el| el.children(self.left)))
             .children(self.middle.map(|middle| div().flex_none().child(middle)))

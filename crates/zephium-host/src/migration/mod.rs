@@ -1,6 +1,7 @@
 //! The window only asks for a presence check. Bring is explicit, including
 //! after deferral, and never opens a database in the original directory.
 mod copy;
+pub(crate) use copy::free;
 #[cfg(test)]
 mod tests;
 

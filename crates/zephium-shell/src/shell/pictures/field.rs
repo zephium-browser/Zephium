@@ -1,6 +1,6 @@
 //! The field, from closed to every state it has.
 
-use zephium_ui::tokens::{radius, space};
+use zephium_ui::tokens::space;
 
 use super::*;
 use crate::model::{Ask, Intent, Open, Origin};
@@ -228,12 +228,9 @@ fn open(shots: &mut Shots, left: &str) -> anyhow::Result<()> {
 fn press(shots: &mut Shots, right: bool) -> anyhow::Result<()> {
     shots.rest()?;
     let at = shots.bench.read(|s| s.field_bounds);
-    // In a narrow window it only keeps clear of the line's corners.
-    let corners = radius::window() + radius::field_turn();
-    let first = ((at.size.width - size::field_piece().0) / 2.).max(corners);
     // On the first from the left; at the right on the one before the last.
-    let aside = first + space::s8() + size::control_m() * 1.5;
-    let y = at.bottom() - size::field_piece().1 / 2.;
+    let aside = space::s8() * 2. + size::control_m() * 1.5;
+    let y = at.bottom() - size::field_row() / 2.;
     let x = if right {
         at.right() - aside
     } else {

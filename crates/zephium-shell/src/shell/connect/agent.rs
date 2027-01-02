@@ -121,6 +121,9 @@ pub(in crate::shell) enum Whose {
     Typed,
     /// They said them, and that is what was heard.
     Spoken,
+    /// They said them aloud, and the conversation wrote them down in its own
+    /// words. Theirs, and not what they chose by a press.
+    Told,
     /// They were offered, or a conversation made them of what was said.
     #[default]
     Put,
@@ -239,6 +242,11 @@ impl Shell {
             does,
             picked,
         } = with;
+        // What is asked aloud over a page is answered beside it.
+        let aloud = matches!(whose, Whose::Spoken | Whose::Told);
+        if aloud && resume.is_none() && self.front.talk.is_none() {
+            self.talk_beside(window, cx);
+        }
         let page = selected
             .first()
             .map(|s| s.card)
@@ -306,7 +314,7 @@ impl Shell {
         let of_pages = of_pages.filter(|id| !aside && pages.contains(id));
         self.connected.agent.of_pages = of_pages.collect();
         let request = runs::Request {
-            spoken: whose == Whose::Spoken,
+            spoken: aloud,
             does: does && page.is_some(),
             picked: picked.filter(|_| page.is_some()),
             words: words.clone(),
@@ -512,7 +520,7 @@ impl Shell {
             let serial = agent.serial;
             let sign_in = matches!(result, Outcome::Refused(Refusal::SignIn))
                 && agent.stop_after_start.is_none()
-                && self.store.link.persistent();
+                && self.store.link.keeps_secrets();
             let ok = matches!(result, Outcome::Done(_));
             if let Some((_, RunAsk::Reply(_, reply))) = pending.as_ref().filter(|_| !ok) {
                 let words = &reply.words;

@@ -79,7 +79,7 @@ fn new_owned_agent_configuration(
 > {
     use objc2::rc::Retained;
     use objc2_foundation::{MainThreadMarker, NSUUID};
-    use objc2_web_kit::{WKWebViewConfiguration, WKWebsiteDataStore};
+    use objc2_web_kit::WKWebViewConfiguration;
 
     match (storage_class, ephemeral_store) {
         (ContextProfileStorageClass::Ephemeral, Some(store)) => {
@@ -89,11 +89,11 @@ fn new_owned_agent_configuration(
         (ContextProfileStorageClass::Durable, None) => {
             let mtm = MainThreadMarker::new().ok_or(AgentOwnedViewConstructionError::Native)?;
             let identifier = NSUUID::from_bytes(profile.bytes());
+            let store = super::durable_data_store(&identifier, mtm);
             // SAFETY: `mtm` proves all WebKit messages run on the main thread;
-            // the UUID and returned retained objects remain live throughout
-            // the calls, and each result is attested before use.
-            let (store, configuration, actual_store) = unsafe {
-                let store = WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm);
+            // the retained objects remain live throughout the calls, and each
+            // result is attested before use.
+            let (configuration, actual_store) = unsafe {
                 if !store.isPersistent()
                     || store.identifier().map(|value| value.as_bytes()) != Some(profile.bytes())
                 {
@@ -102,7 +102,7 @@ fn new_owned_agent_configuration(
                 let configuration = WKWebViewConfiguration::new(mtm);
                 configuration.setWebsiteDataStore(&store);
                 let actual_store = configuration.websiteDataStore();
-                (store, configuration, actual_store)
+                (configuration, actual_store)
             };
             if Retained::as_ptr(&actual_store) != Retained::as_ptr(&store) {
                 return Err(AgentOwnedViewConstructionError::Storage);
@@ -151,12 +151,10 @@ fn new_owned_agent_configuration(
 /// The profile's persistent Work store, created by WebKit on first use.
 pub(crate) fn work_data_store(profile: ProfileId) -> Result<WebsiteDataStore, &'static str> {
     use objc2_foundation::{MainThreadMarker, NSUUID};
-    use objc2_web_kit::WKWebsiteDataStore;
 
     let mtm = MainThreadMarker::new().ok_or("WKWebsiteDataStore requires the main thread")?;
     let identifier = NSUUID::from_bytes(crate::work_website_data::identifier(profile));
-    // SAFETY: `mtm` proves main-thread WebKit access; the UUID outlives the call.
-    let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&identifier, mtm) };
+    let store = super::durable_data_store(&identifier, mtm);
     if !work_store_matches(profile, &store) {
         return Err("Work website data store identity mismatch");
     }

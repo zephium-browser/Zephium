@@ -25,18 +25,12 @@ use gpui::{
 use gpui_component::input::{Input, InputState, TextareaState};
 
 use super::{Handler, Held, KeyHint, Lead, Pointer, Touch, Typed};
-use crate::material::{focus_ring, CanvasCut, Frame, Outline, Reach, Relief, Step};
+use crate::material::{focus_ring, CanvasCut, Frame, Outline, Reach, Relief};
 use crate::movement;
 use crate::tokens::{motion, radius, size, space, text, ActiveLook, Depth, Look};
 
 fn pad() -> Pixels {
     space::s12()
-}
-
-/// How far the piece is out at rest: what stands on it hangs right under the
-/// line.
-fn tab_high() -> Pixels {
-    size::field_piece().1 - piece::around()
 }
 
 /// How wide it is closed in a canvas `wide`, with `beside` free on each side.
@@ -63,12 +57,8 @@ pub struct Hang {
     pub whole: Bounds<Pixels>,
     /// From 0 to 1.
     pub open: f32,
-    /// How wide the piece is that comes out beneath the line, where there is
-    /// one.
-    pub piece: Option<Pixels>,
-    /// How wide what is out of that piece at rest is, and how far it has come
-    /// out, from 0 to 1.
-    pub tab: Option<(Pixels, f32)>,
+    /// It grows by a second row beneath the line as it opens.
+    pub row: bool,
     /// How much higher than one line the words are.
     pub grown: Pixels,
     /// What stays free on each side of it while it is closed.
@@ -86,14 +76,14 @@ pub struct Hang {
 }
 
 impl Hang {
-    /// How the canvas is cut around it. The width runs ahead of the height.
+    /// How the canvas is cut around it, one shape with whatever is in it. The
+    /// width runs ahead of the height.
     fn cut(&self) -> CanvasCut {
         let Self {
             well,
             whole,
             open,
-            piece,
-            tab,
+            row,
             grown,
             beside,
             over,
@@ -151,23 +141,9 @@ impl Hang {
             mix(closed.0, left, wide),
             mix(closed.1, left + opened, wide),
         );
-        let field_bottom = well.top() + size::field_bar() + grown * open;
+        let second = if row { size::field_row() } else { Pixels::ZERO };
+        let field_bottom = well.top() + size::field_bar() + (grown + second) * open;
         let round = radius::window();
-        let step = piece.filter(|_| open > 0. || tab.is_some_and(|(_, out)| out > 0.));
-        let step = step.map(|piece| {
-            // It keeps clear of the line's own corners.
-            let most = field_right - field_left - (round + radius::field_turn()) * 2.;
-            let rest = tab.map_or((piece, Pixels::ZERO), |(tab, out)| (tab, tab_high() * out));
-            let piece = mix(rest.0, piece, wide).min(most).max(Pixels::ZERO);
-            let left = ((field_left + field_right - piece) / 2.).round();
-            Step {
-                left,
-                right: left + piece,
-                bottom: field_bottom + mix(rest.1, size::field_piece().1, open),
-                radius: round,
-                turn: radius::field_turn(),
-            }
-        });
         CanvasCut {
             well,
             radius: radius::well(),
@@ -179,7 +155,6 @@ impl Hang {
             left: corners.0,
             right: corners.1,
             corner_bottom: well.top() + size::field_bar(),
-            step,
         }
     }
 
@@ -189,28 +164,25 @@ impl Hang {
 
     /// Where its line lies in the window.
     pub fn bounds(&self) -> Bounds<Pixels> {
+        let mut line = self.sheet();
+        line.size.height = size::field_bar() + self.grown * self.open;
+        line
+    }
+
+    /// Where the row beneath the line lies, as far as it is there.
+    pub fn row(&self) -> Option<Bounds<Pixels>> {
+        let (line, sheet) = (self.bounds(), self.sheet());
+        (self.row && self.open > 0.)
+            .then(|| Bounds::from_corners(point(sheet.left(), line.bottom()), sheet.bottom_right()))
+    }
+
+    /// All that it covers.
+    pub fn sheet(&self) -> Bounds<Pixels> {
         let cut = self.cut();
         Bounds::from_corners(
             point(cut.field_left, self.well.top()),
             point(cut.field_right, cut.field_bottom),
         )
-    }
-
-    /// Where the piece beneath the line lies, as far as it has come out.
-    pub fn piece(&self) -> Option<Bounds<Pixels>> {
-        let cut = self.cut();
-        cut.step.map(|step| {
-            Bounds::from_corners(
-                point(step.left, cut.field_bottom),
-                point(step.right, step.bottom),
-            )
-        })
-    }
-
-    /// All that is covered by the two.
-    pub fn sheet(&self) -> Bounds<Pixels> {
-        let line = self.bounds();
-        self.piece().map_or(line, |piece| line.union(&piece))
     }
 
     /// The outline of the material, for what draws it over a live page.
@@ -246,16 +218,13 @@ pub fn body(hang: Hang, under: Under) -> impl IntoElement {
             // falls into its shadow.
             window.with_content_mask(Some(gpui::ContentMask { bounds: well }), |window| {
                 let round = gpui::Corners::all(cut.field_radius);
-                window.paint_drop_shadows(hang.bounds(), round, &look.shadow(Depth::Field));
+                window.paint_drop_shadows(hang.sheet(), round, &look.shadow(Depth::Field));
                 if open > 0. {
                     let mut shadow = look.shadow(Depth::Overlay);
                     for s in &mut shadow {
                         s.color = s.color.opacity(open);
                     }
-                    let mut whole = hang.sheet();
-                    whole.size.height = whole.bottom() - well.top();
-                    whole.origin.y = well.top();
-                    window.paint_drop_shadows(whole, round, &shadow);
+                    window.paint_drop_shadows(hang.sheet(), round, &shadow);
                 }
             });
             let frame = Frame::of(&look);
@@ -673,7 +642,7 @@ impl RenderOnce for Field {
         } else {
             line
         };
-        let under = self.hang.piece().zip(self.piece);
+        let under = self.hang.row().zip(self.piece);
         div()
             .absolute()
             .top_0()
@@ -696,14 +665,8 @@ impl RenderOnce for Field {
                         el.child(bar.wire(rest, self.open))
                     }),
             )
-            // It slides out from beneath the line with what is on it, which
-            // keeps to the middle.
+            // What is on it goes with its edges, clear of the round corners.
             .when_some(under, |el, (at, piece)| {
-                let whole = self.hang.piece.unwrap_or_default().max(at.size.width);
-                let whole = match open {
-                    1. => at.size.width,
-                    _ => whole,
-                };
                 let sheet = div()
                     .absolute()
                     .left(at.left())
@@ -715,11 +678,11 @@ impl RenderOnce for Field {
                     .child(
                         div()
                             .absolute()
-                            .left((at.size.width - whole) / 2.)
+                            .left_0()
                             .bottom_0()
-                            .w(whole)
-                            .h(size::field_piece().1)
-                            .opacity(self.hang.tab.map_or(0., |(_, out)| out).max(shown))
+                            .w_full()
+                            .h(size::field_row())
+                            .opacity(shown)
                             .child(piece),
                     );
                 el.child(movement::pointer_when(!self.closing, sheet))
