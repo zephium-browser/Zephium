@@ -4,9 +4,7 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    div, AnyElement, Context, IntoElement, ParentElement as _, Pixels, RenderImage, Styled as _,
-};
+use gpui::{div, AnyElement, Context, IntoElement, ParentElement as _, Pixels, Styled as _};
 use zephium_core::bookmarks::ImportNode;
 use zephium_host::bookmarks::BookmarkAsk;
 use zephium_host::contract::Ask;
@@ -286,7 +284,9 @@ impl Shell {
                 };
                 image::Rgba([b, g, r, ((46. - away).clamp(0., 1.) * 255.) as u8])
             });
-            Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+            Some(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
+                pixels,
+            )])))
         };
         self.everyday.browsers = [
             (Browser::Chrome, icon([66, 133, 244], [52, 168, 83])),
