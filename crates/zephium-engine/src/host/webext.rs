@@ -507,15 +507,7 @@ impl WebextHost {
                     version: loaded.version,
                 }
             });
-            if let Err(error) = &result {
-                eprintln!("extensions: {} failed to load: {error}", install);
-            }
-            sink.emit(EngineEvent::WebExtensionSettled {
-                profile,
-                install,
-                result,
-            });
-            sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
+            finish_load(&sink, profile, install, result, std::io::stderr());
         });
     }
 
@@ -672,12 +664,7 @@ impl WebextHost {
             let id = entry.bridge.ids.borrow_mut().tab(tab.id());
             let view = view_for(tab.id());
             if zephium_webext_macos::tracing() {
-                eprintln!(
-                    "webext-trace: publish tab {id} resident={} view={} url={:?}",
-                    tab.resident(),
-                    view.is_some(),
-                    tab.url().map(|u| u.split('?').next().unwrap_or(u))
-                );
+                trace_tab(id, tab, view.is_some(), std::io::stderr());
             }
             views.push((id, view));
         }
@@ -1232,40 +1219,69 @@ fn presentation_revision(label: &str, badge: &str, icon: Option<&[u8]>) -> Exten
     ExtensionActionRevision::new(hasher.finish().max(1)).expect("nonzero")
 }
 
-/// Chrome shows a multi-line title as a tooltip; a button's name is its first
-/// line (Google Translate's title goes on to explain its clicks).
-/// An API-gap error's wording without addresses or quoted text, which may
-/// carry page content.
-fn redact(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().min(300));
-    let mut quote: Option<char> = None;
-    for word in text.split(' ') {
-        if !out.is_empty() && quote.is_none() {
-            out.push(' ');
-        }
-        if quote.is_none() && word.contains("://") {
-            out.push_str("<address>");
-            continue;
-        }
-        for c in word.chars() {
-            match quote {
-                Some(open) if c == open => {
-                    quote = None;
-                    out.push('\u{2026}');
-                    out.push(c);
-                }
-                Some(_) => {}
-                None if matches!(c, '"' | '`') => {
-                    quote = Some(c);
-                    out.push(c);
-                }
-                None => out.push(c),
-            }
-        }
+fn finish_load(
+    sink: &Sink,
+    profile: ProfileId,
+    install: ExtensionInstallId,
+    result: Result<WebExtensionLoaded, String>,
+    mut log: impl std::io::Write,
+) {
+    if result.is_err() {
+        let _ = writeln!(log, "extensions: {install} failed to load");
     }
-    out.chars().take(300).collect()
+    sink.emit(EngineEvent::WebExtensionSettled {
+        profile,
+        install,
+        result,
+    });
+    sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
 }
 
+fn trace_tab(
+    id: u64,
+    tab: &zephium_core::extensions::ExtensionBrowserTab,
+    view: bool,
+    mut log: impl std::io::Write,
+) {
+    let _ = writeln!(
+        log,
+        "webext-trace: publish tab {id} resident={} view={view}",
+        tab.resident()
+    );
+}
+
+fn write_extension_log(
+    extension: &str,
+    level: LogLevel,
+    message: &str,
+    repeated: u32,
+    mut log: impl std::io::Write,
+) -> std::io::Result<()> {
+    let tag = match level {
+        LogLevel::Info => "info",
+        LogLevel::Warning => "warning",
+        LogLevel::Error => "error",
+    };
+    let category = if message.starts_with("[gap] [worker] ") {
+        "worker API gap, "
+    } else if message.starts_with("[gap] ") {
+        "API gap, "
+    } else {
+        ""
+    };
+    let length = message.chars().count();
+    write!(
+        log,
+        "extension {extension} {tag}: {category}{length} characters"
+    )?;
+    if repeated > 0 {
+        write!(log, " (repeated {repeated} more times)")?;
+    }
+    writeln!(log)
+}
+
+/// Chrome shows a multi-line title as a tooltip; a button's name is its first
+/// line (Google Translate's title goes on to explain its clicks).
 fn first_line(text: &str) -> String {
     let line = text
         .lines()
@@ -1911,26 +1927,13 @@ impl Host for Bridge {
             *entry = (now, 1);
             repeated
         };
-        let suffix = if repeated > 0 {
-            format!(" (repeated {repeated} more times)")
-        } else {
-            String::new()
-        };
-        let tag = match level {
-            LogLevel::Info => "info",
-            LogLevel::Warning => "warning",
-            LogLevel::Error => "error",
-        };
-        // What extensions log is often page addresses, page text or tokens.
-        // The local log a person may attach to a report keeps only its size.
-        if cfg!(debug_assertions) {
-            eprintln!("extension {extension} {tag}: {message}{suffix}");
-        } else if let Some(gap) = message.strip_prefix("[gap] ") {
-            eprintln!("extension {extension} {tag}: gap {}{suffix}", redact(gap));
-        } else {
-            let length = message.chars().count();
-            eprintln!("extension {extension} {tag}: {length} characters{suffix}");
-        }
+        let _ = write_extension_log(
+            extension,
+            level,
+            message,
+            repeated,
+            std::io::stderr().lock(),
+        );
     }
 
     fn tab_request(&self, request: TabRequest, done: TabRequestDone) {
@@ -2853,17 +2856,76 @@ mod tests {
     }
 
     #[test]
-    fn gap_errors_keep_their_wording_but_not_addresses_or_quoted_text() {
+    fn a_load_error_reaches_the_caller_but_not_the_log() {
+        let (send, events) = std::sync::mpsc::channel();
+        let sink = Sink::new(Arc::new(move |event| send.send(event.event).unwrap()));
+        let install = ExtensionInstallId::from(2);
+        let profile = ProfileId::from(1);
+        let error = "Cannot load /Users/fixture/private/manifest.json";
+        let mut log = Vec::new();
+        finish_load(&sink, profile, install, Err(error.into()), &mut log);
         assert_eq!(
-            super::redact(
-                "TypeError: chrome.idle.queryState is not a function @ chrome-extension://abc/w.js:1:2"
-            ),
-            "TypeError: chrome.idle.queryState is not a function @ <address>"
+            String::from_utf8(log).unwrap(),
+            format!("extensions: {install} failed to load\n")
         );
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            EngineEvent::WebExtensionSettled { profile: owner, install: id, result: Err(reason) }
+                if owner == profile && id == install && reason == error
+        ));
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            EngineEvent::ExtensionActionsInvalidated { profile: owner } if owner == profile
+        ));
+    }
+
+    #[test]
+    fn tab_tracing_keeps_view_state_without_the_page_title_or_address() {
+        let tab = zephium_core::extensions::ExtensionBrowserTab::from_snapshot(
+            None,
+            ItemId::from(1),
+            true,
+            "Private page",
+            Some(&url::Url::parse("https://example.test/private/path?query=fixture").unwrap()),
+            false,
+            false,
+        )
+        .unwrap();
+        let mut log = Vec::new();
+        trace_tab(7, &tab, false, &mut log);
         assert_eq!(
-            super::redact("Invalid call to x(\"secret token\") for `me@example.com`"),
-            "Invalid call to x(\"\u{2026}\") for `\u{2026}`"
+            log.as_slice(),
+            b"webext-trace: publish tab 7 resident=true view=false\n"
         );
+    }
+
+    #[test]
+    fn extension_log_lines_keep_the_level_and_count_without_the_message() {
+        let messages = [
+            ("TypeError: chrome.idle.queryState is not a function @ chrome-extension://abc/w.js:1:2", "85 characters"),
+            ("Invalid call to x(\"secret token\") for `me@example.com`", "54 characters"),
+            ("[gap] [worker] private page title at https://example.test/private?key=fixture", "worker API gap, 77 characters"),
+            ("[gap] [private-path] private data", "API gap, 33 characters"),
+            ("First line\nSecond line\r\n\tprivate words", "38 characters"),
+            ("caf\u{e9} \u{1f512}", "6 characters"),
+            ("", "0 characters"),
+        ];
+        for (level, tag) in [
+            (LogLevel::Info, "info"),
+            (LogLevel::Warning, "warning"),
+            (LogLevel::Error, "error"),
+        ] {
+            for (message, summary) in messages {
+                let line = format!("extension abc {tag}: {summary}");
+                let mut log = Vec::new();
+                write_extension_log("abc", level, message, 0, &mut log).unwrap();
+                write_extension_log("abc", level, message, 3, &mut log).unwrap();
+                assert_eq!(
+                    String::from_utf8(log).unwrap(),
+                    format!("{line}\n{line} (repeated 3 more times)\n")
+                );
+            }
+        }
     }
 
     #[test]

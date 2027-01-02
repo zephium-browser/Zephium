@@ -865,6 +865,40 @@ fn site_grants_do_not_widen_a_declared_scheme_host_or_path() {
 }
 
 #[test]
+fn a_failed_rebuild_reports_the_extension_without_the_storage_error() {
+    let root = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    std::fs::write(
+        source.path().join("manifest.json"),
+        r#"{"manifest_version":3,"name":"Fixture","version":"1.0","key":"AQIDBA=="}"#,
+    )
+    .unwrap();
+    let ext = WebExtensions::new(root.path());
+    let mut entry = stage(&ext, source.path(), &[], String::new(), None)
+        .unwrap()
+        .entry;
+    let install = ExtensionInstallId::parse(&entry.install).unwrap();
+    entry.compat.clear();
+    let expected = format!("extensions: could not rebuild {}\n", entry.id);
+    let mut registry = Registry {
+        extensions: vec![entry],
+    };
+    let mut log = Vec::new();
+    let (loads, failures, changed) =
+        ext.native_loads(ProfileId::generate(), &mut registry, &mut log);
+    assert_eq!(String::from_utf8(log).unwrap(), expected);
+    assert!(!changed);
+    assert!(loads.is_empty());
+    assert_eq!(
+        failures,
+        [(
+            install,
+            "The extension package could not be prepared. Retry, or reinstall it from its original source.".to_owned(),
+        )]
+    );
+}
+
+#[test]
 fn upgrade_restores_only_the_reviewed_package_from_this_installation() {
     let old = tempfile::tempdir().unwrap();
     let next = tempfile::tempdir().unwrap();
