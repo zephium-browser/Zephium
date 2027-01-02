@@ -67,6 +67,7 @@ pub(crate) struct Loaded {
     pub(crate) native_messaging_grantable: bool,
     /// Granted permissions of the APIs the browser implements itself.
     pub(crate) browser_permissions: RefCell<std::collections::BTreeSet<String>>,
+    pub(crate) permission_prompt: crate::api::PermissionPrompt,
     pub(crate) background: Rc<crate::background::State>,
 }
 
@@ -732,6 +733,7 @@ fn activate(
             external_native_messaging: std::cell::Cell::new(spec.external_native_messaging),
             native_messaging_grantable: spec.native_messaging_grantable,
             browser_permissions,
+            permission_prompt: Default::default(),
             background: Rc::new(crate::background::State::new(spec.verify_background_start)),
         },
     );
@@ -849,6 +851,7 @@ fn unload(shared: &Rc<Shared>, controller: &WKWebExtensionController, id: &str) 
     let Some(loaded) = shared.loaded.borrow_mut().remove(id) else {
         return false;
     };
+    shared.access.cancel(id);
     crate::offscreen::close(shared, id);
     crate::worker_gone(shared, id);
     crate::lifetime::forget(shared, id);
@@ -861,7 +864,6 @@ fn unload(shared: &Rc<Shared>, controller: &WKWebExtensionController, id: &str) 
     if let Some(owned) = shared.popouts.borrow_mut().get_mut(id) {
         owned.clear();
     }
-    crate::api::forget(id);
     crate::cookies::refresh(shared);
     let result = unsafe { controller.unloadExtensionContext_error(&loaded.context) }.is_ok();
     // Unloading closes the native background view before settling its waiters.
