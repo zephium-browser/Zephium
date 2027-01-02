@@ -30,18 +30,47 @@ const MAX_PER_EXTENSION: usize = 32;
 const MAX_CATEGORIES: usize = 32;
 const MAX_TEXT: usize = 400;
 
-struct Shown {
-    shared: RcWeak<Shared>,
+struct Shown<T> {
+    shared: RcWeak<T>,
     extension: String,
     id: String,
     /// What the notification shows now, for `update` to merge into.
     options: Value,
 }
 
+impl<T> Shown<T> {
+    fn belongs_to(&self, shared: &T, extension: &str) -> bool {
+        self.extension == extension && std::ptr::eq(self.shared.as_ptr(), shared)
+    }
+}
+
+fn evict_at_limit<T>(
+    shown: &mut HashMap<String, Shown<T>>,
+    shared: &T,
+    extension: &str,
+) -> Option<String> {
+    let mut count = 0;
+    let (_, oldest) = shown
+        .iter()
+        .filter(|(_, entry)| entry.belongs_to(shared, extension))
+        .filter_map(|(key, _)| {
+            let number = key.strip_prefix(PREFIX)?.parse::<u64>().ok()?;
+            count += 1;
+            Some((number, key))
+        })
+        .min_by_key(|(number, _)| *number)?;
+    if count < MAX_PER_EXTENSION {
+        return None;
+    }
+    let oldest = oldest.clone();
+    shown.remove(&oldest);
+    Some(oldest)
+}
+
 #[derive(Default)]
 struct Center {
     pages: HashMap<String, Box<dyn Fn(bool)>>,
-    shown: HashMap<String, Shown>,
+    shown: HashMap<String, Shown<Shared>>,
     categories: BTreeMap<Vec<String>, String>,
     next: Cell<u64>,
     delegate: Option<Retained<Delegate>>,
@@ -110,11 +139,7 @@ pub(crate) fn create(
         let existing = center
             .shown
             .iter()
-            .find(|(_, shown)| {
-                shown.extension == extension
-                    && shown.id == id
-                    && std::ptr::eq(shown.shared.as_ptr(), Rc::as_ptr(shared))
-            })
+            .find(|(_, shown)| shown.id == id && shown.belongs_to(shared, extension))
             .map(|(key, _)| key.clone());
         if let Some(key) = existing {
             if let Some(shown) = center.shown.get_mut(&key) {
@@ -124,22 +149,8 @@ pub(crate) fn create(
         }
         // Banners that time out into Notification Center are never reported
         // back, so at the cap the extension's oldest one makes room.
-        let mut mine: Vec<(u64, String)> = center
-            .shown
-            .iter()
-            .filter(|(_, shown)| {
-                shown.extension == extension
-                    && std::ptr::eq(shown.shared.as_ptr(), Rc::as_ptr(shared))
-            })
-            .filter_map(|(key, _)| Some((key.strip_prefix(PREFIX)?.parse().ok()?, key.clone())))
-            .collect();
-        if mine.len() >= MAX_PER_EXTENSION {
-            mine.sort_unstable();
-            let oldest: Vec<String> = mine.into_iter().take(1).map(|(_, key)| key).collect();
-            for key in &oldest {
-                center.shown.remove(key);
-            }
-            withdraw(&oldest);
+        if let Some(oldest) = evict_at_limit(&mut center.shown, shared, extension) {
+            withdraw(&[oldest]);
         }
         let number = center.next.get() + 1;
         center.next.set(number);
@@ -200,11 +211,10 @@ pub(crate) fn update(
         .unwrap_or_default();
     let merged = CENTER.with(|center| {
         let center = center.borrow();
-        let shown = center.shown.values().find(|shown| {
-            shown.extension == extension
-                && shown.id == id
-                && std::ptr::eq(shown.shared.as_ptr(), Rc::as_ptr(shared))
-        })?;
+        let shown = center
+            .shown
+            .values()
+            .find(|shown| shown.id == id && shown.belongs_to(shared, extension))?;
         let mut merged = shown.options.as_object().cloned().unwrap_or_default();
         if let Some(changes) = message.get("options").and_then(Value::as_object) {
             merged.extend(
@@ -276,11 +286,7 @@ pub(crate) fn clear(shared: &Shared, extension: &str, id: &str) -> bool {
         let keys: Vec<String> = center
             .shown
             .iter()
-            .filter(|(_, shown)| {
-                shown.extension == extension
-                    && shown.id == id
-                    && std::ptr::eq(shown.shared.as_ptr(), shared)
-            })
+            .filter(|(_, shown)| shown.id == id && shown.belongs_to(shared, extension))
             .map(|(key, _)| key.clone())
             .collect();
         for key in &keys {
@@ -298,9 +304,7 @@ pub(crate) fn all(shared: &Shared, extension: &str) -> Value {
             .borrow()
             .shown
             .values()
-            .filter(|shown| {
-                shown.extension == extension && std::ptr::eq(shown.shared.as_ptr(), shared)
-            })
+            .filter(|shown| shown.belongs_to(shared, extension))
             .map(|shown| (shown.id.clone(), Value::Bool(true)))
             .collect();
         Value::Object(ids)
@@ -314,9 +318,7 @@ pub(crate) fn forget(shared: &Shared, extension: &str) {
         let keys: Vec<String> = center
             .shown
             .iter()
-            .filter(|(_, shown)| {
-                shown.extension == extension && std::ptr::eq(shown.shared.as_ptr(), shared)
-            })
+            .filter(|(_, shown)| shown.belongs_to(shared, extension))
             .map(|(key, _)| key.clone())
             .collect();
         for key in &keys {
@@ -552,5 +554,39 @@ impl Drop for SystemNotice {
     fn drop(&mut self) {
         let _ = CENTER.try_with(|c| c.borrow_mut().pages.remove(&self.0));
         withdraw(std::slice::from_ref(&self.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_oldest_notification_of_the_full_profile_and_extension_is_evicted() {
+        let first = Rc::new(0u8);
+        let other = Rc::new(0u8);
+        let entry = |owner: &Rc<u8>, extension: &str, number: usize| Shown {
+            shared: Rc::downgrade(owner),
+            extension: extension.into(),
+            id: number.to_string(),
+            options: Value::Null,
+        };
+        let key = |number: usize| format!("{PREFIX}{number}");
+        let mut shown = HashMap::from([
+            (key(1), entry(&other, "mail", 1)),
+            (key(2), entry(&first, "calendar", 2)),
+        ]);
+        for number in 3..MAX_PER_EXTENSION + 2 {
+            shown.insert(key(number), entry(&first, "mail", number));
+        }
+        assert_eq!(evict_at_limit(&mut shown, &first, "mail"), None);
+
+        let last = MAX_PER_EXTENSION + 2;
+        shown.insert(key(last), entry(&first, "mail", last));
+        assert_eq!(evict_at_limit(&mut shown, &first, "mail"), Some(key(3)));
+        assert!(!shown.contains_key(&key(3)));
+        assert!(shown.contains_key(&key(1)));
+        assert!(shown.contains_key(&key(2)));
+        assert_eq!(evict_at_limit(&mut shown, &first, "mail"), None);
     }
 }
