@@ -59,6 +59,7 @@ mod services;
 pub mod sessions;
 mod side;
 mod sight;
+mod sky;
 mod standing;
 mod status;
 mod store_page;
@@ -459,6 +460,7 @@ pub struct Shell {
     focus: FocusHandle,
     field: FieldState,
     blank: blank::Blank,
+    sky: sky::Sky,
     island: island::IslandState,
     capsule: capsule::CapsuleState,
     companion: conversation::ask::Speech,
@@ -782,6 +784,7 @@ impl Shell {
             focus: cx.focus_handle(),
             field,
             blank: blank::Blank::default(),
+            sky: sky::Sky::default(),
             side,
             tools: tools::Tools::new(hidden, &pins, &wide, cx),
             past: None,

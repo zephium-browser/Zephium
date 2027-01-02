@@ -73,6 +73,20 @@ impl Shell {
         }
     }
 
+    /// Opens the agent beside the page in front, and leaves the keyboard
+    /// where it is.
+    pub(in crate::shell) fn talk_beside(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let own = self.own_page().is_some();
+        if self.open_page_id().is_none() || own || self.store.link.private {
+            return;
+        }
+        self.end_reading(cx);
+        self.follow_page(cx);
+        self.dialogue.update(cx, |d, _| d.come_in());
+        self.show_aside(true, cx);
+        self.begin_talk(false, w, cx);
+    }
+
     pub(in crate::shell) fn open_talk(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.show_panel(None, cx);
         self.field.close(w, cx);
@@ -295,7 +309,8 @@ impl Shell {
         self.dialogue.update(cx, |d, _| d.go_on());
         // What a conversation made of their words is not what they asked for
         // there by a press.
-        let how = self.companion.how.clone().filter(|_| whose != Whose::Put);
+        let by_press = !matches!(whose, Whose::Put | Whose::Told);
+        let how = self.companion.how.clone().filter(|_| by_press);
         let picked = match &how {
             Some(How::Piece { page, is, .. }) if *page == id => Some(is.clone()),
             _ => meant.picked,

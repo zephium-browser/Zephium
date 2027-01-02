@@ -286,10 +286,24 @@ impl CosmeticPolicy {
         )
     }
 
+    /// One more policy beside the one pages use: it is never looked up as that.
+    pub(crate) fn compile_beside(source: &str) -> Result<Arc<Self>, CosmeticError> {
+        let data = Self::read([(source, crate::ScriptletTrust::Plain)])?;
+        let policy = Self::build(data, None)?;
+        policy.release_encoding();
+        Ok(policy)
+    }
+
     /// As [`Self::compile`], with each source's scriptlet trust.
     pub fn compile_with_trust<'a>(
         sources: impl IntoIterator<Item = (&'a str, crate::ScriptletTrust)>,
     ) -> Result<Arc<Self>, CosmeticError> {
+        Self::from_data(Self::read(sources)?, None)
+    }
+
+    fn read<'a>(
+        sources: impl IntoIterator<Item = (&'a str, crate::ScriptletTrust)>,
+    ) -> Result<Data, CosmeticError> {
         let mut data = Data {
             version: DATA_VERSION,
             rules: Rules::default(),
@@ -414,7 +428,7 @@ impl CosmeticPolicy {
             crate::scriptlets::keep_edited_markers(&mut data.scriptlets);
         data.scriptlets.sort();
         data.scriptlets.dedup();
-        Self::from_data(data, None)
+        Ok(data)
     }
 
     /// Serializes portable policy data; no browsing decisions or document URLs
@@ -584,6 +598,12 @@ impl CosmeticPolicy {
     }
 
     fn from_data(data: Data, verified: Option<Cow<'_, [u8]>>) -> Result<Arc<Self>, CosmeticError> {
+        let policy = Self::build(data, verified)?;
+        set_live_policy(&policy);
+        Ok(policy)
+    }
+
+    fn build(data: Data, verified: Option<Cow<'_, [u8]>>) -> Result<Arc<Self>, CosmeticError> {
         Self::check_structure(&data)?;
         let generic = Self::validate_styles(&data)?;
         // Rebuild executable code from checked rules on every decode.
@@ -606,7 +626,6 @@ impl CosmeticPolicy {
         if compiled {
             policy.styles()?;
         }
-        set_live_policy(&policy);
         Ok(policy)
     }
 

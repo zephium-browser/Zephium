@@ -539,7 +539,7 @@ impl Outside {
                 chosen: false,
             })
             .await?;
-        let title: String = found.title.chars().take(80).collect();
+        let title = zephium_core::work::context::truncate(&found.title, 128).0;
         // It is taken up either way; the name can be given again.
         let _ = self.rename(key, title).await;
         Ok(key)

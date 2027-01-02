@@ -14,12 +14,14 @@ mod bookmarks;
 mod chats;
 mod compatibility;
 pub(crate) mod control_clients;
+pub(crate) mod copies;
 mod deletion;
 mod download_sites;
 mod downloads;
 mod favicons;
 mod filesystem;
 pub mod map_cache;
+pub use copies::{copy_before_upgrade, BeforeUpgrade};
 mod store_lock;
 pub use store_lock::StoreOpenError;
 mod areas;
@@ -119,7 +121,7 @@ pub struct Hub {
     windows_work_storage: Option<WindowsWorkStorage>,
     #[cfg(all(windows, feature = "work-execution"))]
     windows_work_database: Option<windows_work_storage::WindowsWorkDatabase>,
-    dir: Option<PathBuf>,
+    pub(crate) dir: Option<PathBuf>,
     media: Option<media::MediaStore>,
     desk_pictures: Option<crate::desk_pictures::DeskPictureStore>,
     #[cfg(test)]

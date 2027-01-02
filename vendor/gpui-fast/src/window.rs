@@ -6183,6 +6183,25 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_as(
+            bounds,
+            image_bounds,
+            corner_radii,
+            data,
+            frame_index,
+            grayscale.into(),
+        )
+    }
+
+    fn paint_image_as(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: crate::PaddedBool32,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -6278,7 +6297,7 @@ impl Window {
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
             pad: 0,
-            grayscale: grayscale.into(),
+            grayscale,
             bounds: visible_bounds_snapped,
             content_mask,
             corner_radii,
@@ -6286,6 +6305,23 @@ impl Window {
             opacity,
         });
         Ok(())
+    }
+
+    /// Paints an image as a screen of round dots, one for each of its pixels:
+    /// the pixel's colour, and its alpha as the size of the dot, up to where it
+    /// touches its neighbours. A small image so covers a whole window, sharp at
+    /// every scale, and costs one quad.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_dots(&mut self, bounds: Bounds<Pixels>, data: Arc<RenderImage>) -> Result<()> {
+        self.paint_image_as(
+            bounds,
+            bounds,
+            Corners::default(),
+            data,
+            0,
+            crate::PaddedBool32::DOTS,
+        )
     }
 
     /// Paint a surface into the scene for the next frame at the current z-index.

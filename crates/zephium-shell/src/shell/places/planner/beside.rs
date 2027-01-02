@@ -577,7 +577,8 @@ impl Shell {
         };
         let examples = EXAMPLES.iter().enumerate().map(example).collect();
         Some(
-            Empty::new("For example", "")
+            Empty::new("No tasks yet", "Add one, or start with these")
+                .drawing(zephium_ui::parts::Drawing::Tasks)
                 .offers(examples)
                 .into_any_element(),
         )

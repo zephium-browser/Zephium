@@ -373,6 +373,8 @@ pub struct SidebarActions {
     pub on_drop: Option<Changed<(Carry, Target)>>,
     pub on_app_menu: Option<Changed<(u128, Point<Pixels>)>>,
     pub on_remove_app: Option<Changed<u128>>,
+    /// The middle button asked to close a pinned place's page.
+    pub on_app_close: Option<Changed<u128>>,
     pub on_key: Option<KeyHandler>,
     /// A quick look at another workspace, shown while the pointer rests on it.
     pub peek: Option<PeekView>,

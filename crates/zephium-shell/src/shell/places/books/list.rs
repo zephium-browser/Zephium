@@ -276,9 +276,10 @@ impl Shell {
             // The middle has the page where the card has the list.
             let begins = (!side || !whole).then(|| {
                 Empty::new(
-                    "Notes you write are here",
-                    "On the canvas they lie beside the pages they are about.",
+                    "No notes yet",
+                    "They can lie on the canvas, next to what they’re about",
                 )
+                .drawing(zephium_ui::parts::Drawing::Notes)
             });
             return div()
                 .flex()
@@ -328,13 +329,13 @@ impl Shell {
         {
             let (name, about) = if b.trash {
                 (
-                    "Nothing removed",
-                    "Removed notes can be put back from here.",
+                    "No deleted notes",
+                    "You can bring deleted notes back from here",
                 )
             } else {
                 (
-                    "Mentioned nowhere yet",
-                    "Type @ in another note to mention this one.",
+                    "No mentions yet",
+                    "Type @ in another note to mention this one",
                 )
             };
             rows = rows.child(Empty::new(name, about));
@@ -920,15 +921,12 @@ impl Shell {
         if b.opening.is_some() || b.listing.is_some() || b.note.error.is_some() {
             return div().into_any_element();
         }
-        Empty::new(
-            "No note open",
-            "Choose one from the list, or start a new one.",
-        )
-        .action(
-            Button::new("start-note", "New note")
-                .on_press(act(cx, |s, w, cx| s.start_note("", w, cx))),
-        )
-        .into_any_element()
+        Empty::new("No note open", "Pick one from the list, or start a new one")
+            .action(
+                Button::new("start-note", "New note")
+                    .on_press(act(cx, |s, w, cx| s.start_note("", w, cx))),
+            )
+            .into_any_element()
     }
 }
 

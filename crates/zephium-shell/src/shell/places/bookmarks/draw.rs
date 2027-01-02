@@ -15,7 +15,7 @@ use zephium_ui::parts::folder::{self, Folder};
 use zephium_ui::parts::place::{self, Empty};
 use zephium_ui::parts::tile::{self, Shown, Tile};
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Lead, Menu, Opens, Tone, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Drawing, Lead, Menu, Opens, Tone, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _, Depth, Look};
@@ -87,17 +87,14 @@ impl Shell {
         self.lay_bookmarks(&find, (across, stands.0), side);
 
         let stand = self.everyday.kept.stand;
-        let read = self.bookmarks_read(&find);
         let failed = self.listed(Of::Bookmarks).failed;
-        let bare = self.everyday.kept.nodes.is_empty()
-            && (!find.is_empty() || stand == Stand::Front)
-            && (read || failed);
         let room = if side {
             width - beside::pad() * 2.
         } else {
             wide
         };
-        let none = bare.then(|| self.no_bookmarks(room, failed, !find.is_empty(), cx));
+        let bare = self.bare_bookmarks(&find);
+        let none = bare.map(|unread| self.no_bookmarks(room, unread, !find.is_empty(), cx));
         // An address is written on the line, also where nothing is kept yet.
         let writes = self.listed(Of::Bookmarks).address;
         let alone = none.is_some() && find.is_empty() && !failed && !writes;
@@ -170,6 +167,19 @@ impl Shell {
         )
     }
 
+    /// Whether something is said in place of the list, and whether that is
+    /// that it could not be read.
+    fn bare_bookmarks(&self, find: &str) -> Option<bool> {
+        let read = self.bookmarks_read(find);
+        // A part that could not be read says so, whatever stood there before.
+        if self.listed(Of::Bookmarks).failed && !read {
+            return Some(true);
+        }
+        let kept = &self.everyday.kept;
+        (read && kept.nodes.is_empty() && (!find.is_empty() || kept.stand == Stand::Front))
+            .then_some(false)
+    }
+
     fn no_bookmarks(
         &mut self,
         width: Pixels,
@@ -178,21 +188,18 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Empty {
         if failed {
-            return Empty::new("Couldn’t read your bookmarks", "Nothing is lost.").action(
-                Button::new("read-again", "Try again").on_press(act(cx, |s, _, cx| {
-                    let list = s.listed_mut(Of::Bookmarks);
-                    (list.asked, list.failed) = (None, false);
-                    cx.notify();
-                })),
-            );
+            let again = Button::new("read-again", "Try again").on_press(act(cx, |s, _, cx| {
+                let list = s.listed_mut(Of::Bookmarks);
+                (list.asked, list.failed) = (None, false);
+                cx.notify();
+            }));
+            return Empty::new("Couldn’t read your bookmarks", "Nothing is lost.").action(again);
         }
         if looked {
-            let how = "Try fewer letters, or another word from the page.";
-            return Empty::new("No bookmark like that", how).action(
-                div()
-                    .ml(-space::s8())
-                    .child(self.elsewhere(Of::Bookmarks, cx)),
-            );
+            let how = "Try fewer letters, or another word from the page";
+            return Empty::new("No matching bookmarks", how)
+                .drawing(Drawing::Nothing)
+                .action(div().child(self.elsewhere(Of::Bookmarks, cx)));
         }
         self.first_bookmarks(width, cx)
     }
@@ -886,5 +893,38 @@ impl Shell {
         };
         self.everyday.kept.here = Some(url.clone());
         self.keep(BookmarkAsk::Current(url), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::bench::Bench;
+
+    #[test]
+    fn a_folder_that_could_not_be_read_says_so() -> anyhow::Result<()> {
+        crate::shell::bench::run(|b| {
+            let draw = |b: &mut Bench| -> anyhow::Result<()> {
+                for _ in 0..3 {
+                    b.cx.run_until_parked();
+                    b.cx.update_window(b.window, |_, w, cx| w.draw(cx).clear(cx))?;
+                }
+                Ok(())
+            };
+            b.update(|s, _, cx| s.show_panel(Some(Panel::Bookmarks), cx))?;
+            draw(b)?;
+            // One that is not there is refused, as one that can't be opened is.
+            b.update(|s, w, cx| s.stand_at(Stand::In(999_999), w, cx))?;
+            draw(b)?;
+            b.settle(|_| true, |s| s.listed(Of::Bookmarks).failed)?;
+            draw(b)?;
+            let said = b.read(|s| s.bare_bookmarks(""));
+            assert_eq!(
+                said,
+                Some(true),
+                "a folder that failed looks like an empty one"
+            );
+            Ok(())
+        })
     }
 }

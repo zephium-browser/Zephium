@@ -19,7 +19,7 @@ pub(crate) enum Choice {
 }
 
 /// Earlier lists win: "accept only necessary" refuses.
-const REFUSE: [&str; 49] = [
+const REFUSE: [&str; 53] = [
     "reject",
     "reject all",
     "reject cookies",
@@ -53,6 +53,10 @@ const REFUSE: [&str; 49] = [
     "continue without accepting",
     "do not consent",
     "do not accept",
+    "do not agree",
+    "i do not agree",
+    "i do not accept",
+    "i do not consent",
     "nicht akzeptieren",
     "nicht zustimmen",
     "ne pas accepter",

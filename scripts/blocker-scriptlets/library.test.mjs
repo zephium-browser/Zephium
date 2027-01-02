@@ -1394,4 +1394,171 @@ const playerText = () => JSON.stringify({
   assert.equal(quiet.presses(), 0);
 }
 
+// What answers questions about cookies.
+{
+  const answers = ['guard.js', 'answer.js', 'store-cookie.js', 'store-item.js', 'when-there.js', 'choice.js', 'set-cookie.js', 'set-cookie-reload.js', 'set-local-storage-item.js', 'set-session-storage-item.js', 'trusted-set-cookie.js', 'trusted-set-cookie-reload.js', 'trusted-set-local-storage-item.js', 'trusted-set-session-storage-item.js', 'trusted-click-element.js', 'remove-class.js', 'set-attr.js', 'remove-cookie.js'];
+  const site = (elements = {}, { cookies = {}, refused = false } = {}) => {
+    const jar = new Map(Object.entries(cookies));
+    const written = [], timers = [];
+    let reloads = 0;
+    const area = () => {
+      const kept = new Map();
+      return new Proxy({ getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) }, { ownKeys: () => [...kept.keys()], getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }) });
+    };
+    const context = {
+      location: { protocol: 'https:', hostname: 'www.shop.example', reload() { reloads++; } },
+      localStorage: area(), sessionStorage: area(),
+      CSS: { escape: (text) => text },
+      MutationObserver: class { observe() {} disconnect() {} },
+      setTimeout: (run) => { timers.push(run); return timers.length; },
+      clearTimeout() {},
+      addEventListener() {},
+      document: {
+        readyState: 'complete',
+        addEventListener() {},
+        querySelector: (selector) => elements[selector] ?? null,
+        querySelectorAll: (selector) => (elements[selector] ? [elements[selector]] : []),
+        get cookie() { return [...jar].map(([k, v]) => `${k}=${v}`).join('; '); },
+        set cookie(text) {
+          written.push(text);
+          const [name, value] = text.split(';')[0].split('=');
+          if (refused) return;
+          if (/expires=Thu, 01 Jan 1970/.test(text)) jar.delete(name); else jar.set(name, value);
+        },
+      },
+    };
+    context.self = context.top = context;
+    vm.createContext(context);
+    vm.runInContext(answers.map(source).join('\n'), context);
+    return { c: context, jar, written, reloads: () => reloads, run() { for (const one of timers.splice(0)) one(); } };
+  };
+
+  const plain = site();
+  plain.c.zephiumSetCookie('choice', 'necessary');
+  assert.equal(plain.written[0], 'choice=necessary; path=/; secure');
+  plain.c.zephiumSetCookie('choice', 'necessary');
+  assert.equal(plain.written.length, 1, 'what is there is not written again');
+  for (const yes of ['accept', 'accepted', 'allow', 'granted', 'all', '40000', 'a=b']) plain.c.zephiumSetCookie('other', yes);
+  plain.c.zephiumSetCookie('bad name', '1');
+  assert.equal(plain.written.length, 1, 'only the fixed words');
+  plain.c.zephiumSetLocalStorageItem('seen', 'true');
+  plain.c.zephiumSetLocalStorageItem('asked', 'accepted');
+  plain.c.zephiumSetSessionStorageItem('list', 'emptyArr');
+  assert.equal(plain.c.localStorage.getItem('seen'), 'true');
+  assert.equal(plain.c.localStorage.getItem('asked'), null);
+  assert.equal(plain.c.sessionStorage.getItem('list'), '[]');
+  plain.c.zephiumSetLocalStorageItem('seen', '$remove$');
+
+  const again = site();
+  again.c.zephiumSetCookieReload('choice', '0');
+  again.c.zephiumSetCookieReload('choice', '0');
+  assert.equal(again.reloads(), 1, 'once for one answer');
+  const none = site({}, { refused: true });
+  none.c.zephiumSetCookieReload('choice', '0');
+  assert.equal(none.reloads(), 0, 'never in a circle where no cookie stays');
+
+  const trusted = site();
+  trusted.c.zephiumTrustedSetCookie('record', '{"a":false,"t":$now$}', '1year', '', 'domain', 'shop.example');
+  assert.match(trusted.written[0], /^record=\{"a":false,"t":\d{13}\}; path=\/; max-age=31536000; domain=shop\.example; secure$/);
+  trusted.c.zephiumTrustedSetLocalStorageItem('when', '$currentISODate$');
+  assert.match(trusted.c.localStorage.getItem('when'), /^\d{4}-\d\d-\d\dT/);
+
+  const pressed = [];
+  const button = (text) => ({ textContent: text, getAttribute: () => null, click() { pressed.push(text); } });
+  const asks = site({ '#more': button('Settings'), '#reject-all': button('Save'), '#b': button('Accept all'), '#c': button('Reject all'), 'x[a=","]': button('Refuse'), '#only-essential': button('Save'), '#n': button('Only necessary') });
+  asks.c.zephiumTrustedClickElement('#c');
+  asks.run(); asks.run();
+  asks.c.zephiumTrustedClickElement('#b, #c');
+  asks.run(); asks.run();
+  asks.c.zephiumTrustedClickElement('#more, #c');
+  asks.run(); asks.run();
+  asks.c.zephiumTrustedClickElement('#reject-all');
+  asks.run(); asks.run();
+  asks.c.zephiumTrustedClickElement('x[a=","]');
+  asks.run(); asks.run();
+  for (const one of ['#only-essential', '#n']) {
+    asks.c.zephiumTrustedClickElement(one);
+    asks.run(); asks.run();
+  }
+  asks.c.zephiumTrustedClickElement('#c', 'cookie:answered');
+  asks.c.zephiumTrustedClickElement('#missing');
+  asks.run(); asks.run();
+  assert.deepEqual(pressed, ['Reject all', 'Save', 'Refuse'], 'only what refuses');
+
+  const names = new Set(['held', 'dark']);
+  const attributes = new Map();
+  const body = {
+    localName: 'body',
+    classList: { contains: (name) => names.has(name), remove: (...all) => all.forEach((name) => names.delete(name)) },
+    getAttribute: (name) => attributes.get(name) ?? null,
+    setAttribute: (name, value) => attributes.set(name, value),
+  };
+  const held = site({ '.held': body, body }, { cookies: { ask_me: '1', stay: '1' } });
+  held.c.zephiumRemoveClass('held');
+  assert.deepEqual([...names], ['dark']);
+  held.c.zephiumSetAttr('body', 'data-open', 'false');
+  held.c.zephiumSetAttr('body', 'onclick', '1');
+  held.c.zephiumSetAttr('body', 'data-x', 'alert(1)');
+  assert.deepEqual([...attributes], [['data-open', 'false']]);
+  held.c.zephiumRemoveCookie('ask_');
+  assert.deepEqual([...held.jar.keys()], ['stay']);
+
+  // The same labels the agent's own reader is tried on.
+  const reads = (words, wanted) => { for (const one of words) assert.equal(held.c.zephiumChoice(one), wanted, one); };
+  reads(['Odrzuć wszystko', 'Alles ablehnen', 'Refuser les témoins', 'Rechazar todas', 'Отклонить все', 'すべて拒否', 'Reject all', 'Continue without accepting', 'Reject non-essential cookies', 'I do not agree', 'No, I do not agree', 'Disagree'], 'refuse');
+  // A yes to something, and so never pressed.
+  reads(['Only necessary', 'Kun nødvendige cookies', 'Nur notwendige Cookies akzeptieren', '必須のみ'], 'needed');
+  reads(['Zaakceptuj wszystko', 'Allen zustimmen', 'Accepter les témoins', 'Hyväksy kaikki', 'すべて同意する', 'Accept', 'I agree', 'Yes'], 'accept');
+  vm.runInContext(source('notice.js'), held.c);
+  const refusesCookies = (name, label, before) => held.c.zephiumPlainRefusal(name, label, before);
+  const uses = 'We use cookies to understand how you use this site.';
+  for (const [name, label, before] of [
+    ['cookie-banner', 'Decline', uses],
+    ['onetrust-banner-sdk', 'Deny', 'We and our 812 partners store information on your device, such as cookies.'],
+    ['', 'Reject all', 'Cookies and your privacy. Our partners and we personalise advertising.'],
+    ['', 'Reject non-essential', 'This website uses cookies.'],
+    ['message-button sp_choice_type_13', 'I do not agree', 'We and our 62 partners use cookies. Our privacy policy says more.'],
+    ['cookie', 'Ablehnen', 'Wir verwenden Cookies und ähnliche Technologien.'],
+    ['', 'Alle ablehnen', 'Datenschutz: Cookies helfen uns.'],
+    ['', 'Tout refuser', 'Nos 120 partenaires et nous utilisons des cookies.'],
+    ['', 'Rechazar todas', 'Utilizamos cookies propias y de terceros.'],
+    ['', 'Rifiuta tutti', 'Utilizziamo i cookie per la pubblicità.'],
+    ['', 'Alles weigeren', 'Wij gebruiken cookies en vragen je toestemming.'],
+    ['', 'Recusar todos', 'Utilizamos cookies para publicidade.'],
+    ['', 'Odrzuć wszystko', 'Używamy plików cookie, także w celach reklamowych.'],
+    ['', 'Odmítnout vše', 'Používáme soubory cookie.'],
+    ['', 'Avvisa alla', 'Vi använder cookies.'],
+    ['', 'Avvis alle', 'Vi bruker informasjonskapsler.'],
+    ['', 'Afvis alle', 'Vi bruger cookies.'],
+    ['', 'Hylkää kaikki', 'Käytämme evästeitä mainontaan.'],
+    ['cookie-notice', 'Elutasítom', 'Az oldal sütiket használ: hirdetések.'],
+    ['', 'Respinge tot', 'Folosim cookie-uri.'],
+    ['', 'Tümünü reddet', 'Çerezleri reklam için kullanıyoruz.'],
+    ['', 'Απόρριψη όλων', 'Χρησιμοποιούμε cookies.'],
+    ['', 'Отклонить все', 'Мы используем файлы cookie.'],
+    ['', 'Відхилити всі', 'Ми використовуємо файли cookie.'],
+    ['', 'すべて拒否', '当サイトはクッキーを使用します。'],
+    ['', '全部拒绝', '我们使用 Cookie 分析流量。'],
+    ['', '모두 거부', '쿠키를 사용합니다.'],
+  ]) assert.ok(refusesCookies(name, label, before), `${label}: ${before}`);
+  const baking = 'Cookie baking on Friday. 5 pm, in the kitchen. Ann invites you and 4 others.';
+  for (const [name, label, before] of [
+    ['', 'Decline', baking],
+    ['', 'Decline all', baking],
+    ['message-button', 'I do not agree', uses],
+    ['Cookie baking on Friday', 'Decline', baking],
+    ['', 'Decline', `${uses} Ann wants to be your friend.`],
+    ['', 'Decline invitation', `${uses} Ann invites you.`],
+    ['cookie-order', 'Reject', 'Order 1204: 200 personalised cookies for the cafe, our partner since 2019. Tracking number 88.'],
+    ['cookie-order', 'Reject all', '3 orders of cookies wait. We use butter in our cookies.'],
+    ['cookie-order', 'Decline order', `${uses} Order 1204.`],
+    ['', 'Nein, ablehnen', 'Einladung zum Cookies backen am Freitag.'],
+    ['consent-form', 'Decline', 'Consent to the trip on Friday.'],
+    ['', 'Reject all', 'Changes to this document: 4 suggestions.'],
+  ]) assert.ok(!refusesCookies(name, label, before), `${label}: ${before}`);
+  assert.ok(!held.c.zephiumNoticeProduct('cmp-dialog cmp-menu trusted-list'));
+  assert.ok(held.c.zephiumNoticeProduct('truste_overlay'));
+  reads(['Settings', 'Mehr Informationen', 'Close', 'OK', 'Continue', ''], null);
+}
+
 console.log('scriptlet library: all checks passed');
