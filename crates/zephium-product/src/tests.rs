@@ -740,6 +740,88 @@ async fn conversation(
         .await
         .unwrap()
 }
+#[tokio::test]
+async fn a_session_that_gets_no_tools_says_so_in_itself() {
+    use zephium_agents::{self as a, ItemBody};
+    use zephium_control::grants::*;
+    struct Missing;
+    impl GrantIssuer for Missing {
+        fn issue(&self, _: SessionGrantRequest) -> Result<ScopedMcpEndpoint, GrantRefusal> {
+            Err(GrantRefusal::CliMissing)
+        }
+        fn revoke(&self, _: &GrantId) {}
+    }
+    let (dir, p, s) = setup().await;
+    let mut driver = outside::Sessions::new(p.clone(), a::HostConfig::Fake);
+    let (control, _workflows) =
+        connected::WorkspaceControl::new(s.profile, p.clone(), authority::admit);
+    let spec = a::StartSpec {
+        id: crate::admission::session_id(&ResourceId::generate().to_string()).unwrap(),
+        provider: a::Provider::Codex,
+        folder: dir.path().into(),
+        launch: a::Launch::New { prompt: None },
+        model: None,
+        effort: None,
+        mode: a::ModeId("ask".into()),
+        mcp: None,
+        own_setup: false,
+        place: Default::default(),
+        copy_of: None,
+        attachments_dir: dir.path().join("attachments"),
+        #[cfg(target_os = "macos")]
+        group_record: None,
+    };
+    let message = outside::Message {
+        words: "Plan the trip".into(),
+        ..Default::default()
+    };
+    let access = outside::Connection {
+        control,
+        issuer: std::sync::Arc::new(Missing),
+        change: true,
+        pages: false,
+        workflows: vec![],
+        needed: false,
+    };
+    let key = driver
+        .converse(s, spec, message, false, Some(access))
+        .await
+        .unwrap();
+    // The line follows the turn's first news.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            if let a::SessionEvent::Item(item) = driver.next().await.unwrap().1
+                && matches!(item.body, ItemBody::Notice { .. })
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("a line about the tools");
+    let said = p.session_log(key, None).await.unwrap();
+    let at = said
+        .iter()
+        .position(
+            |item| matches!(&item.body, ItemBody::Notice { text, .. } if text.contains("tools")),
+        )
+        .expect("a line about the tools");
+    // It stands in the turn of what was asked, and on the screen too.
+    assert!(said[..at]
+        .iter()
+        .any(|item| matches!(item.body, ItemBody::User { .. }) && item.turn == said[at].turn));
+    assert!(driver.feed(key).unwrap().items.contains(&said[at]));
+    // One that was never to have them says nothing.
+    let quiet = conversation(&mut driver, s, dir.path()).await;
+    drain_turns(&mut driver, 1).await;
+    let said = p.session_log(quiet, None).await.unwrap();
+    assert!(!said
+        .iter()
+        .any(|i| matches!(i.body, ItemBody::Notice { .. })));
+    driver.shutdown().await.unwrap();
+    p.close().await.unwrap();
+}
+
 pub(super) async fn drain_turns(driver: &mut outside::Sessions, goal: usize) {
     use zephium_agents::{SessionEvent, State};
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

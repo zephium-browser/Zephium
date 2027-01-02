@@ -284,6 +284,34 @@ class NativePackagingTests(unittest.TestCase):
         for capability in ['Microphone', 'Camera', 'Location', 'LocalNetwork', 'DownloadsFolder']:
             self.assertTrue(stable['NS' + capability + 'UsageDescription'])
 
+    def test_a_development_copy_carries_the_program_agents_use(self):
+        import bundle
+        import sys
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as work:
+            target = Path(work).resolve()
+
+            def build(command, **_):
+                (target / 'app').mkdir()
+                for at, word in enumerate(command):
+                    if word == '-p':
+                        (target / 'app' / command[at + 1]).write_bytes(b'built')
+
+            signed = []
+            with patch.object(bundle, 'version', lambda: '2.0.0'), \
+                    patch.object(bundle, 'target_dir', lambda: target), \
+                    patch.object(bundle, 'build_shell', build), \
+                    patch.object(bundle, 'run', lambda *args: signed.append(args[-1])), \
+                    patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(sys, 'argv', ['bundle.py', '--dev']), \
+                    patch('builtins.print'):
+                bundle.main()
+            binaries = target / 'app/Zephium Two Dev.app/Contents/MacOS'
+            self.assertEqual(sorted(p.name for p in binaries.iterdir()),
+                             ['zephium-cli', 'zephium-shell'])
+            self.assertIn('zephium-cli', [Path(at).name for at in signed])
+
 
 if __name__ == '__main__':
     unittest.main()
