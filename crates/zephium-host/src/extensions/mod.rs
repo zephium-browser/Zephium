@@ -865,6 +865,59 @@ fn site_grants_do_not_widen_a_declared_scheme_host_or_path() {
 }
 
 #[test]
+fn a_failed_rebuild_reports_the_extension_without_the_storage_error() {
+    const CHILD: &str = "ZEPHIUM_REBUILD_LOG_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "webext::management::a_failed_rebuild_reports_the_extension_without_the_storage_error",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        let id = ExtensionId::from_public_key(&[1, 2, 3, 4]);
+        let mut lines = log.lines().filter(|line| line.starts_with("extensions:"));
+        assert_eq!(
+            lines.next().unwrap(),
+            format!("extensions: could not rebuild {id}")
+        );
+        assert!(lines.next().is_none());
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    std::fs::write(
+        source.path().join("manifest.json"),
+        r#"{"manifest_version":3,"name":"Fixture","version":"1.0","key":"AQIDBA=="}"#,
+    )
+    .unwrap();
+    let ext = WebExtensions::new(root.path());
+    let mut entry = stage(&ext, source.path(), &[], String::new(), None)
+        .unwrap()
+        .entry;
+    let install = ExtensionInstallId::parse(&entry.install).unwrap();
+    entry.compat.clear();
+    let mut registry = Registry {
+        extensions: vec![entry],
+    };
+    let (loads, failures, changed) = ext.native_loads(ProfileId::generate(), &mut registry);
+    assert!(!changed);
+    assert!(loads.is_empty());
+    assert_eq!(
+        failures,
+        [(
+            install,
+            "The extension package could not be prepared. Retry, or reinstall it from its original source.".to_owned(),
+        )]
+    );
+}
+
+#[test]
 fn upgrade_restores_only_the_reviewed_package_from_this_installation() {
     let old = tempfile::tempdir().unwrap();
     let next = tempfile::tempdir().unwrap();
