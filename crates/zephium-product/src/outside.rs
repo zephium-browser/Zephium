@@ -1039,6 +1039,8 @@ impl ProductService {
 pub fn named(words: &str) -> String {
     const LEAST: usize = 12;
     const MOST: usize = 64;
+    // A tab or a lone return is no part of a name.
+    let words = words.replace(|c: char| c.is_control() && c != '\n', " ");
     let mut line = words.lines().map(str::trim).find(|l| !l.is_empty());
     for lead in ["please ", "can you ", "could you "] {
         line = line.map(|l| match l.get(..lead.len()) {

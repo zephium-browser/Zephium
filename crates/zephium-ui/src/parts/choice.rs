@@ -26,14 +26,14 @@ pub struct Segment {
 impl Segment {
     pub fn new(name: impl Into<SharedString>) -> Self {
         Self {
-            name: name.into(),
+            name: super::one_line(name),
             icon_only: false,
             sign: None,
         }
     }
     pub fn icon(name: impl Into<SharedString>, sign: Sign) -> Self {
         Self {
-            name: name.into(),
+            name: super::one_line(name),
             icon_only: true,
             sign: Some(sign),
         }

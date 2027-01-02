@@ -979,6 +979,7 @@ fn a_session_has_a_short_name() {
         ("Look at https://shop1.example/lamp", "Coding session"),
         ("ok", "Ok"),
         ("", "Coding session"),
+        ("Sort\tthe list\rby day", "Sort the list by day"),
     ] {
         assert_eq!(outside::named(words), name);
     }

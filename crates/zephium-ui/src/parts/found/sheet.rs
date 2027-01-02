@@ -54,6 +54,7 @@ pub(super) fn width_of_figures(words: &str, step: Step, cx: &App) -> f32 {
 }
 
 fn wide(words: &str, step: Step, font: gpui::Font, cx: &App) -> f32 {
+    let words = crate::parts::one_line(words.to_owned());
     let run = TextRun {
         len: words.len(),
         font,
@@ -63,7 +64,7 @@ fn wide(words: &str, step: Step, font: gpui::Font, cx: &App) -> f32 {
         strikethrough: None,
     };
     let shaped = gpui::WindowTextSystem::new(cx.text_system().clone()).shape_line(
-        words.to_owned().into(),
+        words,
         step.size,
         &[run],
         None,
