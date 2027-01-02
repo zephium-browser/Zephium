@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Styled,
 };
 use zephium_ui::movement::Spring;
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Notice, Tone};
+use zephium_ui::parts::{cut_name, file_name, Button, ButtonKind, ButtonSize, Notice, Tone};
 use zephium_ui::sign::Sign;
 use zephium_ui::tokens::{motion, size as sizes, space};
 
@@ -146,7 +146,7 @@ pub(super) fn row(d: &zephium_core::downloads::DownloadView) -> Downloading {
     };
     Downloading {
         id: d.id.clone().into(),
-        name: d.filename.clone().into(),
+        name: file_name(&d.filename).into(),
         site: crate::media::site(&d.source)
             .unwrap_or_else(|| "this site".into())
             .into(),
@@ -169,7 +169,12 @@ pub fn found(d: &zephium_core::downloads::DownloadView) -> zephium_find::Found {
         },
         _ => status(&row),
     };
-    let thing = Thing::new(What::Download(d.id.clone()), row.name.to_string(), 0.);
+    // The launcher cuts a name at its end, where a held file says what it is.
+    let name = match row.got {
+        Got::Held => cut_name(&row.name, 48),
+        _ => row.name.clone(),
+    };
+    let thing = Thing::new(What::Download(d.id.clone()), name.to_string(), 0.);
     zephium_find::Found::from(&thing.detail(about))
 }
 
@@ -528,6 +533,7 @@ impl Shell {
                     .on_press(open.clone()),
             };
             let line = Notice::new("held-download", sign, words)
+                .keeps_ending()
                 .tone(tone)
                 // The sidebar has no room for more than the site beside the
                 // two answers; the sign says that it warns.
@@ -565,6 +571,9 @@ impl Shell {
                 _ => status(d),
             })
             .on_press(open);
+        if d.got == Got::Held {
+            line = line.keeps_ending();
+        }
         if let Some((name, intent)) = match d.got {
             Got::Done => Some(("Open", DownloadIntent::Open(d.id.clone()))),
             Got::Failed(_) => Some(("Try again", DownloadIntent::Restart(d.id.clone()))),
@@ -755,6 +764,51 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    /// The name a download is shown under, as it comes from the engine.
+    fn shown(filename: &str) -> gpui::SharedString {
+        use zephium_core::downloads::{DownloadState, DownloadView};
+
+        super::row(&DownloadView {
+            id: "one".into(),
+            revision: "1".into(),
+            created_at: "0".into(),
+            filename: filename.into(),
+            source: "https://files.example/".into(),
+            source_is_context: false,
+            can_restart: false,
+            state: DownloadState::Held,
+            received: "0".into(),
+            total: None,
+            error: None,
+            insecure: false,
+        })
+        .name
+    }
+
+    #[test]
+    fn a_long_file_name_keeps_its_real_ending_in_sight() {
+        let name = shown("invoice from the accountant for the whole of march .pdf.exe");
+        assert_eq!(&name[zephium_ui::parts::ending_at(&name)..], ".pdf.exe");
+        let cut = zephium_ui::parts::cut_name(&name, 32);
+        assert!(cut.starts_with("invoice from") && cut.ends_with("….pdf.exe"));
+        let long = "setup.appinstaller";
+        assert!(zephium_ui::parts::ending_at(long) <= long.find('.').unwrap_or(long.len()));
+    }
+
+    #[test]
+    fn a_file_name_cannot_turn_the_direction_of_writing_round() {
+        // Shown as it is sent, this reads "annexe.pdf".
+        assert_eq!(shown("annex\u{202e}fdp.exe"), "annexfdp.exe");
+        assert_eq!(shown("\u{2067}a\u{200f}b\u{2069}.\u{200b}exe"), "ab.exe");
+    }
+
+    #[test]
+    fn a_file_name_cannot_push_its_ending_away() {
+        let sent = "invoice.pdf          \n\n\u{2800}\u{3000}\u{3164}\u{a0}   .exe ";
+        assert_eq!(shown(sent), "invoice.pdf.exe");
+        assert_eq!(shown("two   words\r\n.txt"), "two words.txt");
     }
 
     #[test]

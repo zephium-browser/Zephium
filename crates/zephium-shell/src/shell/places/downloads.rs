@@ -774,7 +774,7 @@ impl Shell {
                         .on_press(act(cx, |s, w, cx| s.ask_new_link(w, cx))),
                 ),
             ),
-            Got::Held => row.below(
+            Got::Held => row.keeps_ending().below(
                 div()
                     .flex()
                     .justify_end()
