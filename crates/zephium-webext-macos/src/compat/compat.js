@@ -88,6 +88,9 @@
     };
   }
 
+  // Release builds report only uncaught errors that point at a missing or
+  // broken browser API, without stacks; the browser keeps their wording,
+  // stripped of addresses and quoted text, for bug reports.
   if (!config.diagnostics && !isContent && typeof runtime.sendNativeMessage === "function") {
     const gap = /is not a function|is not an object|is not defined|Cannot read propert|Invalid call to|is not supported|not implemented/i;
     const missingVariable = /^(?:ReferenceError: )?Can't find variable: [A-Za-z_$][\w$]*$/;

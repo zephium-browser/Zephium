@@ -1231,19 +1231,35 @@ fn presentation_revision(label: &str, badge: &str, icon: Option<&[u8]>) -> Exten
     ExtensionActionRevision::new(hasher.finish().max(1)).expect("nonzero")
 }
 
-fn extension_log_line(extension: &str, level: LogLevel, message: &str, repeated: u32) -> String {
+fn extension_log_line(
+    extension: &str,
+    level: LogLevel,
+    message: &str,
+    repeated: u32,
+) -> impl std::fmt::Display {
     let tag = match level {
         LogLevel::Info => "info",
         LogLevel::Warning => "warning",
         LogLevel::Error => "error",
     };
-    let length = message.chars().count();
-    let suffix = if repeated > 0 {
-        format!(" (repeated {repeated} more times)")
+    let category = if message.starts_with("[gap] [worker] ") {
+        "worker API gap, "
+    } else if message.starts_with("[gap] ") {
+        "API gap, "
     } else {
-        String::new()
+        ""
     };
-    format!("extension {extension} {tag}: {length} characters{suffix}")
+    let length = message.chars().count();
+    std::fmt::from_fn(move |f| {
+        write!(
+            f,
+            "extension {extension} {tag}: {category}{length} characters"
+        )?;
+        if repeated > 0 {
+            write!(f, " (repeated {repeated} more times)")?;
+        }
+        Ok(())
+    })
 }
 
 /// Chrome shows a multi-line title as a tooltip; a button's name is its first
@@ -2821,37 +2837,31 @@ mod tests {
     #[test]
     fn extension_log_lines_keep_the_level_and_count_without_the_message() {
         let messages = [
-            "TypeError: chrome.idle.queryState is not a function @ chrome-extension://abc/w.js:1:2",
-            "Invalid call to x(\"secret token\") for `me@example.com`",
-            "[gap] [worker] private page title at https://example.test/private?key=fixture",
-            "First line\nSecond line\r\n\tprivate words",
-            "Private words: caf\u{e9} \u{1f512}",
-            "",
+            ("TypeError: chrome.idle.queryState is not a function @ chrome-extension://abc/w.js:1:2", "85 characters"),
+            ("Invalid call to x(\"secret token\") for `me@example.com`", "54 characters"),
+            ("[gap] [worker] private page title at https://example.test/private?key=fixture", "worker API gap, 77 characters"),
+            ("[gap] [private-path] private data", "API gap, 33 characters"),
+            ("First line\nSecond line\r\n\tprivate words", "38 characters"),
+            ("caf\u{e9} \u{1f512}", "6 characters"),
+            ("", "0 characters"),
         ];
         for (level, tag) in [
             (LogLevel::Info, "info"),
             (LogLevel::Warning, "warning"),
             (LogLevel::Error, "error"),
         ] {
-            for message in messages {
-                let line = extension_log_line("abc", level, message, 0);
+            for (message, summary) in messages {
+                let line = format!("extension abc {tag}: {summary}");
                 assert_eq!(
-                    line,
-                    format!(
-                        "extension abc {tag}: {} characters",
-                        message.chars().count()
-                    )
+                    extension_log_line("abc", level, message, 0).to_string(),
+                    line
                 );
                 assert_eq!(
-                    extension_log_line("abc", level, message, 3),
+                    extension_log_line("abc", level, message, 3).to_string(),
                     format!("{line} (repeated 3 more times)")
                 );
             }
         }
-        assert_eq!(
-            extension_log_line("abc", LogLevel::Error, "caf\u{e9} \u{1f512}", 0),
-            "extension abc error: 6 characters"
-        );
     }
 
     #[test]
