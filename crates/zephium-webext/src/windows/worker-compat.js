@@ -8,12 +8,14 @@
   if (!tabs?.create || !tabs.onCreated || !runtime) return;
   const create = tabs.create;
   const pending = [];
+  const timeout = 15000;
+  const awaitingEvent = new Map();
   const normalize = value => {
     if (typeof value !== 'string' || !value) return null;
     try { return new URL(value, runtime.getURL('/')).href; } catch { return null; }
   };
   const onCreated = tab => {
-    if (!Number.isInteger(tab?.id)) return;
+    if (!Number.isInteger(tab?.id) || awaitingEvent.delete(tab.id)) return;
     const url = normalize(tab.pendingUrl || tab.url);
     const candidates = pending.filter(request => !request.tab);
     // A known mismatch may be a user-created tab: never return it merely
@@ -32,21 +34,39 @@
         clearTimeout(timer);
         const index = pending.indexOf(request);
         if (index !== -1) pending.splice(index, 1);
-        if (!pending.length) tabs.onCreated.removeListener(onCreated);
+        if (!pending.length) {
+          awaitingEvent.clear();
+          tabs.onCreated.removeListener(onCreated);
+        }
       };
       request.finish = () => {
         if (!request.nativeDone || !request.tab) return;
         remove(); resolve(request.tab);
       };
-      const timer = setTimeout(() => { remove(); reject(new Error('Native tab creation timed out')); }, 15000);
+      const timer = setTimeout(() => { remove(); reject(new Error('Native tab creation timed out')); }, timeout);
       if (!pending.length) tabs.onCreated.addListener(onCreated);
       pending.push(request);
       try {
         Reflect.apply(create, this, [properties, tab => {
           const error = runtime.lastError;
+          if (!pending.includes(request)) return;
           if (error) { remove(); reject(new Error(error.message)); return; }
           request.nativeDone = true;
-          if (Number.isInteger(tab?.id)) request.tab = tab;
+          if (Number.isInteger(tab?.id)) {
+            const match = pending.find(other => other.tab?.id === tab.id);
+            if (match) match.tab = null;
+            else if (pending.length > 1) {
+              const now = Date.now();
+              for (const [id, until] of awaitingEvent) {
+                if (until > now) break;
+                awaitingEvent.delete(id);
+              }
+              awaitingEvent.set(tab.id, now + timeout);
+            }
+            const displaced = request.tab;
+            request.tab = tab;
+            if (displaced) onCreated(displaced);
+          }
           request.finish();
         }]);
       } catch (error) { remove(); reject(error); }
