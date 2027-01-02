@@ -379,7 +379,9 @@ must be reviewed during upstream rebases.
   queued script has no completion. The queue is taken before the embedder hears
   of the first commit, so what it evaluates there runs at once and is answered.
   A rejected commit puts the queue back. Upstream runs the queue afterwards and
-  drops those completions.
+  drops those completions. What was queued runs after what is evaluated there:
+  Zephium asks nothing of a view before a page has committed, and what its
+  scripts rely on is installed as document-start scripts, not through the queue.
 
 ### Windows composition hosting (2026-12-16)
 
