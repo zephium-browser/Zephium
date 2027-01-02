@@ -273,7 +273,8 @@ impl WebExtensions {
         if registry.extensions.is_empty() {
             return None;
         }
-        let (loads, failures, changed) = self.native_loads(profile, &mut registry);
+        let (loads, failures, changed) =
+            self.native_loads(profile, &mut registry, std::io::stderr());
         // A deletion or grant change during package preparation wins.
         let _publication = PUBLICATION.lock().ok()?;
         let registry_io = zephium_core::extensions::REGISTRY_IO.lock().ok()?;
@@ -290,6 +291,7 @@ impl WebExtensions {
         &self,
         profile: ProfileId,
         registry: &mut Registry,
+        mut log: impl std::io::Write,
     ) -> (
         Vec<WebExtensionLoad>,
         Vec<(ExtensionInstallId, String)>,
@@ -320,7 +322,7 @@ impl WebExtensions {
                 match self.rebuild(profile, entry, &revision) {
                     Ok(()) => changed = true,
                     Err(_) => {
-                        eprintln!("extensions: could not rebuild {}", entry.id);
+                        let _ = writeln!(log, "extensions: could not rebuild {}", entry.id);
                         push_failure(&mut failures, entry, "The extension package could not be prepared. Retry, or reinstall it from its original source.".into());
                         continue;
                     }

@@ -507,15 +507,7 @@ impl WebextHost {
                     version: loaded.version,
                 }
             });
-            if result.is_err() {
-                eprintln!("extensions: {} failed to load", install);
-            }
-            sink.emit(EngineEvent::WebExtensionSettled {
-                profile,
-                install,
-                result,
-            });
-            sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
+            finish_load(&sink, profile, install, result, std::io::stderr());
         });
     }
 
@@ -672,11 +664,7 @@ impl WebextHost {
             let id = entry.bridge.ids.borrow_mut().tab(tab.id());
             let view = view_for(tab.id());
             if zephium_webext_macos::tracing() {
-                eprintln!(
-                    "webext-trace: publish tab {id} resident={} view={}",
-                    tab.resident(),
-                    view.is_some()
-                );
+                trace_tab(id, tab, view.is_some(), std::io::stderr());
             }
             views.push((id, view));
         }
@@ -1231,12 +1219,44 @@ fn presentation_revision(label: &str, badge: &str, icon: Option<&[u8]>) -> Exten
     ExtensionActionRevision::new(hasher.finish().max(1)).expect("nonzero")
 }
 
-fn extension_log_line(
+fn finish_load(
+    sink: &Sink,
+    profile: ProfileId,
+    install: ExtensionInstallId,
+    result: Result<WebExtensionLoaded, String>,
+    mut log: impl std::io::Write,
+) {
+    if result.is_err() {
+        let _ = writeln!(log, "extensions: {install} failed to load");
+    }
+    sink.emit(EngineEvent::WebExtensionSettled {
+        profile,
+        install,
+        result,
+    });
+    sink.emit(EngineEvent::ExtensionActionsInvalidated { profile });
+}
+
+fn trace_tab(
+    id: u64,
+    tab: &zephium_core::extensions::ExtensionBrowserTab,
+    view: bool,
+    mut log: impl std::io::Write,
+) {
+    let _ = writeln!(
+        log,
+        "webext-trace: publish tab {id} resident={} view={view}",
+        tab.resident()
+    );
+}
+
+fn write_extension_log(
     extension: &str,
     level: LogLevel,
     message: &str,
     repeated: u32,
-) -> impl std::fmt::Display {
+    mut log: impl std::io::Write,
+) -> std::io::Result<()> {
     let tag = match level {
         LogLevel::Info => "info",
         LogLevel::Warning => "warning",
@@ -1250,16 +1270,14 @@ fn extension_log_line(
         ""
     };
     let length = message.chars().count();
-    std::fmt::from_fn(move |f| {
-        write!(
-            f,
-            "extension {extension} {tag}: {category}{length} characters"
-        )?;
-        if repeated > 0 {
-            write!(f, " (repeated {repeated} more times)")?;
-        }
-        Ok(())
-    })
+    write!(
+        log,
+        "extension {extension} {tag}: {category}{length} characters"
+    )?;
+    if repeated > 0 {
+        write!(log, " (repeated {repeated} more times)")?;
+    }
+    writeln!(log)
 }
 
 /// Chrome shows a multi-line title as a tooltip; a button's name is its first
@@ -1909,9 +1927,12 @@ impl Host for Bridge {
             *entry = (now, 1);
             repeated
         };
-        eprintln!(
-            "{}",
-            extension_log_line(extension, level, message, repeated)
+        let _ = write_extension_log(
+            extension,
+            level,
+            message,
+            repeated,
+            std::io::stderr().lock(),
         );
     }
 
@@ -2835,6 +2856,50 @@ mod tests {
     }
 
     #[test]
+    fn a_load_error_reaches_the_caller_but_not_the_log() {
+        let (send, events) = std::sync::mpsc::channel();
+        let sink = Sink::new(Arc::new(move |event| send.send(event.event).unwrap()));
+        let install = ExtensionInstallId::from(2);
+        let profile = ProfileId::from(1);
+        let error = "Cannot load /Users/fixture/private/manifest.json";
+        let mut log = Vec::new();
+        finish_load(&sink, profile, install, Err(error.into()), &mut log);
+        assert_eq!(
+            String::from_utf8(log).unwrap(),
+            format!("extensions: {install} failed to load\n")
+        );
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            EngineEvent::WebExtensionSettled { profile: owner, install: id, result: Err(reason) }
+                if owner == profile && id == install && reason == error
+        ));
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            EngineEvent::ExtensionActionsInvalidated { profile: owner } if owner == profile
+        ));
+    }
+
+    #[test]
+    fn tab_tracing_keeps_view_state_without_the_page_title_or_address() {
+        let tab = zephium_core::extensions::ExtensionBrowserTab::from_snapshot(
+            None,
+            ItemId::from(1),
+            true,
+            "Private page",
+            Some(&url::Url::parse("https://example.test/private/path?query=fixture").unwrap()),
+            false,
+            false,
+        )
+        .unwrap();
+        let mut log = Vec::new();
+        trace_tab(7, &tab, false, &mut log);
+        assert_eq!(
+            log.as_slice(),
+            b"webext-trace: publish tab 7 resident=true view=false\n"
+        );
+    }
+
+    #[test]
     fn extension_log_lines_keep_the_level_and_count_without_the_message() {
         let messages = [
             ("TypeError: chrome.idle.queryState is not a function @ chrome-extension://abc/w.js:1:2", "85 characters"),
@@ -2852,13 +2917,12 @@ mod tests {
         ] {
             for (message, summary) in messages {
                 let line = format!("extension abc {tag}: {summary}");
+                let mut log = Vec::new();
+                write_extension_log("abc", level, message, 0, &mut log).unwrap();
+                write_extension_log("abc", level, message, 3, &mut log).unwrap();
                 assert_eq!(
-                    extension_log_line("abc", level, message, 0).to_string(),
-                    line
-                );
-                assert_eq!(
-                    extension_log_line("abc", level, message, 3).to_string(),
-                    format!("{line} (repeated 3 more times)")
+                    String::from_utf8(log).unwrap(),
+                    format!("{line}\n{line} (repeated 3 more times)\n")
                 );
             }
         }
