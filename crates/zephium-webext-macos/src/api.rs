@@ -3,10 +3,9 @@
 //! these grants live here.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
-use std::rc::Rc;
+use std::collections::BTreeSet;
+use std::rc::{Rc, Weak};
 
-use objc2::Message;
 use objc2_web_kit::{WKWebExtension, WKWebExtensionContext};
 use serde_json::{json, Value};
 
@@ -141,34 +140,26 @@ pub(crate) fn state(shared: &Shared, context: &WKWebExtensionContext) -> Value {
 }
 
 #[derive(Default)]
-pub(crate) struct Requests(RefCell<HashMap<String, Rc<()>>>);
+pub(crate) struct PermissionPrompt(RefCell<Weak<()>>);
 
-impl Requests {
-    fn begin(&self, extension: &str) -> Option<Rc<()>> {
+impl PermissionPrompt {
+    fn begin(&self) -> Option<Rc<()>> {
         let mut pending = self.0.borrow_mut();
-        if pending.contains_key(extension) {
+        if pending.strong_count() != 0 {
             return None;
         }
         let ticket = Rc::new(());
-        pending.insert(extension.to_owned(), ticket.clone());
+        *pending = Rc::downgrade(&ticket);
         Some(ticket)
     }
 
-    fn finish(&self, extension: &str, ticket: &Rc<()>) -> bool {
+    fn finish(&self, ticket: &Rc<()>) -> bool {
         let mut pending = self.0.borrow_mut();
-        if pending
-            .get(extension)
-            .is_some_and(|current| Rc::ptr_eq(current, ticket))
-        {
-            pending.remove(extension);
-            true
-        } else {
-            false
+        if !pending.ptr_eq(&Rc::downgrade(ticket)) {
+            return false;
         }
-    }
-
-    pub(crate) fn forget(&self, extension: &str) {
-        self.0.borrow_mut().remove(extension);
+        *pending = Weak::new();
+        true
     }
 }
 
@@ -181,14 +172,6 @@ pub(crate) fn request(
     done: Box<dyn FnOnce(Result<Value, String>)>,
 ) {
     let id = extension_id(context);
-    if !shared
-        .loaded
-        .borrow()
-        .get(&id)
-        .is_some_and(|loaded| std::ptr::eq(&*loaded.context, context))
-    {
-        return done(Ok(Value::Bool(false)));
-    }
     let wanted = requested(message);
     let (required, optional) = declared(&*unsafe { context.webExtension() });
     if let Some(name) = wanted
@@ -199,6 +182,15 @@ pub(crate) fn request(
             "Only permissions specified in the manifest may be requested. '{name}' was not."
         )));
     }
+    let grantable = shared
+        .loaded
+        .borrow()
+        .get(&id)
+        .filter(|loaded| std::ptr::eq(&*loaded.context, context))
+        .map(|loaded| loaded.native_messaging_grantable);
+    let Some(grantable) = grantable else {
+        return done(Ok(Value::Bool(false)));
+    };
     let missing: Vec<String> = wanted
         .into_iter()
         .filter(|name| !granted(shared, &id, name))
@@ -207,24 +199,23 @@ pub(crate) fn request(
         return done(Ok(Value::Bool(true)));
     }
     // Outside applications only for a package whose publisher was verified.
-    let grantable = shared
-        .loaded
-        .borrow()
-        .get(&id)
-        .is_some_and(|loaded| loaded.native_messaging_grantable);
     if missing.iter().any(|name| name == NATIVE) && !grantable {
         return done(Ok(Value::Bool(false)));
     }
     // One question at a time: an extension can't stack prompts behind the
     // one the person is answering.
-    let Some(ticket) = shared.permission_requests.begin(&id) else {
+    let ticket = shared
+        .loaded
+        .borrow()
+        .get(&id)
+        .and_then(|loaded| loaded.permission_prompt.begin());
+    let Some(ticket) = ticket else {
         return done(Err(
             "A permission request is already waiting for an answer.".into(),
         ));
     };
     let weak = Rc::downgrade(shared);
     let extension = id.clone();
-    let context = context.retain();
     crate::access::request(
         shared,
         &id,
@@ -232,13 +223,12 @@ pub(crate) fn request(
         Vec::new(),
         Box::new(move |allowed| {
             let allowed = weak.upgrade().is_some_and(|shared| {
-                let current = shared.permission_requests.finish(&extension, &ticket);
-                let same_context = shared
+                let current = shared
                     .loaded
                     .borrow()
                     .get(&extension)
-                    .is_some_and(|loaded| std::ptr::eq(&*loaded.context, &*context));
-                if allowed && current && same_context {
+                    .is_some_and(|loaded| loaded.permission_prompt.finish(&ticket));
+                if allowed && current {
                     grant(&shared, &extension, &missing);
                     true
                 } else {
@@ -339,25 +329,26 @@ pub(crate) fn remove(
 mod tests {
     #[test]
     fn pending_access_is_per_profile_and_old_answers_do_not_release_replacements() {
-        let first = super::Requests::default();
-        let other = super::Requests::default();
-        let extension = "same-extension";
-        let original = first.begin(extension).unwrap();
-        let parallel = other.begin(extension).unwrap();
-        assert!(first.begin(extension).is_none());
-        assert!(other.begin(extension).is_none());
+        let first = super::PermissionPrompt::default();
+        let other = super::PermissionPrompt::default();
+        let original = first.begin().unwrap();
+        let parallel = other.begin().unwrap();
+        assert!(first.begin().is_none());
+        assert!(other.begin().is_none());
 
-        first.forget(extension);
-        let replacement = first.begin(extension).unwrap();
-        assert!(!first.finish(extension, &original));
-        assert!(first.begin(extension).is_none());
-        assert!(other.begin(extension).is_none());
+        drop(first);
+        let reloaded = super::PermissionPrompt::default();
+        let replacement = reloaded.begin().unwrap();
+        assert!(!reloaded.finish(&original));
+        assert!(reloaded.begin().is_none());
+        assert!(other.begin().is_none());
 
-        assert!(first.finish(extension, &replacement));
-        assert!(other.finish(extension, &parallel));
-        assert!(!other.finish(extension, &parallel));
-        assert!(first.begin(extension).is_some());
-        assert!(other.begin(extension).is_some());
+        assert!(reloaded.finish(&replacement));
+        assert!(other.finish(&parallel));
+        assert!(!other.finish(&parallel));
+        drop(reloaded.begin().unwrap());
+        assert!(reloaded.begin().is_some());
+        assert!(other.begin().is_some());
     }
 
     #[test]
