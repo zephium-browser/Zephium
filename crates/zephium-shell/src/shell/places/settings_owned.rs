@@ -88,7 +88,7 @@ impl Shell {
         self.store
             .link
             .ask(Ask::Download(DownloadCall::Preferences));
-        self.browse(Ask::Site(SiteAsk::List), cx);
+        self.read_sites(cx);
     }
 
     // Downloads ---------------------------------------------------------------
