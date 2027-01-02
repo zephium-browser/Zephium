@@ -18,7 +18,7 @@ use zephium_ui::material::{edge_layer, Lit as _, Reach, Relief};
 use zephium_ui::parts::beside::{self, Row, Said};
 use zephium_ui::parts::place::{self, Empty};
 use zephium_ui::parts::tile::{self, Shown, Tile};
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Menu, Progress, Typed as _};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Drawing, Menu, Progress, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
 
@@ -249,10 +249,10 @@ impl Shell {
                 })),
             ))
         } else if looked.is_empty() {
-            Some(Empty::new("Files you download are here", ""))
+            Some(Empty::new("Files you download are here", "").drawing(Drawing::Downloads))
         } else {
             let how = "Try fewer letters, or the site it came from.";
-            let none = Empty::new("No download like that", how);
+            let none = Empty::new("No download like that", how).drawing(Drawing::Nothing);
             Some(if self.store.link.private {
                 none
             } else {

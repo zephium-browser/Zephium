@@ -279,6 +279,7 @@ impl Shell {
                     "Notes you write are here",
                     "On the canvas they lie beside the pages they are about.",
                 )
+                .drawing(zephium_ui::parts::Drawing::Notes)
             });
             return div()
                 .flex()

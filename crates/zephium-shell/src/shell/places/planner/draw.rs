@@ -542,6 +542,11 @@ impl Shell {
             ),
             List::Project(_) => ("Nothing in this list yet", "Write its first task above."),
         };
+        if matches!(plan.list, List::Today | List::All) {
+            return Empty::new(name, about)
+                .drawing(zephium_ui::parts::Drawing::Tasks)
+                .into_any_element();
+        }
         if about.is_empty() {
             // A day with nothing in it needs no more than a word, where the
             // first task will stand.

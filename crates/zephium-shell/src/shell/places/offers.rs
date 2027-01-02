@@ -14,7 +14,7 @@ use zephium_host::history::{CameBack, HistoryAsk};
 use zephium_ui::parts::folder::{self, Folder};
 use zephium_ui::parts::offer::{Offer, OfferTile};
 use zephium_ui::parts::place::Empty;
-use zephium_ui::parts::{AppIcon, Button, ListRow, Typed as _};
+use zephium_ui::parts::{AppIcon, Button, Drawing, ListRow, Typed as _};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
 use super::act;
@@ -100,7 +100,7 @@ impl Shell {
         };
         let browsers = self.browsers(cx);
         if browsers.is_empty() {
-            return Empty::new("Pages you keep are here", how);
+            return Empty::new("Pages you keep are here", how).drawing(Drawing::Bookmarks);
         }
         let marks = browsers.iter().filter_map(|(_, mark)| mark.clone());
         let folder = Folder::new(
@@ -111,7 +111,9 @@ impl Shell {
         )
         .pages(marks.collect())
         .on_press(act(cx, |s, _, cx| s.show_bringing(cx)));
-        Empty::new("Pages you keep are here", how).offers(vec![folder.into_any_element()])
+        Empty::new("Pages you keep are here", how)
+            .drawing(Drawing::Bookmarks)
+            .offers(vec![folder.into_any_element()])
     }
 
     /// A collection of what they came back to, which is there once they say so.

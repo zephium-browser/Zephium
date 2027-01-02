@@ -10,7 +10,9 @@ use zephium_core::tasks::Date;
 use zephium_ui::parts::beside::{self, Day, Days, Row, Said};
 use zephium_ui::parts::place::{self, Empty};
 use zephium_ui::parts::tile::{self, Shown, Tile};
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Chip, Fold, Lead, Tone, Typed as _};
+use zephium_ui::parts::{
+    Button, ButtonKind, ButtonSize, Chip, Drawing, Fold, Lead, Tone, Typed as _,
+};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{size, space, text, ActiveLook as _};
 
@@ -77,14 +79,14 @@ impl Shell {
                 .action(self.read_again(cx)),
             )
         } else if looked.is_empty() {
-            Some(Empty::new("Pages you open are here", ""))
+            Some(Empty::new("Pages you open are here", "").drawing(Drawing::History))
         } else {
             let how = if looked.days.is_some() {
                 "Try another day, or fewer words."
             } else {
                 "Try fewer letters, or another word from the page."
             };
-            let none = Empty::new("No page like that", how);
+            let none = Empty::new("No page like that", how).drawing(Drawing::Nothing);
             Some(
                 none.action(
                     div()

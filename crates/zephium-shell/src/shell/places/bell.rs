@@ -15,8 +15,8 @@ use zephium_core::product::{Due, TaskChange as Change};
 use zephium_host::watching::WatchAsk;
 use zephium_ui::parts::place::{self, Empty, GroupHead};
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Flyout, Fold, Menu, MenuItem, Opens, RunState, TellRow,
-    Tone, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Drawing, Flyout, Fold, Menu, MenuItem, Opens, RunState,
+    TellRow, Tone, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{motion, size, space, text, ActiveLook as _};
@@ -846,7 +846,7 @@ impl Shell {
             1 => "One agent is at work. What it asks and finds comes here.".into(),
             n => format!("{n} agents are at work. What they ask and find comes here."),
         };
-        let empty = Empty::new("Nothing new", about);
+        let empty = Empty::new("Nothing new", about).drawing(Drawing::Calm);
         if running == 0 {
             return empty;
         }
