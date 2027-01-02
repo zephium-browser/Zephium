@@ -7,6 +7,40 @@ use crate::vault::{AccountVault, VaultFault};
 use crate::wire::Purchase;
 use crate::{AccountError, AccountSettings, AccountToken, Service};
 
+#[test]
+fn account_debug_keeps_profile_and_pending_sign_in_private() {
+    let data = serde_json::json!({
+        "id": "private-account-id",
+        "email": "member@example.test",
+        "name": "Private Name",
+        "createdAt": "2027-01-02T10:00:00Z",
+        "avatar_url": "https://account.example.test/private/avatar?revision=42"
+    });
+    let profile: crate::wire::Profile = serde_json::from_value(data.clone()).unwrap();
+    for rendered in [format!("{profile:?}"), format!("{profile:#?}")] {
+        assert_eq!(rendered, "Profile([redacted])");
+    }
+    assert_eq!(serde_json::to_value(&profile).unwrap(), data);
+    let view = crate::View {
+        server: "https://private-server.example.test".into(),
+        pending_email: Some("pending@example.test".into()),
+        profile: Some(profile),
+        ..Default::default()
+    };
+    for state in [
+        view.clone(),
+        crate::View {
+            profile: None,
+            ..view
+        },
+    ] {
+        for rendered in [format!("{state:?}"), format!("{state:#?}")] {
+            assert_eq!(rendered, "View([redacted])");
+        }
+        assert_eq!(format!("{:?}", Some(state)), "Some(View([redacted]))");
+    }
+}
+
 #[derive(Default)]
 struct MemorySettings(Mutex<HashMap<String, String>>);
 

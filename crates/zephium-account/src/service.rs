@@ -56,7 +56,7 @@ pub trait AccountSettings: Send + Sync {
 }
 
 /// What the person sees. Never the bearer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct View {
     pub server: String,
     pub custom_server: bool,
@@ -88,6 +88,12 @@ pub struct View {
     /// The session is signed in, but the OS vault would not give up its
     /// bearer, so nothing that needs the server can run.
     pub vault_fault: bool,
+}
+
+impl std::fmt::Debug for View {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("View([redacted])")
+    }
 }
 
 /// The account picture's bytes, for one account at one address on one server.

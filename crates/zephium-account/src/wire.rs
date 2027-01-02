@@ -51,7 +51,7 @@ pub struct Notice {
 }
 
 /// `GET /v1/account`.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Profile {
     pub id: String,
     pub email: String,
@@ -63,6 +63,12 @@ pub struct Profile {
     /// service; fetched natively with the bearer, never handed to a webview.
     #[serde(default)]
     pub avatar_url: Option<String>,
+}
+
+impl std::fmt::Debug for Profile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Profile([redacted])")
+    }
 }
 
 #[derive(Deserialize)]
