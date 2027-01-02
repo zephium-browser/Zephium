@@ -62,6 +62,145 @@ test('concurrent same-URL creates settle FIFO in promise and callback forms', as
   assert.equal(chrome.tabs.onCreated.listeners.size, 0);
 });
 
+test('a late creation event cannot reuse the native result of a concurrent create', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url});
+  calls[0].callback({id: 11, url});
+  chrome.tabs.onCreated.emit({id: 11, url});
+  calls[1].callback();
+  chrome.tabs.onCreated.emit({id: 12, url});
+  assert.equal((await first).id, 11);
+  assert.equal((await second).id, 12);
+  assert.equal(timers.size, 0);
+  assert.equal(chrome.tabs.onCreated.listeners.size, 0);
+});
+
+test('a native result reclaims an event tentatively matched to an earlier create', async () => {
+  const {chrome, calls} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url});
+  chrome.tabs.onCreated.emit({id: 12, url});
+  calls[1].callback({id: 12, url});
+  calls[0].callback();
+  chrome.tabs.onCreated.emit({id: 11, url});
+  assert.equal((await first).id, 11);
+  assert.equal((await second).id, 12);
+});
+
+test('a missing native result waits for the other callback to claim its event', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url});
+  chrome.tabs.onCreated.emit({id: 12, url});
+  chrome.tabs.onCreated.emit({id: 11, url});
+  calls[0].callback();
+  calls[1].callback({id: 12, url});
+  assert.equal((await first).id, 11);
+  assert.equal((await second).id, 12);
+  assert.equal(timers.size, 0);
+});
+
+test('a late native event cannot be reused after the queue drains', async () => {
+  const {chrome, calls} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  calls[0].callback({id: 11, url});
+  assert.equal((await first).id, 11);
+  const next = chrome.tabs.create({url});
+  calls[1].callback();
+  chrome.tabs.onCreated.emit({id: 11, url});
+  chrome.tabs.onCreated.emit({id: 12, url});
+  assert.equal((await next).id, 12);
+});
+
+test('a rejected create releases its tentative event to a concurrent request', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url});
+  chrome.tabs.onCreated.emit({id: 12, url});
+  calls[1].callback();
+  chrome.runtime.lastError = {message: 'Native rejection'};
+  calls[0].callback();
+  delete chrome.runtime.lastError;
+  await assert.rejects(first, /Native rejection/);
+  assert.equal(timers.size, 0);
+  assert.equal((await second).id, 12);
+});
+
+test('an unrelated or later request cannot hold up an earlier event', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const other = chrome.tabs.create({url: 'https://example.org/'});
+  chrome.tabs.onCreated.emit({id: 11, url});
+  const later = chrome.tabs.create({url});
+  calls[0].callback();
+  assert.equal(timers.size, 2);
+  assert.equal((await first).id, 11);
+  calls[1].callback({id: 12});
+  calls[2].callback({id: 13});
+  assert.equal((await other).id, 12);
+  assert.equal((await later).id, 13);
+});
+
+test('a native result leaves the remaining creation events in arrival order', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const results = Array.from({length: 3}, () => chrome.tabs.create({url}));
+  for (const id of [12, 13, 11]) chrome.tabs.onCreated.emit({id, url});
+  calls[0].callback({id: 11, url});
+  calls[1].callback();
+  calls[2].callback();
+  assert.equal(timers.size, 0);
+  assert.deepEqual((await Promise.all(results)).map(tab => tab.id), [11, 12, 13]);
+});
+
+test('a delayed callback cannot pass an expired event to a later create', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const expired = chrome.tabs.create({url});
+  chrome.tabs.onCreated.emit({id: 10, url});
+  for (const timer of [...timers]) timer();
+  await assert.rejects(expired, /timed out/);
+  const next = chrome.tabs.create({url});
+  calls[0].callback({id: 9, url});
+  calls[1].callback();
+  chrome.tabs.onCreated.emit({id: 11, url});
+  assert.equal((await next).id, 11);
+});
+
+test('a URL-less event waits for a known URL to disambiguate concurrent requests', async () => {
+  const {chrome, calls, timers} = fixture();
+  const url = 'https://example.com/';
+  const first = chrome.tabs.create({url});
+  const second = chrome.tabs.create({url: 'https://example.org/'});
+  chrome.tabs.onCreated.emit({id: 12});
+  calls[0].callback();
+  calls[1].callback();
+  assert.equal(timers.size, 2);
+  chrome.tabs.onCreated.emit({id: 11, pendingUrl: url});
+  assert.equal(timers.size, 0);
+  assert.equal((await first).id, 11);
+  assert.equal((await second).id, 12);
+});
+
+test('different URLs fall back to FIFO when neither event has an address', async () => {
+  const {chrome, calls, timers} = fixture();
+  const first = chrome.tabs.create({url: 'https://example.com/'});
+  const second = chrome.tabs.create({url: 'https://example.org/'});
+  calls.forEach(call => call.callback());
+  chrome.tabs.onCreated.emit({id: 11});
+  chrome.tabs.onCreated.emit({id: 12});
+  assert.equal(timers.size, 0);
+  assert.equal((await first).id, 11);
+  assert.equal((await second).id, 12);
+});
+
 test('a user-created tab is ignored and different URLs settle out of order', async () => {
   const {chrome, calls, timers} = fixture();
   const first = chrome.tabs.create({url: 'https://EXAMPLE.com:443'});

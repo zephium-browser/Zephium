@@ -8,48 +8,75 @@
   if (!tabs?.create || !tabs.onCreated || !runtime) return;
   const create = tabs.create;
   const pending = [];
+  const awaitingEvent = new Set();
+  const maxRememberedIds = 128;
+  const events = new Map();
+  let issued = 0;
   const normalize = value => {
     if (typeof value !== 'string' || !value) return null;
     try { return new URL(value, runtime.getURL('/')).href; } catch { return null; }
   };
-  const onCreated = tab => {
-    if (!Number.isInteger(tab?.id)) return;
-    const url = normalize(tab.pendingUrl || tab.url);
-    const candidates = pending.filter(request => !request.tab);
-    // A known mismatch may be a user-created tab: never return it merely
-    // because it arrived first. FIFO is only for indistinguishable events.
-    const request = (url && candidates.find(request => request.url === url)) ||
-      candidates.find(request => !url || !request.url);
-    if (request) {
-      request.tab = tab;
-      request.finish();
+  const settle = () => {
+    if (!events.size) return;
+    const available = pending.slice();
+    const mixed = available.some(r => r.url !== available[0].url);
+    const queue = [...events.values()];
+    if (mixed) queue.sort((a, b) => Number(!a.url) - Number(!b.url));
+    for (const [index, {tab, url, lastRequest}] of queue.entries()) {
+      const matches = r => r.order <= lastRequest && (!url || !r.url || r.url === url);
+      if (mixed && !url) {
+        const choices = available.filter(matches);
+        if (choices.length > queue.length - index && choices.some(r => r.url !== choices[0].url)) return;
+      }
+      const request = (url && available.find(r => r.order <= lastRequest && r.url === url)) ||
+        available.find(matches);
+      if (request) {
+        available.splice(available.indexOf(request), 1);
+        if (pending.some(r => !r.nativeDone && matches(r))) continue;
+        request.finish(tab);
+      }
+      events.delete(tab.id);
     }
+  };
+  const onCreated = tab => {
+    if (!Number.isInteger(tab?.id) || awaitingEvent.delete(tab.id)) return;
+    events.set(tab.id, {tab, url: normalize(tab.pendingUrl || tab.url), lastRequest: issued});
+    settle();
   };
   tabs.create = function (properties, callback) {
     const promise = new Promise((resolve, reject) => {
-      const request = {url: normalize(properties?.url), tab: null, nativeDone: false, finish: null};
+      const request = {order: ++issued, url: normalize(properties?.url), nativeDone: false};
       const remove = () => {
         clearTimeout(timer);
         const index = pending.indexOf(request);
         if (index !== -1) pending.splice(index, 1);
         if (!pending.length) tabs.onCreated.removeListener(onCreated);
       };
-      request.finish = () => {
-        if (!request.nativeDone || !request.tab) return;
-        remove(); resolve(request.tab);
+      request.finish = tab => { remove(); resolve(tab); };
+      const fail = error => {
+        remove();
+        reject(error);
+        settle();
       };
-      const timer = setTimeout(() => { remove(); reject(new Error('Native tab creation timed out')); }, 15000);
+      const timer = setTimeout(() => fail(new Error('Native tab creation timed out')), 15000);
       if (!pending.length) tabs.onCreated.addListener(onCreated);
       pending.push(request);
       try {
         Reflect.apply(create, this, [properties, tab => {
           const error = runtime.lastError;
-          if (error) { remove(); reject(new Error(error.message)); return; }
+          if (!pending.includes(request)) return;
+          if (error) { fail(new Error(error.message)); return; }
           request.nativeDone = true;
-          if (Number.isInteger(tab?.id)) request.tab = tab;
-          request.finish();
+          if (Number.isInteger(tab?.id)) {
+            if (!events.delete(tab.id)) {
+              awaitingEvent.add(tab.id);
+              if (awaitingEvent.size > maxRememberedIds) awaitingEvent.delete(awaitingEvent.values().next().value);
+            }
+            request.finish(tab);
+          }
+          settle();
         }]);
-      } catch (error) { remove(); reject(error); }
+      } catch (error) { fail(error); }
     });
     if (typeof callback !== 'function') return promise;
     promise.then(callback, error => {
