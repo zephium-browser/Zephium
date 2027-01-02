@@ -1010,7 +1010,12 @@ impl Shell {
         };
         let state = self.listed(of).list.clone();
         let body = match none {
-            Some(none) => div().w(wide).mx_auto().child(none).into_any_element(),
+            Some(none) => div()
+                .w(wide)
+                .h_full()
+                .mx_auto()
+                .child(none)
+                .into_any_element(),
             None => gpui::list(
                 state,
                 cx.processor(move |this, n, window, cx| {

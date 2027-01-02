@@ -15,7 +15,7 @@ use zephium_ui::parts::folder::{self, Folder};
 use zephium_ui::parts::place::{self, Empty};
 use zephium_ui::parts::tile::{self, Shown, Tile};
 use zephium_ui::parts::{
-    Body, Button, ButtonKind, ButtonSize, Lead, Menu, Opens, Tone, Typed as _,
+    Body, Button, ButtonKind, ButtonSize, Drawing, Lead, Menu, Opens, Tone, Typed as _,
 };
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{line, radius, size, space, text, ActiveLook as _, Depth, Look};
@@ -196,12 +196,10 @@ impl Shell {
             return Empty::new("Couldn’t read your bookmarks", "Nothing is lost.").action(again);
         }
         if looked {
-            let how = "Try fewer letters, or another word from the page.";
-            return Empty::new("No bookmark like that", how).action(
-                div()
-                    .ml(-space::s8())
-                    .child(self.elsewhere(Of::Bookmarks, cx)),
-            );
+            let how = "Try fewer letters, or another word from the page";
+            return Empty::new("No matching bookmarks", how)
+                .drawing(Drawing::Nothing)
+                .action(div().child(self.elsewhere(Of::Bookmarks, cx)));
         }
         self.first_bookmarks(width, cx)
     }

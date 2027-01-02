@@ -765,6 +765,20 @@ fragment float4 polychrome_sprite_fragment(
   }
 
   PolychromeSprite sprite = sprites[input.sprite_id];
+  if (sprite.grayscale == 2u) {
+    // A screen of dots: each texel is one, its alpha is the dot's size.
+    float2 tile_origin = float2(sprite.tile.bounds.origin.x, sprite.tile.bounds.origin.y);
+    float2 tile_size = float2(sprite.tile.bounds.size.width, sprite.tile.bounds.size.height);
+    float2 pitch = float2(sprite.bounds.size.width, sprite.bounds.size.height) / tile_size;
+    float2 place = (input.position.xy -
+                    float2(sprite.bounds.origin.x, sprite.bounds.origin.y)) / pitch;
+    float2 cell = clamp(floor(place), float2(0.0), tile_size - 1.0);
+    float4 dot_color = atlas_texture.read(uint2(tile_origin + cell));
+    float radius = dot_color.a * 0.5 * min(pitch.x, pitch.y);
+    float coverage = min(saturate(radius + 0.5 - length((place - cell - 0.5) * pitch)),
+                         saturate(2.0 * radius));
+    return float4(dot_color.rgb, coverage * input.opacity);
+  }
   if (sprite.grayscale) {
     float grayscale = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
     color.r = grayscale;

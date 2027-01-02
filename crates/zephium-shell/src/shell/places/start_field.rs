@@ -260,8 +260,7 @@ impl Shell {
             right_control: None,
             ends: None,
             over: None,
-            piece: None,
-            tab: None,
+            row: false,
             grown: px(0.),
         };
         let rest = Rest {
