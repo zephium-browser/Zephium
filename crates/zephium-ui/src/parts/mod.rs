@@ -69,7 +69,7 @@ pub use marks::{
 };
 pub use menu::{Menu, MenuItem, Tooltip};
 pub use month::{Month, MonthDay};
-pub use name::{one_line, whole_words, Name};
+pub use name::{cut_name, ending_at, file_name, one_line, whole_words, Name};
 pub use notice::Notice;
 pub use person::{Avatar, Face, FaceChoice};
 use release::Release;

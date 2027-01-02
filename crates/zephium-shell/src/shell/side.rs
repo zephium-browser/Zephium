@@ -983,6 +983,10 @@ impl Shell {
                 this.open_menu(Subject::App(id.into()), at, w, cx)
             }),
             on_remove_app: hears(cx, |s, id, w, cx| s.remove_app(id.into(), w, cx)),
+            on_app_close: hears(cx, |s, id, _, _| {
+                let close = zephium_core::product::AppAction::Close(id.into());
+                s.enqueue(m::Ask::App(close));
+            }),
             on_key: Some(Rc::new(move |event, window, cx| {
                 let _ = keyed.update(cx, |this, cx| this.sidebar_key(event, window, cx));
             })),
