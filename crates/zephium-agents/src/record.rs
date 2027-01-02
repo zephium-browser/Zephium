@@ -51,8 +51,8 @@ impl Recorder {
         }
         self.file.write_all(&line).map_err(|_| Failure::Spawn)
     }
-    fn scrub(&self, key: &str, v: &Value, private: bool) -> Value {
-        let private = private || matches!(key, "input" | "output" | "arguments");
+    fn scrub(&self, key: &str, v: &Value, in_payload: bool) -> Value {
+        let in_payload = in_payload || matches!(key, "input" | "output" | "arguments");
         match v {
             Value::Object(obj) => Value::Object(
                 obj.iter()
@@ -60,13 +60,16 @@ impl Recorder {
                         KEYS.split_ascii_whitespace()
                             .any(|known| known == k.as_str())
                     })
-                    .map(|(k, v)| (k.clone(), self.scrub(k, v, private)))
+                    .map(|(k, child)| {
+                        let tool_result = k == "content" && v["type"] == "tool_result";
+                        (k.clone(), self.scrub(k, child, in_payload || tool_result))
+                    })
                     .collect(),
             ),
             Value::Array(a) => Value::Array(
                 a.iter()
                     .take(256)
-                    .map(|v| self.scrub(key, v, private))
+                    .map(|v| self.scrub(key, v, in_payload))
                     .collect(),
             ),
             Value::String(s)
@@ -100,7 +103,7 @@ impl Recorder {
                 "fixture"
             }),
             Value::Number(_) | Value::Bool(_)
-                if private
+                if in_payload
                     || matches!(
                         key,
                         "text"
@@ -178,37 +181,66 @@ mod tests {
                     "arguments": [131313, true],
                     "command": false,
                     "content": [212121, false],
-                    "message": {
-                        "content": [{"type": "text", "text": 434343}],
-                        "usage": {"input_tokens": 3, "output_tokens": 4}
-                    },
                     "success": true,
                     "exitCode": 0
+                }
+            }))
+            .unwrap();
+        record
+            .received(&json!({
+                "type": "user",
+                "message": {
+                    "content": [
+                        {"type": "text", "text": 434343},
+                        {
+                            "type": "tool_result",
+                            "is_error": true,
+                            "content": [{"data": {"id": 343434, "success": false}}]
+                        }
+                    ],
+                    "usage": {"input_tokens": 3, "output_tokens": 4}
                 }
             }))
             .unwrap();
         drop(record);
         let captured = std::fs::read_to_string(path).unwrap();
         assert!(!captured.contains("private-item"));
-        let row: Value = serde_json::from_str(captured.trim()).unwrap();
-        let emitted = &row["emit"];
+        let rows: Vec<Value> = captured
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let emitted = &rows[0]["emit"];
         let params = &emitted["params"];
         assert_eq!(emitted["id"], 7);
         assert_eq!(emitted["method"], "item/started");
-        assert_eq!(params["input"]["value"], "fixture");
-        assert_eq!(params["input"]["isDefault"], "fixture");
-        assert_eq!(params["output"]["data"][0]["value"], "fixture");
-        assert_eq!(params["output"]["data"][0]["isSecret"], "fixture");
+        assert_eq!(
+            params["input"],
+            json!({"value": "fixture", "isDefault": "fixture"})
+        );
+        assert_eq!(
+            params["output"]["data"][0],
+            json!({"value": "fixture", "isSecret": "fixture"})
+        );
         assert_eq!(params["arguments"], json!(["fixture", "fixture"]));
         assert_eq!(params["command"], "fixture");
         assert_eq!(params["content"], json!(["fixture", "fixture"]));
-        assert_eq!(params["message"]["content"][0]["type"], "text");
-        assert_eq!(params["message"]["content"][0]["text"], "fixture");
-        assert_eq!(
-            params["message"]["usage"],
-            json!({"input_tokens": 3, "output_tokens": 4})
-        );
         assert_eq!(params["success"], true);
         assert_eq!(params["exitCode"], 0);
+
+        let message = &rows[1]["emit"]["message"];
+        assert_eq!(
+            message["content"][0],
+            json!({"type": "text", "text": "fixture"})
+        );
+        let result = &message["content"][1];
+        assert_eq!(result["is_error"], true);
+        assert_eq!(
+            result["content"][0]["data"],
+            json!({"id": "fixture", "success": "fixture"})
+        );
+        assert_eq!(
+            message["usage"],
+            json!({"input_tokens": 3, "output_tokens": 4})
+        );
     }
 }
