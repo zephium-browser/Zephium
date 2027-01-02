@@ -645,7 +645,8 @@ pub fn bundled_mark(site: &str) -> Option<RenderImage> {
 pub fn site(url: &str) -> Option<String> {
     let url = url::Url::parse(url).ok()?;
     let host = url.host_str()?;
-    Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+    // Every one of them, as what keeps a list of sites expects.
+    Some(host.trim_start_matches("www.").to_owned())
 }
 
 /// What a person calls the site at `url`: a known name, else its address
@@ -940,4 +941,12 @@ fn a_page_with_a_hole_where_its_picture_was_is_still_drawing() {
     assert!(media.shows_less(id, &page(40)));
     // A little less is another day on the same page.
     assert!(!media.shows_less(id, &page(140)));
+}
+
+#[test]
+fn a_site_is_written_as_the_lists_of_sites_keep_it() {
+    use zephium_core::preferences::value_allowed;
+    let site = site("https://www.www.example.com/watch").expect("a site");
+    assert_eq!(site, "example.com");
+    assert!(value_allowed("performance.exceptions", &site));
 }

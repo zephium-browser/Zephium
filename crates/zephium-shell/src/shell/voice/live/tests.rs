@@ -617,3 +617,52 @@ fn what_ends_by_itself_is_kept_and_a_question_stands_only_once() -> anyhow::Resu
         })
     })
 }
+
+#[test]
+fn asking_aloud_over_a_page_is_answered_beside_it() -> anyhow::Result<()> {
+    bench::run(|b| {
+        let (page, _) = crate::shell::tests::pages(b)?;
+        b.update(|s, w, cx| s.open(page, w, cx))?;
+        b.settle(|_| true, |s| s.open_page_id() == Some(page))?;
+        b.update(|s, w, cx| {
+            let turn = Turn::capture(s, None, cx);
+            let status = s.act_live(Action::Agent, "Fill in this form", turn, w, cx);
+            assert!(matches!(status, Status::Submitted));
+            assert_eq!(s.open_page_id(), Some(page), "the page was left");
+            assert!(s.aside_out() && s.front.talk.is_some());
+            assert_eq!(s.connected.agent.page, Some(page));
+        })
+    })
+}
+
+#[test]
+fn closing_by_voice_takes_what_is_in_front_and_pages_on_the_canvas() -> anyhow::Result<()> {
+    bench::run(|b| {
+        let (first, second) = crate::shell::tests::pages(b)?;
+        b.update(|s, w, cx| s.go_back(w, cx))?;
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        let close = |b: &mut bench::Bench, words: &str| {
+            b.update(|s, w, cx| {
+                let turn = Turn::capture(s, None, cx);
+                let status = s.act_live(Action::Close, words, turn, w, cx);
+                matches!(status, Status::Submitted)
+            })
+        };
+        // A list in front is what they look at.
+        b.update(|s, _, cx| s.show_panel(Some(places::Panel::History), cx))?;
+        assert!(!close(b, "@1")?);
+        assert!(close(b, "history")?);
+        assert!(b.read(|s| s.places.open.is_none()));
+        // A page they name closes where it lies, in front or not.
+        b.settle(|_| true, |s| s.place == Place::Canvas)?;
+        b.update(|s, _, cx| s.canvas.update(cx, |c, _| c.selection = Default::default()))?;
+        assert!(close(b, "@2")?);
+        b.settle(|_| true, |s| s.cards().iter().all(|c| c.id != second))?;
+        // The one thing in sight is "this", also with nothing chosen.
+        b.update(|s, _, cx| s.bring_into_view(first, cx))?;
+        b.update(|s, _, cx| s.canvas.update(cx, |c, _| c.selection = Default::default()))?;
+        b.settle(|_| true, |s| s.visible.contains(&first))?;
+        assert!(close(b, "this")?);
+        b.settle(|_| true, |s| s.cards().is_empty())
+    })
+}

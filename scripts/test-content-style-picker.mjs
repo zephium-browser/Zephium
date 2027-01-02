@@ -267,3 +267,28 @@ test('open roots share only scoped hides and pause clears even detached roots', 
   assert.equal(sheet.text, '');
   assert.equal(idle.size, 0);
 });
+
+test('a page out of sight says so, and its late names are still asked for', async () => {
+  const { api, document, victim, mutate, flush } = fixture();
+  const { token, url } = api.inspect();
+  const key = 'a'.repeat(64);
+  victim.id = 'victim';
+  victim.nodeType = 1;
+  assert.ok(api.subscription(token, url, '0000000000000001', key, '', true, ''));
+  flush();
+  const seen = name => { document.hidden = !name; document.listeners.get('visibilitychange')(); };
+  const pull = api.pullGeneric(token, url, key);
+  seen(false);
+  assert.equal(await pull, 'hidden');
+  const again = api.pullGeneric(token, url, key);
+  seen(true);
+  document.documentElement.append(victim);
+  mutate({ type: 'childList', target: document.documentElement, addedNodes: [victim] });
+  flush();
+  assert.deepEqual(JSON.parse(await again).tokens, ['#victim']);
+  // Anything else that ends it is an end.
+  assert.ok(api.applyGeneric(token, url, key, 1, []));
+  const last = api.pullGeneric(token, url, key);
+  assert.ok(api.subscription(token, url, '0000000000000002', 'b'.repeat(64), '', false, ''));
+  assert.equal(await last, null);
+});

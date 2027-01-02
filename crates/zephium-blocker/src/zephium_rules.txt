@@ -44,16 +44,6 @@
 ! passes 3 of 3, plain WebKit without this one address fails 3 of 3.
 @@||google.com/log^$domain=consent.google.com
 
-! Google asks everybody it does not know about its cookies: over its results,
-! over its own first page, or on a page of its own before either. Its "Reject
-! all" is pressed there: #W0wltc, and where a form is sent the one that says
-! set_eom=true ("Accept all" says false). 1 January 2027: over the results the
-! question stood from 0.2 s to 0.5 s, unseen, and they came by themselves. The answer has to be Google's own: a cookie with the
-! same value for everybody makes it doubt that they are people (uBlock Origin,
-! https://old.reddit.com/r/uBlockOrigin/comments/1l8i7qu/).
-www.google.com##+js(zephium-refuse-cookies, #xe7COe:has(#L2AGLb), #xe7COe #W0wltc)
-consent.google.com,consent.youtube.com##+js(zephium-refuse-cookies, body:has(form[action$="/save"] [name="set_eom"][value="true"]), form[action$="/save"]:has([name="set_eom"][value="true"]) :is(button\, [type="submit"]))
-
 ! YouTube holds a video with no buffer before it starts when its ads are
 ! blocked, unless the player's client carries one of the markers uBlock
 ! Origin's quick fixes key their player-request edits on; those edits come

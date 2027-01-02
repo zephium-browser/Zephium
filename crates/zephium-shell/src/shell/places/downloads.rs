@@ -18,7 +18,7 @@ use zephium_ui::material::{edge_layer, Lit as _, Reach, Relief};
 use zephium_ui::parts::beside::{self, Row, Said};
 use zephium_ui::parts::place::{self, Empty};
 use zephium_ui::parts::tile::{self, Shown, Tile};
-use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Menu, Progress, Typed as _};
+use zephium_ui::parts::{Button, ButtonKind, ButtonSize, Drawing, Menu, Progress, Typed as _};
 use zephium_ui::sign::{Glyph, Sign};
 use zephium_ui::tokens::{radius, size, space, text, ActiveLook as _, Depth, Look};
 
@@ -209,8 +209,13 @@ impl Shell {
     }
 
     pub(super) fn settle_cleared(&mut self, cx: &mut Context<Self>) {
-        for id in std::mem::take(&mut self.everyday.cleared) {
+        let cleared = std::mem::take(&mut self.everyday.cleared);
+        let many = cleared.len() > 1;
+        for id in cleared {
             self.download_intent(DownloadIntent::Dismiss(id), cx);
+        }
+        if many {
+            self.forget_copies(cx);
         }
     }
 
@@ -249,18 +254,14 @@ impl Shell {
                 })),
             ))
         } else if looked.is_empty() {
-            Some(Empty::new("Files you download are here", ""))
+            Some(Empty::new("No downloads yet", "").drawing(Drawing::Downloads))
         } else {
-            let how = "Try fewer letters, or the site it came from.";
-            let none = Empty::new("No download like that", how);
+            let how = "Try fewer letters, or the site it came from";
+            let none = Empty::new("No matching downloads", how).drawing(Drawing::Nothing);
             Some(if self.store.link.private {
                 none
             } else {
-                none.action(
-                    div()
-                        .ml(-space::s8())
-                        .child(self.elsewhere(Of::Downloads, cx)),
-                )
+                none.action(div().child(self.elsewhere(Of::Downloads, cx)))
             })
         };
         let alone = none.is_some() && looked.is_empty() && !failed;

@@ -368,12 +368,13 @@ impl Shell {
                 .child(content)
                 .into_any_element()
         };
+        self.follow_sky(window, cx);
         let empty = (1. - self.dock.value()).clamp(0., 1.);
         let today = self.is_today();
         let private = self.store.link.private;
         let beside = self.beside_card(cx);
         let offers = ((empty > 0.01 || self.paper_rises())
-            && (!today || private || self.is_first_day(cx))
+            && (!today || private || self.is_first_day(cx) || self.sky_part() > 0.)
             && self.place == Place::Canvas
             && !self.shows_searches(cx))
         .then(|| {

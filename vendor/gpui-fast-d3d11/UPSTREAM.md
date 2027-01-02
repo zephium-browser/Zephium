@@ -45,6 +45,10 @@ on the same device uses a different gamma, contrast or subpixel order.
   For a single surface, notify the underlay just before the swap and
   report whether the swap chain accepted the frame. Exercise the same
   order on a rounded window after occlusion, with and without a redraw.
+- `polychrome_sprite_fragment` draws round dots where `grayscale` is 2, one
+  for each texel. Such an image never hides what lies under it
+  (`fast/occlusion.rs`), and its raw field is part of the partial redraw's
+  fingerprint. Keep it in sync with `Window::paint_dots` and Metal.
 
 ## Caption regression
 

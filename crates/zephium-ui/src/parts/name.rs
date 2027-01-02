@@ -37,13 +37,27 @@ pub fn whole_words(words: &str, room: usize) -> usize {
         .len()
 }
 
+/// Words as they can stand on one line. Much of what is named comes from
+/// outside, and a line break among it stops the shaper: it and every other
+/// sign that only steers text becomes one space.
+pub fn one_line(words: impl Into<SharedString>) -> SharedString {
+    let words = words.into();
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    if !words.contains(breaks) {
+        return words;
+    }
+    let lines = words.split(breaks).map(str::trim);
+    let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
+    lines.join(" ").into()
+}
+
 /// A name in the style of what it stands in.
 #[derive(IntoElement)]
 pub struct Name(SharedString);
 
 impl Name {
     pub fn new(name: impl Into<SharedString>) -> Self {
-        Self(name.into())
+        Self(one_line(name))
     }
 
     /// What is seen of a name in this much room, and how wide that is.
@@ -58,7 +72,8 @@ impl Name {
             ..Default::default()
         };
         let system = WindowTextSystem::new(cx.text_system().clone());
-        let line = Self::shaped(name, room, (&style, step.size), &system, cx);
+        let name = one_line(name.clone());
+        let line = Self::shaped(&name, room, (&style, step.size), &system, cx);
         (line.text.clone(), line.width().ceil())
     }
 
@@ -124,7 +139,46 @@ impl RenderOnce for Name {
 
 #[cfg(test)]
 mod tests {
-    use super::whole_words;
+    use gpui::{div, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window};
+
+    use super::{one_line, whole_words, Name};
+    use crate::parts::{Segment, Segmented};
+    use crate::tokens::size;
+
+    #[test]
+    fn a_line_break_becomes_one_space() {
+        assert_eq!(one_line("Fix it \r\n\n then\ttest"), "Fix it then test");
+        assert_eq!(one_line("\nAbove\u{2028}below\n"), "Above below");
+        assert_eq!(one_line("  As it was  "), "  As it was  ");
+    }
+
+    const SAID: &str = "Fix the login\nand then\nlook at the tests";
+
+    struct Shown;
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let choices = vec![Segment::new(SAID), Segment::new("No")];
+            div()
+                .w(size::menu_wide())
+                .child(Name::new(SAID))
+                .child(Segmented::new("ask", "Which", choices, 0))
+        }
+    }
+
+    /// The shaper of one line stops the app at a line break.
+    #[gpui::test]
+    fn words_of_several_lines_can_be_drawn(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, _| Shown);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let step = crate::tokens::text::body();
+            let (seen, _) = Name::seen(&SAID.into(), step, size::menu_wide() * 4., cx);
+            assert_eq!(seen, "Fix the login and then look at the tests");
+            crate::parts::found::width(SAID, step, cx);
+        });
+    }
 
     #[test]
     fn a_name_ends_between_two_words() {

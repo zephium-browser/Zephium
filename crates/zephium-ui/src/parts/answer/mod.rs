@@ -148,6 +148,7 @@ pub fn words(
 
 /// How wide words are on one line, at their natural size.
 fn wide(words: &str, step: Step, cx: &App) -> f32 {
+    let words = super::one_line(words.to_owned());
     let run = gpui::TextRun {
         len: words.len(),
         font: step.font(),
@@ -157,7 +158,7 @@ fn wide(words: &str, step: Step, cx: &App) -> f32 {
         strikethrough: None,
     };
     let system = gpui::WindowTextSystem::new(cx.text_system().clone());
-    let line = system.shape_line(words.to_owned().into(), step.size, &[run], None);
+    let line = system.shape_line(words, step.size, &[run], None);
     f32::from(line.width())
 }
 

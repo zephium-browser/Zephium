@@ -74,7 +74,7 @@ pub enum Status {
 /// sixteen of them, with two hundred letters each.
 const TOOLS: [(Action, &str); 16] = [
         (Action::Find, "Show where a card is, without moving it. Text is @number from the current view, exact name, this, left or right."),
-        (Action::Close, "Close one open page card. Text as for find."),
+        (Action::Close, "Close what they look at or name: a page, what is open in front, an open list, or the chat panel. Text as for find; also this, chat, tasks, notes, history, bookmarks, downloads or settings."),
         (Action::Answer, "Answer the displayed question. Text is the exact words the person spoke. Never infer consent."),
         (Action::Save, "Keep this whole conversation, only when they ask for the conversation itself. Text is the word note, or tasks and one title per newline."),
         (Action::Assign, "Schedule work. Text is three lines: me, Zephium or named coding agent; local YYYY-MM-DD HH:MM or now; task title."),

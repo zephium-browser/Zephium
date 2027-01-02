@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, px, AnyElement, App, Bounds, Context, Div, ElementId, InteractiveElement as _,
+    canvas, div, px, AnyElement, App, Bounds, Context, Div, ElementId, InteractiveElement as _,
     IntoElement, ParentElement, Pixels, RenderImage, RenderOnce, Role, SharedString, Size,
     StatefulInteractiveElement as _, Styled, TextAlign, Window,
 };
@@ -33,8 +33,8 @@ const PAPERS: usize = 4;
 const LINES: f32 = 5.;
 /// How much of what is under the edge comes up for the pointer.
 const RISE: f32 = 0.7;
-/// Where the words stand between the field and the papers.
-const LOW: f32 = 0.42;
+/// Where the words stand: in the open sky, over the clouds.
+const HIGH: f32 = 0.36;
 
 /// Two lines, on every paper alike.
 fn head() -> Pixels {
@@ -47,37 +47,17 @@ fn looks() -> Pixels {
     space::s12() + space::s2() + text::title().line + space::s6() + text::body().line * LINES
 }
 
-/// The same of a paper with nothing on it: each at a height of its own.
-fn blank_looks(way: Way) -> Pixels {
-    looks()
-        + match way {
-            Way::Note => space::s32(),
-            Way::Paste => -space::s24(),
-            Way::File => space::s8(),
-        }
-}
-
-/// How far above the edge the words stand. They belong to the papers: however
-/// tall the window is, they stay near them.
+/// How far above the edge the words stand.
 pub(in crate::shell) fn words_from(well: Bounds<Pixels>) -> Pixels {
     let words = text::display().line + space::s16() + size::control_m();
-    let free = (well.size.height - size::field_bar() - looks() - words).max(px(0.));
-    looks() + (free * LOW).min(space::s32() * 8.)
-}
-
-/// What lies there: something that can be put in, or a paper that waits to be
-/// used.
-#[derive(Clone)]
-enum Lies {
-    Thing(Thing),
-    Blank(Way),
+    (well.size.height * (1. - HIGH) - words / 2.).max(looks() + space::s16())
 }
 
 /// One paper, with the others of its pile under it.
 #[derive(IntoElement)]
 struct Paper {
     id: ElementId,
-    lies: Lies,
+    thing: Thing,
     size: Size<Pixels>,
     ring: bool,
     press: Handler,
@@ -226,41 +206,11 @@ impl Paper {
         close(card, hold, look).into_any_element()
     }
 
-    /// A paper with nothing on it but what it is for.
-    fn blank(&self, way: Way, hold: Hold, look: &Look) -> AnyElement {
-        let ink = if hold.over {
-            look.ink.primary
-        } else {
-            look.ink.secondary
-        };
-        let card = piece(hold, look)
-            .w(self.size.width)
-            .h(self.size.height)
-            // Nothing lies on it that would set it off from the ground.
-            .bg(look.tone.overlay)
-            .px(space::s16())
-            .pt(space::s16())
-            .child(way.words(ink));
-        close(card, hold, look).into_any_element()
-    }
-
-    /// How much of it looks over the edge. Blank papers were not laid down
-    /// by hand on one line.
-    fn looks(&self) -> Pixels {
-        match self.lies {
-            Lies::Thing(_) => looks(),
-            Lies::Blank(way) => blank_looks(way),
-        }
-    }
-
     /// The card itself.
     fn front(&self, hold: Hold, look: &Look, cx: &App) -> AnyElement {
         let Size { width, height } = self.size;
         let inside = gpui::size(width - frame() * 2., height - head() - frame());
-        let thing = match &self.lies {
-            Lies::Thing(thing) => thing,
-            Lies::Blank(way) => return self.blank(*way, hold, look),
-        };
+        let thing = &self.thing;
         match &thing.what {
             What::Pages(pages) => {
                 let Some(first) = pages.first() else {
@@ -303,12 +253,9 @@ impl RenderOnce for Paper {
             chosen: self.ring,
         };
         let front = self.front(hold, &look, cx);
-        let rests = self.looks();
+        let rests = looks();
         let Size { width, height } = self.size;
-        let pages = match &self.lies {
-            Lies::Thing(thing) => thing.pages(),
-            Lies::Blank(_) => &[],
-        };
+        let pages = self.thing.pages();
         let under = pages.len().saturating_sub(1).min(UNDER);
         // A pile opens a little for the pointer.
         let step = space::s8() + space::s4() * up;
@@ -329,12 +276,10 @@ impl RenderOnce for Paper {
         let el = div()
             .id(self.id)
             .role(Role::Button)
-            .aria_label(match &self.lies {
-                Lies::Thing(thing) => {
-                    SharedString::from(format!("{}, {}", thing.name, thing.about))
-                }
-                Lies::Blank(way) => way.about().2.into(),
-            })
+            .aria_label(SharedString::from(format!(
+                "{}, {}",
+                self.thing.name, self.thing.about
+            )))
             .flex_none()
             .relative()
             .w(width)
@@ -357,7 +302,7 @@ impl Way {
         }
     }
 
-    /// What stands on its paper.
+    /// What stands on it as it becomes a note.
     fn words(self, ink: gpui::Hsla) -> Div {
         let (_, sign, name) = self.about();
         div()
@@ -373,34 +318,36 @@ impl Way {
 }
 
 impl Shell {
-    fn paper(&self, i: usize, lies: Lies, size: Size<Pixels>, cx: &Context<Self>) -> Paper {
-        let (shell, taken) = (cx.weak_entity(), lies.clone());
+    fn paper(&self, i: usize, thing: Thing, size: Size<Pixels>, cx: &Context<Self>) -> Paper {
+        let (shell, taken) = (cx.weak_entity(), thing.clone());
         Paper {
             id: ("at-hand", i).into(),
-            lies,
+            thing,
             size,
             ring: self.field.by_keys && self.field.tile == Some(i),
             press: std::rc::Rc::new(move |window, cx| {
-                let _ = shell.update(cx, |this, cx| match &taken {
-                    Lies::Thing(thing) => this.put_in(thing, window, cx),
-                    Lies::Blank(way) => this.go_way(*way, window, cx),
-                });
+                let _ = shell.update(cx, |this, cx| this.put_in(&taken, window, cx));
             }),
         }
     }
 
     /// What can be done without anything at hand, in one quiet line.
-    fn ways(&self, first: usize, ways: &[Way], cx: &Context<Self>) -> Div {
+    fn ways(&self, first: usize, cx: &Context<Self>) -> Div {
         let look = cx.look();
         div()
             .flex()
             .gap(space::s8())
-            .children(ways.iter().copied().enumerate().map(|(i, way)| {
+            .children(Way::ALL.into_iter().enumerate().map(|(i, way)| {
                 let (id, sign, name) = way.about();
                 let shell = cx.weak_entity();
                 let ring = self.field.by_keys && self.field.tile == Some(first + i);
+                let sheet = self.blank.sheet.clone();
                 div()
                     .relative()
+                    .when(way == Way::Note, |el| {
+                        let notes = canvas(move |at, _, _| sheet.set(at), |_, _, _, _| ());
+                        el.child(notes.absolute().inset_0())
+                    })
                     .child(
                         Button::new(id, name)
                             .kind(ButtonKind::Bare)
@@ -413,8 +360,8 @@ impl Shell {
             }))
     }
 
-    /// The paper that is written on, on its way to its place on the canvas.
-    /// Everything else goes as it comes.
+    /// A note comes out of where it was asked for, on its way to its place on
+    /// the canvas. Everything else goes as it comes.
     fn rising(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
         let (reduce, now) = (self.reduce(), cx.background_executor().now());
         let look = cx.look();
@@ -464,8 +411,8 @@ impl Shell {
             .child(
                 div()
                     .absolute()
-                    .left(space::s16())
-                    .top(space::s16())
+                    .left(mix(space::s8(), space::s16()))
+                    .top(mix(space::s6(), space::s16()))
                     .opacity((1. - part * 2.2).max(0.))
                     .child(Way::Note.words(look.ink.primary)),
             )
@@ -524,40 +471,18 @@ impl Shell {
         let rising = self.rising(window, cx);
         let gone = rising.as_ref().map(|(_, part)| *part);
         let fade = gone.map_or(fade, |part| 1. - part);
-        // The other papers go down while one comes up.
+        // What is at hand goes down while the note comes up.
         let part = (gone.unwrap_or(0.) / super::GONE).min(1.);
         let down = (looks() + space::s32() * 2.) * part;
         let things = self.at_hand(cx);
-        let blanks = self.blanks(things.len());
-        let line = blanks.is_empty();
         let known = things.len();
-        let papers: Vec<Lies> = things
-            .into_iter()
-            .map(Lies::Thing)
-            .chain(blanks.into_iter().map(Lies::Blank))
-            .collect();
         let gap = space::s12();
         let room = well.size.width - space::s24() * 2.;
-        let many = papers.len();
+        let many = known;
         let wide = ((room + gap) / (many.max(PAPERS) as f32) - gap).min(size::menu_choices() * 1.2);
         let paper = gpui::size(wide, head() + wide * SHAPE + frame());
         let whole = (wide + gap) * many as f32 - gap;
-        let loose = gpui::size(wide + gap + space::s24(), paper.height);
         let left = (well.size.width - whole) / 2.;
-        if rising.is_none()
-            && let Some(at) = papers
-                .iter()
-                .position(|lies| matches!(lies, Lies::Blank(Way::Note)))
-        {
-            let looks = blank_looks(Way::Note);
-            self.blank.sheet = Bounds::new(
-                gpui::point(
-                    left + (wide + gap) * at as f32,
-                    well.size.height - looks - (paper.height - looks) * RISE,
-                ),
-                if at + 1 < many { loose } else { paper },
-            );
-        }
         let written = rising.is_some();
         // What is out of sight is not there for anyone, a reader of the screen
         // included.
@@ -583,7 +508,7 @@ impl Shell {
                             .flex()
                             .child(self.name_line(cx)),
                     )
-                    .when(line, |el| el.child(self.ways(known, &Way::ALL, cx))),
+                    .child(self.ways(known, cx)),
             )
             .child(
                 div()
@@ -595,19 +520,11 @@ impl Shell {
                     .flex()
                     .items_end()
                     .gap(gap)
-                    .children(papers.into_iter().enumerate().map(|(i, lies)| {
-                        if written && matches!(lies, Lies::Blank(Way::Note)) {
-                            return div().flex_none().w(wide).into_any_element();
-                        }
-                        // Blank ones lie a little over each other, as papers
-                        // do that nobody has laid out yet.
-                        let blank = matches!(lies, Lies::Blank(_));
-                        let size = if blank && i + 1 < many { loose } else { paper };
+                    .children(things.into_iter().enumerate().map(|(i, thing)| {
                         div()
                             .flex_none()
                             .w(wide)
-                            .child(self.paper(i, lies, size, cx))
-                            .into_any_element()
+                            .child(self.paper(i, thing, paper, cx))
                     })),
             );
         div()

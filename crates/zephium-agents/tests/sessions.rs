@@ -173,6 +173,60 @@ async fn acp_turn() {
     )
     .await
 }
+/// The app says a line of its own once the person's words stand in a turn that
+/// has begun, with every program.
+#[tokio::test]
+async fn a_line_of_the_apps_own_joins_the_talk() {
+    let acp = Provider::Acp {
+        preset_or_custom: "fixture".into(),
+    };
+    // Codex tells the person's message back once the turn has begun.
+    let mut codex: Vec<_> = CODEX.lines().collect();
+    let begun = codex
+        .iter()
+        .position(|l| l.contains("turn/started"))
+        .unwrap();
+    codex.insert(
+        begun + 1,
+        r#"{"emit":{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"native","turnId":"turn","item":{"id":"said","type":"userMessage","content":[{"type":"text","text":"fixture prompt"}]}}}}"#,
+    );
+    let codex = codex.join("\n");
+    for (provider, script) in [
+        (Provider::Codex, codex.as_str()),
+        (Provider::Claude, CLAUDE),
+        (acp, ACP),
+    ] {
+        let mut f = Fixture::new(provider, script);
+        f.start().await;
+        f.send();
+        let mut begun = None;
+        let turn = loop {
+            match f.next().await {
+                SessionEvent::TurnStarted { turn } => begun = Some(turn),
+                SessionEvent::Item(item) if matches!(item.body, ItemBody::User { .. }) => {
+                    assert_eq!(begun.as_ref(), Some(&item.turn), "{:?}", f.provider);
+                    assert_ne!(item.status, ItemStatus::Running);
+                    break item.turn;
+                }
+                _ => {}
+            }
+        };
+        let text = "no tools".to_owned();
+        let level = Level::Warning;
+        f.host
+            .note(&f.id, turn.clone(), ItemBody::Notice { level, text });
+        loop {
+            if let SessionEvent::Item(item) = f.next().await
+                && matches!(&item.body, ItemBody::Notice { text, .. } if text == "no tools")
+            {
+                break;
+            }
+        }
+        assert!(f.host.items(&f.id, None, 16).iter().any(|i| i.turn == turn
+            && matches!(&i.body, ItemBody::Notice { text, .. } if text == "no tools")));
+        f.host.stop(&f.id).await;
+    }
+}
 async fn first_message_after_supervised_spawn(provider: Provider, script: &str) {
     let first_read = if provider == Provider::Claude {
         r#"{"read":{"/type":"user""#

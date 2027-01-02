@@ -251,6 +251,19 @@ impl Shell {
         )
     }
 
+    /// What was cleared may still lie in a copy from before an upgrade.
+    pub(in crate::shell) fn forget_copies(&self, cx: &mut Context<Self>) {
+        let gone = self.store.link.forget_copies();
+        cx.spawn(async move |this, cx| {
+            if !gone.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.notice(zephium_host::history::COPY_LEFT, cx)
+                });
+            }
+        })
+        .detach();
+    }
+
     // Each Forget needs a newly issued revision. Never delete an edit or a
     // new fact that wasn't in the set the person agreed to remove.
     fn clear_memories(
@@ -262,6 +275,7 @@ impl Shell {
     ) {
         let Some((id, (next, _))) = original.facts.get_index(index) else {
             self.everyday.settings.clearing_memory = false;
+            self.forget_copies(cx);
             self.say(Sign::Tick, "Memories cleared", None, cx);
             return;
         };

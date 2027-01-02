@@ -271,7 +271,10 @@ impl Shell {
             div().into_any_element()
         } else if buckets.iter().all(|b| b.work_ms + b.browse_ms == 0) {
             let empty = if tracking {
-                place::Empty::new("Nothing yet", "Time on sites and in workspaces comes here.")
+                place::Empty::new(
+                    "No time yet",
+                    "Time on sites and in workspaces shows up here",
+                )
             } else {
                 place::Empty::new(
                     "Not recorded",

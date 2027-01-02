@@ -78,6 +78,15 @@ pub fn named(id: &str) -> Option<(WorkModelProvider, String)> {
     });
     Some((maker, known.map_or(model.to_owned(), |e| e.display_name)))
 }
+/// Who answers. Where keys are off none can be read, so a model that needs one
+/// stays chosen and the usual one answers.
+pub fn answering(chosen: String) -> String {
+    let own = chosen == super::provider::OWN || named(&chosen).is_some();
+    match own && !crate::launch::keeps_secrets() {
+        true => String::new(),
+        false => chosen,
+    }
+}
 fn parts(id: &str) -> Option<(WorkModelProvider, &str)> {
     let (slug, model) = id.strip_prefix(MARK)?.split_once('/')?;
     let maker = models::provider_from_slug(slug).filter(|of| SERVICES.contains(of))?;

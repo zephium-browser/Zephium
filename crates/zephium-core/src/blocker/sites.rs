@@ -174,6 +174,23 @@ struct SitePreferencesWire {
     next_hide_id: u64,
     paused: BTreeSet<BlockerSite>,
     hides: Vec<PersonalHide>,
+    /// Left out while it is as it comes, so an older app still reads the rest.
+    #[serde(default, skip_serializing_if = "Questions::refuses_everywhere")]
+    questions: Questions,
+}
+
+/// Where questions about cookies are left to the person.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Questions {
+    everywhere: bool,
+    sites: BTreeSet<BlockerSite>,
+}
+
+impl Questions {
+    fn refuses_everywhere(&self) -> bool {
+        !self.everywhere && self.sites.is_empty()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Eq, PartialEq)]
@@ -188,6 +205,7 @@ impl Default for BlockerSitePreferences {
             next_hide_id: 1,
             paused: BTreeSet::new(),
             hides: Vec::new(),
+            questions: Questions::default(),
         })
     }
 }
@@ -204,10 +222,27 @@ impl std::fmt::Debug for BlockerSitePreferences {
 
 #[derive(Clone, Debug)]
 pub enum SitePreferenceChange {
-    Pause { site: BlockerSite, paused: bool },
+    Pause {
+        site: BlockerSite,
+        paused: bool,
+    },
     AddHide(PersonalHide),
-    SetHideEnabled { id: u64, enabled: bool },
-    RemoveHide { id: u64 },
+    SetHideEnabled {
+        id: u64,
+        enabled: bool,
+    },
+    RemoveHide {
+        id: u64,
+    },
+    /// Whether questions about cookies are refused at all.
+    RefuseCookies {
+        refuse: bool,
+    },
+    /// Whether they are refused on one site.
+    RefuseCookiesOn {
+        site: BlockerSite,
+        refuse: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -241,6 +276,18 @@ impl BlockerSitePreferences {
         self.0.paused.iter()
     }
 
+    /// Whether questions about cookies are refused, where they are at all.
+    pub fn refuses_cookies(&self) -> bool {
+        !self.0.questions.everywhere
+    }
+    /// The sites that may still ask.
+    pub fn asking_sites(&self) -> impl Iterator<Item = &BlockerSite> {
+        self.0.questions.sites.iter()
+    }
+    pub fn refuses_cookies_on(&self, site: &BlockerSite) -> bool {
+        self.refuses_cookies() && !self.0.questions.sites.contains(site)
+    }
+
     /// The application validates selector grammar through the blocker before
     /// admission, and again on restore. This model enforces persistence bounds
     /// and identities, not platform-specific CSS syntax.
@@ -255,6 +302,22 @@ impl BlockerSitePreferences {
                     next.0.paused.insert(site);
                 } else {
                     next.0.paused.remove(&site);
+                }
+            }
+            SitePreferenceChange::RefuseCookies { refuse } => {
+                if self.refuses_cookies() == refuse {
+                    return Ok(self.clone());
+                }
+                next.0.questions.everywhere = !refuse;
+            }
+            SitePreferenceChange::RefuseCookiesOn { site, refuse } => {
+                let changed = if refuse {
+                    next.0.questions.sites.remove(&site)
+                } else {
+                    next.0.questions.sites.insert(site)
+                };
+                if !changed {
+                    return Ok(self.clone());
                 }
             }
             SitePreferenceChange::AddHide(mut hide) => {
@@ -320,11 +383,15 @@ impl TryFrom<SitePreferencesWire> for BlockerSitePreferences {
         {
             return Err(SitePreferenceError::InvalidRule);
         }
-        if wire.paused.len() > MAX_PAUSED_BLOCKER_SITES || wire.hides.len() > MAX_PERSONAL_HIDES {
+        if wire.paused.len() > MAX_PAUSED_BLOCKER_SITES
+            || wire.questions.sites.len() > MAX_PAUSED_BLOCKER_SITES
+            || wire.hides.len() > MAX_PERSONAL_HIDES
+        {
             return Err(SitePreferenceError::ResourceLimit);
         }
         let mut ids = BTreeSet::new();
-        let mut bytes: usize = wire.paused.iter().map(|s| s.0.len()).sum();
+        let sites = wire.paused.iter().chain(&wire.questions.sites);
+        let mut bytes: usize = sites.map(|s| s.0.len()).sum();
         for hide in &wire.hides {
             if hide.id == 0
                 || hide.id >= wire.next_hide_id
@@ -386,6 +453,42 @@ mod tests {
         assert!(wrapped.contains(r#"new Set(["b.example","[::1]"])"#));
         assert!(wrapped.contains("location.ancestorOrigins"));
         assert!(wrapped.ends_with("run();})();\n"));
+    }
+
+    #[test]
+    fn questions_about_cookies_are_refused_until_someone_wants_them() {
+        let site = BlockerSite::from_url("https://shop.example/").unwrap();
+        let plain = BlockerSitePreferences::default();
+        assert!(plain.refuses_cookies_on(&site));
+        // An app that does not know of them reads what this one saved.
+        let saved = serde_json::to_string(&plain).unwrap();
+        assert!(!saved.contains("questions"));
+        let here = plain
+            .changed(SitePreferenceChange::RefuseCookiesOn {
+                site: site.clone(),
+                refuse: false,
+            })
+            .unwrap();
+        assert!(here.refuses_cookies() && !here.refuses_cookies_on(&site));
+        assert!(here.asking_sites().eq([&site]));
+        let saved = serde_json::to_string(&here).unwrap();
+        let again: BlockerSitePreferences = serde_json::from_str(&saved).unwrap();
+        assert!(again == here);
+        let off = here
+            .changed(SitePreferenceChange::RefuseCookies { refuse: false })
+            .unwrap();
+        assert!(!off.refuses_cookies());
+        let back = off
+            .changed(SitePreferenceChange::RefuseCookies { refuse: true })
+            .and_then(|p| {
+                p.changed(SitePreferenceChange::RefuseCookiesOn {
+                    site: site.clone(),
+                    refuse: true,
+                })
+            })
+            .unwrap();
+        assert!(back.refuses_cookies_on(&site));
+        assert!(back.revision() > plain.revision());
     }
 
     #[test]

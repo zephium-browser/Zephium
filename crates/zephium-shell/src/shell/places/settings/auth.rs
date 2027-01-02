@@ -204,11 +204,12 @@ impl Shell {
     }
 
     fn account_step(&mut self, request: Request, w: &mut Window, cx: &mut Context<Self>) {
+        let no = self.no_secrets("Temporary windows don’t keep a sign-in.");
         let Some(form) = &mut self.everyday.settings.auth else {
             return;
         };
-        if !self.store.link.persistent() {
-            form.message = Some("Temporary windows don’t keep a sign-in.");
+        if !self.store.link.keeps_secrets() {
+            form.message = Some(no);
             cx.notify();
             return;
         }
@@ -226,7 +227,7 @@ impl Shell {
                 if form.field.entity_id() != id {
                     return;
                 }
-                if !this.store.link.persistent() {
+                if !this.store.link.keeps_secrets() {
                     this.everyday.settings.auth = None;
                     cx.notify();
                     return;

@@ -156,7 +156,7 @@ impl Shell {
         let known = self.places.known.clone();
         if known.is_empty() {
             page = page.child(Empty::new(
-                "It knows nothing about you yet",
+                "Nothing about you yet",
                 "Tell it something above, like “I fly from Berlin”, and every answer can use \
                  it. When an agent finds something worth keeping, it asks you first.",
             ));
