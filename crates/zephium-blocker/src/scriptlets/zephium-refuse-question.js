@@ -18,13 +18,13 @@ function zephiumRefuseQuestion() {
         const box = element.getBoundingClientRect();
         return box.width > 0 && box.height > 0 && element.checkVisibility({ visibilityProperty: true });
     };
-    // What is written in `root`, up to `end`; a program or a style beside it is no text.
+    // What is written in `root`, up to `end`, one piece apart from the next; a program or a style beside it is no text.
     const written = (root, end) => {
         const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         let text = '';
         for (let node; text.length <= MOST && (node = walk.nextNode());) {
             if (end && end.compareDocumentPosition(node) & (Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY)) break;
-            if (!/^(?:script|style|noscript|template)$/i.test(node.parentElement?.localName ?? '')) text += node.data;
+            if (!/^(?:script|style|noscript|template)$/i.test(node.parentElement?.localName ?? '')) text += ` ${node.data}`;
         }
         return text;
     };

@@ -259,8 +259,8 @@ impl<H: Capture> Check<'_, H> {
         let mut said = std::collections::BTreeMap::new();
         for kind in [
             "plain", "late", "unnamed", "framed", "floating", "product", "pay", "settings", "form",
-            "other", "invited", "order", "friend", "mail", "terms", "app", "menu", "held",
-            "holding",
+            "other", "invited", "order", "friend", "mail", "terms", "app", "menu", "holding",
+            "held",
         ] {
             words(format!("location.href = '/asks/{kind}'; ''")).await;
             self.pause(3500).await;
